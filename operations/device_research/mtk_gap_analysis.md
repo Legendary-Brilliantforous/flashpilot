@@ -505,3 +505,41 @@ Of FlashPilot's 17 SoCs, 5 appear in the upstream extraction with pointer data:
 exactly on `send_ptr`, `brom_reg_ptr`, `watchdog` and `var1`. Only `0x6899`'s
 watchdog differs (§7.2). The remaining 12 FlashPilot entries are not present in
 upstream's pointer-bearing set and could not be cross-checked this pass.
+
+---
+
+## 8. Addendum — state after the 1.2.5 exploit-engine work
+
+The gap register above is the analysis as written; several items have since
+been implemented. Current state, with the code that closes each one:
+
+| Recommendation (§5) | State | Where |
+|---|---|---|
+| 1. WDT disable before the exploit | **done** — protected-BROM DA open writes `0x22000064` | `src/mtk_da.rs` `open_da_session` |
+| 2. Pointer-overwrite engine | **done** — `MtkExploitKind::BypassUtility` | `src/mtk_exploit.rs` `BypassUtility` |
+| 3. Import the published parameter table | **done** — 52 unique hw_codes, incl. all 22 from §4.1 | `CHIP_TABLE` |
+| 4. BootROM dump | **done** — `mtk-brom-dump <t> <out>`, `MTK_BOOTROM_OUT` | `BypassUtility::dump_bootrom` |
+| 5. `upload_da_bytes` hw_code sourcing | **done** — `hw_code` is now an explicit parameter, not `target_config.raw` | `DaSession::upload_da_bytes` |
+| 6. `crash_method` 2 + retry loop | **partly** — methods 0/1/2 are all attempted; no bounded re-enumeration loop | `preloader_crash_to_brom` |
+
+Additional corrections found while implementing §2/§3:
+
+- **Payload addresses are per-SoC.** The generic bypass_utility blobs end with
+  `[uart_base][watchdog]` as little-endian literals; the reference rewrites
+  them before upload (`prepare_payload`). Uploading a generic blob unpatched on
+  a SoC with a non-default watchdog base (MT6261, MT6735, MT6737M, MT6753,
+  MT6799) points the payload at the wrong register and the exploit becomes a
+  silent no-op. `patch_bypass_payload` now does the rewrite and pads to a
+  4-byte multiple.
+- **A jump is not a bypass.** `exploit()` used to discard the payload's 4-byte
+  status magic, so a payload that never ran still produced "bypass applied".
+  It now returns `BypassOutcome` (`0xA1A2A3A4`, `0xC1C2C3C4`, the two-word
+  `0x0000C1C2` variant, no reply, unknown) and a non-success is an error.
+- **The shipped per-SoC payloads are mtkclient's, not bypass_utility's.** They
+  are protocol-compatible (they write `0xA1A2A3A4` after the jump) but they do
+  not carry the patchable tail, so `patch_bypass_payload` is a no-op on them
+  and only the `generic_*` blobs are rewritten. A per-SoC blob that needs a
+  different watchdog would have to be rebuilt upstream.
+
+Still genuinely open on this axis: the bounded crash/`var_1` sweep harness
+(§4.6 item 6) and the 835 per-model preloader corpus (§4.6 item 7).

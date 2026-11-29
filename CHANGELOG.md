@@ -19,6 +19,32 @@
   add flows / notes / failure causes, how to rebuild the local index, PR checklist).
 - `CONTRIBUTING.md` and `docs/ai-advisor.md` now point contributors at it.
 
+### MTK / BROM — flash safety and exploit engine depth
+- **Verify-after-write on the full flash path.** `mtk-flash` / `mtk-flash-auto`
+  (the GUI's primary MTK entry) wrote partitions and reported success without
+  ever reading them back; only `mtk-flash-part` verified. Every written region
+  is now read back and compared byte-for-byte, a mismatch is a hard failure,
+  and the JSON checkpoint records `ok=false` so `--resume` retries it.
+  `--no-verify` restores the old behaviour.
+- **Watchdog disabled before the exploit.** The protected-BROM DA open path now
+  writes the MTK "disable WDT" word (`0x22000064`) before dumping/priming, as
+  the `brom_bypass` path already did. Removes mid-dump resets with no diagnostic.
+- **Bypass payloads are patched per SoC.** The generic `bypass_utility` payload
+  blobs carry the default watchdog address and UART base in their last 8 bytes;
+  they are now rewritten from the detected chip's table entry, so the five
+  published SoCs with a non-default watchdog base (MT6261, MT6735, MT6737M,
+  MT6753, MT6799) no longer upload a payload pointing at the wrong register.
+- **The exploit result is verified.** `BypassUtility::exploit` now decodes the
+  payload's 4-byte status magic (`0xA1A2A3A4`, `0xC1C2C3C4`, or the two-word
+  variant) instead of ignoring it. A payload that never replies is reported as
+  a failure — previously a dead payload looked like a completed auth bypass.
+- **BootROM dump.** New `mtk-brom-dump <target> <out>` (and `MTK_BOOTROM_OUT`
+  for the existing bypass paths) saves the 0x20000-byte BootROM when the
+  payload offers one, in bulk or word-interleaved mode.
+- **Three preloader crash methods.** `preloader_crash_to_brom` now also tries
+  the zero-signature SEND_DA and a bare `READ32(0)`; the latter needs no
+  `SEND_DA` at all, so it works on preloaders that reject `0xD7`.
+
 ## 1.2.4 (Advisor: Markdown, auto-suggest, named sessions, expanded RAG)
 
 ### Device detection & battery/network diagnostics (read-only, ADB)

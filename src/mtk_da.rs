@@ -3574,20 +3574,66 @@ pub fn mtk_brom_exploit(
             ))
         })?;
         let payload_addr = cfg.brom_payload_addr;
-        crate::mtk_exploit::BypassUtility::new(&session, cfg)
-            .exploit(&payload, payload_addr)
-            .map_err(|e| BridgeError::InvalidArgument(format!("bypass_utility: {e}")))?;
+        // The generic blob carries the default watchdog/uart addresses; a SoC
+        // with a different watchdog base needs them rewritten or the payload
+        // silently does nothing.
+        let patched_payload = crate::mtk_exploit::patch_bypass_payload(&payload, &cfg);
+        let addrs_patched = patched_payload != payload;
+        let outcome = crate::mtk_exploit::BypassUtility::new(&session, cfg)
+            .exploit(&patched_payload, payload_addr)
+            .map_err(|e| {
+                BridgeError::Protocol(crate::error::ProtocolError::UnexpectedResponse(format!(
+                    "bypass_utility: {e}"
+                )))
+            })?;
 
-        let results = vec![
+        if !outcome.is_success() {
+            // The payload did not run. Never report this as a completed
+            // bypass - the auth check is still in force.
+            return Err(BridgeError::Protocol(
+                crate::error::ProtocolError::UnexpectedResponse(format!(
+                    "{} (hw_code {hw_code:#x}): bypass_utility did not take: {}",
+                    cfg.name,
+                    outcome.describe()
+                )),
+            ));
+        }
+
+        let mut results = vec![
             format!("chip {} (hw_code {hw_code:#x})", cfg.name),
             format!("target config: sbc={sbc} sla={sla} daa={daa} protected={protected}"),
             format!(
                 "bypass_utility payload: {} ({} bytes)",
                 payload_file.display(),
-                payload.len()
+                patched_payload.len()
             ),
             format!("payload uploaded to 0x{payload_addr:x} and jumped to"),
+            outcome.describe(),
         ];
+        if addrs_patched {
+            results.push(format!(
+                "payload addresses patched (watchdog {:#x}, uart {:#x})",
+                cfg.watchdog, cfg.uart_base
+            ));
+        }
+        if let crate::mtk_exploit::BypassOutcome::BootromDump { word_mode } = outcome {
+            if let Ok(dest) = std::env::var("MTK_BOOTROM_OUT") {
+                match crate::mtk_exploit::BypassUtility::new(&session, cfg)
+                    .dump_bootrom(word_mode)
+                {
+                    Ok(brom) => match std::fs::write(&dest, &brom) {
+                        Ok(()) => results.push(format!("BootROM {} bytes -> {dest}", brom.len())),
+                        Err(e) => results.push(format!("write BootROM {dest} failed: {e}")),
+                    },
+                    Err(e) => results.push(format!("BootROM dump failed: {e}")),
+                }
+            } else {
+                results.push(
+                    "set MTK_BOOTROM_OUT=<path> to save the BootROM this payload offers"
+                        .to_string(),
+                );
+            }
+        }
         return Ok(serde_json::json!({
             "exploit": "bypass_utility",
             "supported": true,
@@ -3599,6 +3645,8 @@ pub fn mtk_brom_exploit(
             "protected": protected,
             "payload": payload_file.display().to_string(),
             "payload_addr": format!("0x{payload_addr:x}"),
+            "outcome": outcome,
+            "payload_patched": addrs_patched,
             "results": results,
         })
         .to_string());

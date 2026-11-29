@@ -67,6 +67,7 @@ fn main() {
         eprintln!(
             "  mtk-payload-check      show which bypass_utility payloads are installed (no device)"
         );
+        eprintln!("  mtk-brom-dump <t> <out>  run the bypass and save the BootROM if the payload offers one");
         eprintln!("  mtk-dealer <t> <da>    dealer mode (auth, unlock, FRP erase, secure config)");
         eprintln!("  mtk-emergency-mode <t> <da>  emergency mode (full partition access)");
         eprintln!("  mtk-exploit <t> <type> [payload]  BROM exploit (mtk_bypass|kamakiri2|dump_preloader|patch_da|custom)");
@@ -210,6 +211,13 @@ fn main() {
         }
         "mtk-detect" => mtk::detect_mtk(),
         "mtk-payload-check" => Ok(mtk_exploit::payload_check()),
+        "mtk-brom-dump" => {
+            if args.len() < 4 {
+                eprintln!("usage: flashpilot-bridge mtk-brom-dump <target> <out_file>");
+                exit(2);
+            }
+            mtk_exploit::brom_bypass_opts(&args[2], Some(&args[3]), true)
+        }
         "mtk-da-upload" => {
             if args.len() < 4 {
                 eprintln!("usage: flashpilot-bridge mtk-da-upload <target> <da_file>");
@@ -1823,6 +1831,7 @@ fn device_arg(cmd: &str, arg2: Option<&String>) -> Option<String> {
             | "mtk-exploit"
             | "mtk-crash-brom"
             | "mtk-brom-exploit"
+            | "mtk-brom-dump"
             | "mtk-mem-probe"
             | "mtk-mem-test"
             | "mtk-xflash-probe"
