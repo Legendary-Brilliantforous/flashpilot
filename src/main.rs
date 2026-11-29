@@ -1,3 +1,4 @@
+mod ai;
 mod adb;
 mod apk;
 mod apple;
@@ -147,6 +148,9 @@ fn main() {
         eprintln!("  at-mdm-disable <t> [ms] MDM disable via AT+MDMCONFIG");
         eprintln!("  at-carrier-unlock <t> [ms] carrier unlock via AT+CARRIERLOCK");
         eprintln!("  unified-flash <t> <image>  auto-detect chip VID and dispatch flash");
+        eprintln!(
+            "  ai-transcribe --file <wav> [--base-url ...] [--model ...] [--language ...] [--key ...]  transcribe audio via Whisper-compatible endpoint"
+        );
         eprintln!(
             "  ai-fingerprint <t>        AI heuristic VID/PID/interface fingerprint for clones"
         );
@@ -1510,6 +1514,7 @@ fn main() {
             }
             at::ai_fingerprint(&args[2])
         }
+        "ai-transcribe" => ai::run(&args[2..]),
         "mtp-info" => {
             if args.len() < 3 {
                 eprintln!("usage: flashpilot-bridge mtp-info <target> [timeout_ms]");

@@ -402,6 +402,31 @@ def flow_list():
         return None
 
 
+def ai_transcribe(file_path, base_url, api_key, model, language="", timeout=60):
+    """Transcribe an audio file through the Rust bridge's ``ai-transcribe``.
+
+    The heavy lifting (multipart upload to the Whisper-compatible
+    ``/audio/transcriptions`` endpoint) lives in the Rust bridge so the GUI
+    never talks HTTP directly; the bridge reads the key from the
+    ``FLASHPILOT_AI_KEY`` env var (or ``--key``) and prints the transcript
+    text on stdout.
+
+    Returns the transcribed text; raises ``BridgeError``/``BridgeTimeout``
+    (and friends) when the bridge fails.
+    """
+    env = dict(os.environ)
+    env["FLASHPILOT_AI_KEY"] = api_key
+    out = _run(
+        [
+            "ai-transcribe", "--file", str(file_path),
+            "--base-url", str(base_url), "--model", str(model),
+            "--language", str(language), "--timeout", str(timeout),
+        ],
+        timeout=timeout, env=env,
+    )
+    return out.strip()
+
+
 def list_merged(vid_filter=None, timeout=30):
     """Unified, phone-filtered USB + ADB device rows (Rust core).
 

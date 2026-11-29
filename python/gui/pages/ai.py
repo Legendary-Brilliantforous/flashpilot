@@ -963,6 +963,7 @@ class AiPageMixin:
     def _ai_transcribe(self, audio_path):
         """Transcribe the recorded audio and fill the input field."""
         cfg = self._ai_config()
+        language = str(self.settings.value("ai_language", "") or "")
         if getattr(self, "_ai_status", None) is not None:
             self._ai_status.setText(self.tr("Transcribing\u2026"))
         if getattr(self, "_ai_panel_status", None) is not None:
@@ -992,7 +993,14 @@ class AiPageMixin:
                 if size <= 44:
                     error = self.tr("Nothing was recorded \u2014 check the microphone.")
                 else:
-                    text = ai_provider.transcribe(cfg, audio_path)
+                    text = bridge.ai_transcribe(
+                        audio_path,
+                        base_url=cfg.base_url,
+                        api_key=cfg.api_key,
+                        model=cfg.model,
+                        language=language,
+                        timeout=cfg.timeout,
+                    )
             except Exception as exc:  # noqa: BLE001
                 status = getattr(exc, "status", None)
                 error = str(exc)

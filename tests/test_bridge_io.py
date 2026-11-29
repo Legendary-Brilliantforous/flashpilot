@@ -198,6 +198,78 @@ def test_missing_bridge_raises_clear_error(monkeypatch):
     assert "rust bridge not built" in str(exc.value)
 
 
+# --------------------------------------------------------------------------
+# AI transcription via the Rust bridge (`ai-transcribe`)
+# --------------------------------------------------------------------------
+
+def test_ai_transcribe_returns_stdout_and_runs_bridge(monkeypatch):
+    """The GUI's voice path shells out to `ai-transcribe`; the helper must
+    pass the key via the FLASHPILOT_AI_KEY env var and hand back the
+    transcribed text."""
+    captured = {}
+
+    def fake_run(args, timeout=15, env=None):
+        captured["args"] = list(args)
+        captured["timeout"] = timeout
+        captured["env"] = env
+        return "  transcribed text  "
+
+    monkeypatch.setattr(bridge, "_run", fake_run)
+    text = bridge.ai_transcribe(
+        "/tmp/opencode/clip.wav",
+        "https://api.example.test/v1",
+        "sk-test-key",
+        "whisper-1",
+        language="en",
+        timeout=30,
+    )
+    assert text == "transcribed text"
+    assert captured["args"] == [
+        "ai-transcribe",
+        "--file", "/tmp/opencode/clip.wav",
+        "--base-url", "https://api.example.test/v1",
+        "--model", "whisper-1",
+        "--language", "en",
+        "--timeout", "30",
+    ]
+    assert captured["timeout"] == 30
+    assert captured["env"]["FLASHPILOT_AI_KEY"] == "sk-test-key"
+
+
+def test_ai_transcribe_env_is_full_environment(monkeypatch):
+    """The subprocess env must be a full dict (Popen does not inherit when
+    env= is given) with the AI key layered on top of the current environment."""
+    captured = {}
+
+    def fake_run(args, timeout=15, env=None):
+        captured["env"] = env
+        return ""
+
+    monkeypatch.setattr(bridge, "_run", fake_run)
+    bridge.ai_transcribe(
+        "/tmp/opencode/clip.wav", "https://api.example.test/v1", "sk-x", "whisper-1"
+    )
+    env = captured["env"]
+    assert env is not None
+    assert env["FLASHPILOT_AI_KEY"] == "sk-x"
+    assert env.get("PATH") == os.environ.get("PATH")
+    assert env.get("HOME") == os.environ.get("HOME")
+
+
+def test_ai_transcribe_propagates_bridge_errors(monkeypatch):
+    """Failures from the bridge must surface as BridgeError, not become an
+    empty transcription."""
+
+    def fake_run(args, timeout=15, env=None):
+        raise bridge.BridgeError("transcription failed")
+
+    monkeypatch.setattr(bridge, "_run", fake_run)
+    with pytest.raises(bridge.BridgeError):
+        bridge.ai_transcribe(
+            "/tmp/opencode/clip.wav", "https://api.example.test/v1", "sk-x", "whisper-1"
+        )
+
+
 def test_odin_model_probes_are_serialized(monkeypatch):
     """Concurrent odin_model calls must not overlap: overlapping probes
     contend the same bulk interface and all fail EBUSY (regression test
