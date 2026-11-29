@@ -355,6 +355,26 @@ def _iter_response(kind: str, resp, cancel, usage_out: dict | None):
                 usage_out["out"] = usage["out"]
 
 
+def _error_detail(body: str) -> str:
+    """Pull a human-readable message out of an OpenAI-style error body."""
+    try:
+        payload = json.loads(body)
+    except (json.JSONDecodeError, TypeError):
+        return body.strip() or "(no detail)"
+    if isinstance(payload, dict):
+        err = payload.get("error")
+        if isinstance(err, dict):
+            msg = err.get("message")
+            if msg:
+                return str(msg)
+        elif isinstance(err, str) and err:
+            return err
+        for key in ("message", "detail"):
+            if payload.get(key):
+                return str(payload[key])
+    return body.strip()[:400] or "(no detail)"
+
+
 def transcribe(
     config: ProviderConfig,
     audio_path: str,
@@ -413,11 +433,12 @@ def transcribe(
     except urllib.error.HTTPError as exc:
         snippet = ""
         try:
-            snippet = exc.read().decode("utf-8", "replace")[:400]
+            snippet = exc.read().decode("utf-8", "replace")[:800]
         except Exception:  # noqa: BLE001
             pass
         raise ProviderError(
-            "%d from transcription: %s" % (exc.code, snippet), status=exc.code
+            "%d from transcription: %s" % (exc.code, _error_detail(snippet)),
+            status=exc.code,
         ) from None
     except urllib.error.URLError as exc:
         raise ProviderError("network error: %s" % exc.reason) from None

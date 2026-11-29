@@ -22,6 +22,7 @@ class _State:
         self.status = 200
         self.chunks: list[bytes] = []
         self.content_type = "text/event-stream"
+        self.transcript = "hello from whisper"
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -31,16 +32,27 @@ class _Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(length)
         state: _State = self.server.state  # type: ignore[attr-defined]
+        ctype = (self.headers.get("Content-Type") or "").lower()
         state.requests.append(
             {
                 "path": self.path,
                 "headers": {k.lower(): v for k, v in self.headers.items()},
-                "body": json.loads(raw or b"{}"),
+                "content_type": ctype,
+                "raw": raw,
+                "body": json.loads(raw or b"{}") if "json" in ctype else {},
             }
         )
         if state.status != 200:
             body = json.dumps({"error": {"message": "nope"}}).encode()
             self.send_response(state.status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path.endswith("/audio/transcriptions"):
+            body = json.dumps({"text": state.transcript}).encode()
+            self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -315,3 +327,65 @@ def test_unreachable_endpoint_raises_provider_error():
     with pytest.raises(ProviderError) as exc:
         provider.complete(cfg, [{"role": "user", "content": "x"}])
     assert "cannot reach" in str(exc.value)
+
+
+# --------------------------------------------------------------------------
+# Audio transcription (Whisper-compatible endpoint)
+# --------------------------------------------------------------------------
+
+def _write_wav(path):
+    import wave
+
+    with wave.open(str(path), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(16000)
+        handle.writeframes(b"\x00\x00" * 1600)
+
+
+def test_transcribe_posts_multipart_and_returns_text(server, tmp_path):
+    audio = tmp_path / "clip.wav"
+    _write_wav(audio)
+    cfg = _openai_cfg(server)
+
+    text = provider.transcribe(cfg, str(audio))
+
+    assert text == "hello from whisper"
+    req = server.state.requests[-1]
+    assert req["path"] == "/v1/audio/transcriptions"
+    assert req["content_type"].startswith("multipart/form-data; boundary=")
+    assert req["headers"]["authorization"] == "Bearer sk-test-key"
+    body = req["raw"]
+    assert b'name="model"' in body and b"whisper-1" in body
+    assert b'name="file"; filename="clip.wav"' in body
+    assert b"Content-Type: audio/x-wav" in body or b"Content-Type: audio/wav" in body
+
+
+def test_transcribe_sends_language_when_given(server, tmp_path):
+    audio = tmp_path / "clip.wav"
+    _write_wav(audio)
+    cfg = _openai_cfg(server)
+
+    provider.transcribe(cfg, str(audio), language="fr")
+
+    body = server.state.requests[-1]["raw"]
+    assert b'name="language"' in body and b"\r\nfr\r\n" in body
+
+
+def test_transcribe_surfaces_provider_message(server, tmp_path):
+    audio = tmp_path / "clip.wav"
+    _write_wav(audio)
+    server.state.status = 402
+    cfg = _openai_cfg(server)
+
+    with pytest.raises(ProviderError) as info:
+        provider.transcribe(cfg, str(audio))
+
+    assert info.value.status == 402
+    assert "nope" in str(info.value)
+
+
+def test_error_detail_extracts_openai_message():
+    body = '{"error": {"message": "needs audio balance", "code": 402}}'
+    assert provider._error_detail(body) == "needs audio balance"
+    assert provider._error_detail("not json") == "not json"

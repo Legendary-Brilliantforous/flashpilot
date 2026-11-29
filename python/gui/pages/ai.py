@@ -852,15 +852,23 @@ class AiPageMixin:
     # ------------------------------------------------------------------
     def _ai_toggle_recording(self):
         """Start or stop voice recording. On stop, transcribe and fill input."""
-        recorder = getattr(self, "_ai_recorder", None)
-        if recorder is not None and recorder.recorderState() == QMediaRecorder.RecorderState.RecordingState:
+        # QMediaRecorder.record() is asynchronous: recorderState() still reports
+        # StoppedState for a moment after the call, so the state enum cannot be
+        # used to decide between start and stop. Track it ourselves.
+        if getattr(self, "_ai_recording", False):
             self._ai_stop_recording()
         else:
             self._ai_start_recording()
 
     def _ai_start_recording(self):
         """Start recording audio from the default microphone."""
+        if getattr(self, "_ai_recording", False):
+            return
+        self._ai_recording = True
         try:
+            # Tear down any previous session so we never stack recorders.
+            self._ai_teardown_recorder()
+
             self._ai_audio_input = QAudioInput()
             self._ai_capture_session = QMediaCaptureSession()
             self._ai_capture_session.setAudioInput(self._ai_audio_input)
@@ -883,74 +891,138 @@ class AiPageMixin:
             self._ai_recording_path = path
             self._ai_recorder.setOutputLocation(QUrl.fromLocalFile(path))
 
-            # Update UI.
-            for btn in (getattr(self, "_ai_mic_btn", None),
-                        getattr(self, "_ai_panel_mic_btn", None)):
-                if btn is not None:
-                    btn.setText("⏹")
-                    btn.setStyleSheet(_btn_primary())
-            if getattr(self, "_ai_status", None) is not None:
-                self._ai_status.setText(self.tr("Recording… speak now"))
-            if getattr(self, "_ai_panel_status", None) is not None:
-                self._ai_panel_status.setText(self.tr("Recording…"))
-
-            # recorderStateChanged signal is unreliable in this PyQt6 build;
-            # transcription is triggered from _ai_stop_recording via QTimer.
-            # errorOccurred signal is unreliable in this PyQt6 build; errors
-            # are caught by the surrounding try/except and transcription.
+            self._ai_set_recording_ui(True)
             self._ai_recorder.record()
         except Exception as exc:  # noqa: BLE001
+            self._ai_recording = False
+            self._ai_teardown_recorder()
+            self._ai_set_recording_ui(False)
             self.show_toast(self.tr("Recording failed"), str(exc), "error")
 
     def _ai_stop_recording(self):
         """Stop recording and transcribe the result."""
+        self._ai_recording = False
         recorder = getattr(self, "_ai_recorder", None)
+        path = getattr(self, "_ai_recording_path", None)
+        self._ai_set_recording_ui(False)
         if recorder is None:
             return
-        path = getattr(self, "_ai_recording_path", None)
         try:
             recorder.stop()
-        except Exception:
+        except Exception:  # noqa: BLE001
             pass
-        # UI reset.
+        # Transcription runs off the UI thread and waits for the muxer to
+        # flush the file, so no arbitrary delay is needed here.
+        if path:
+            self._ai_transcribe(path)
+
+    def _ai_teardown_recorder(self):
+        """Release the previous capture objects and drop any stale temp file."""
+        recorder = getattr(self, "_ai_recorder", None)
+        if recorder is not None:
+            try:
+                recorder.stop()
+            except Exception:  # noqa: BLE001
+                pass
+        self._ai_recorder = None
+        session = getattr(self, "_ai_capture_session", None)
+        if session is not None:
+            try:
+                session.setRecorder(None)
+                session.setAudioInput(None)
+            except Exception:  # noqa: BLE001
+                pass
+        self._ai_capture_session = None
+        self._ai_audio_input = None
+        stale = getattr(self, "_ai_recording_path", None)
+        if stale and not getattr(self, "_ai_recording", False):
+            try:
+                os.remove(stale)
+            except OSError:
+                pass
+            self._ai_recording_path = None
+
+    def _ai_set_recording_ui(self, recording):
+        """Swap the mic buttons between record and stop states."""
         for btn in (getattr(self, "_ai_mic_btn", None),
                     getattr(self, "_ai_panel_mic_btn", None)):
-            if btn is not None:
-                btn.setText("🎤")
-                btn.setStyleSheet(_btn_ghost())
-        # Transcribe after a short delay to let the file finalize.
-        if path:
-            from PyQt6.QtCore import QTimer
-            QTimer.singleShot(500, lambda p=path: self._ai_transcribe(p))
+            if btn is None:
+                continue
+            btn.setText("\u23f9" if recording else "\U0001f3a4")
+            btn.setStyleSheet(_btn_primary() if recording else _btn_ghost())
+        if getattr(self, "_ai_status", None) is not None:
+            self._ai_status.setText(
+                self.tr("Recording\u2026 speak now") if recording
+                else self.tr("Ready")
+            )
+        if getattr(self, "_ai_panel_status", None) is not None:
+            self._ai_panel_status.setText(
+                self.tr("Recording\u2026") if recording else self.tr("Ready")
+            )
 
     def _ai_transcribe(self, audio_path):
         """Transcribe the recorded audio and fill the input field."""
         cfg = self._ai_config()
         if getattr(self, "_ai_status", None) is not None:
-            self._ai_status.setText(self.tr("Transcribing…"))
+            self._ai_status.setText(self.tr("Transcribing\u2026"))
         if getattr(self, "_ai_panel_status", None) is not None:
-            self._ai_panel_status.setText(self.tr("Transcribing…"))
+            self._ai_panel_status.setText(self.tr("Transcribing\u2026"))
+
+        def wait_for_file(path, timeout=5.0):
+            """Wait until the muxer finished writing a non-empty file."""
+            import time as _time
+            deadline = _time.monotonic() + timeout
+            last = -1
+            while _time.monotonic() < deadline:
+                try:
+                    size = os.path.getsize(path)
+                except OSError:
+                    size = 0
+                if size > 44 and size == last:  # > WAV header, size stable
+                    return size
+                last = size
+                _time.sleep(0.2)
+            return last
 
         def work():
+            error = None
+            text = ""
             try:
-                text = ai_provider.transcribe(cfg, audio_path)
-                # Append to input field.
-                self._ui.ui.emit(lambda t=text: self._ai_append_transcription(t))
+                size = wait_for_file(audio_path)
+                if size <= 44:
+                    error = self.tr("Nothing was recorded \u2014 check the microphone.")
+                else:
+                    text = ai_provider.transcribe(cfg, audio_path)
             except Exception as exc:  # noqa: BLE001
-                self._ui.ui.emit(
-                    lambda e=exc: self.show_toast(
-                        self.tr("Transcription failed"), str(e), "error"
+                status = getattr(exc, "status", None)
+                error = str(exc)
+                if status in (404, 405):
+                    error = self.tr(
+                        "This provider has no audio transcription endpoint. "
+                        "Use an OpenAI key (or a compatible server) for voice input."
                     )
-                )
+                elif status == 402:
+                    error = self.tr(
+                        "Voice input needs provider credit \u2014 OpenRouter requires "
+                        "a $0.50 audio balance. Top up or use an OpenAI key."
+                    )
             finally:
                 try:
                     os.remove(audio_path)
                 except OSError:
                     pass
-                if getattr(self, "_ai_status", None) is not None:
-                    self._ui.ui.emit(
-                        lambda: self._ai_status.setText(self.tr("Ready"))
-                    )
+                self._ai_recording_path = None
+
+            def finish():
+                self._ai_teardown_recorder()
+                if error:
+                    self._ai_set_recording_ui(False)
+                    self.show_toast(self.tr("Transcription failed"), error, "error")
+                else:
+                    self._ai_append_transcription(text)
+                    self._ai_set_recording_ui(False)
+
+            self._ui.ui.emit(finish)
 
         threading.Thread(target=work, daemon=True).start()
 
