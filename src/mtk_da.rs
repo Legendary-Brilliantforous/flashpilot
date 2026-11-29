@@ -2855,6 +2855,9 @@ fn open_da_session(target: &str, da_spec: &str) -> Result<OpenedDa> {
         match cfg.exploit {
             crate::mtk_exploit::MtkExploitKind::Kamakiri2 => {
                 let mut k2 = crate::mtk_exploit::Kamakiri2::new(&session, cfg);
+                // Stop mid-dump watchdog resets before the exploit/prime runs
+                // (same guard the brom_bypass path uses: 0x22000064 WDT disable).
+                k2.disable_watchdog();
                 k2.prime();
                 k2.exploit(&payload.bytes, payload.addr)
                     .map_err(crate::error::BridgeError::InvalidArgument)?;
