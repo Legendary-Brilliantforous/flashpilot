@@ -896,7 +896,8 @@ class AiPageMixin:
 
             # recorderStateChanged signal is unreliable in this PyQt6 build;
             # transcription is triggered from _ai_stop_recording via QTimer.
-            self._ai_recorder.errorOccurred.connect(self._ai_on_recorder_error)
+            # errorOccurred signal is unreliable in this PyQt6 build; errors
+            # are caught by the surrounding try/except and transcription.
             self._ai_recorder.record()
         except Exception as exc:  # noqa: BLE001
             self.show_toast(self.tr("Recording failed"), str(exc), "error")
@@ -921,14 +922,6 @@ class AiPageMixin:
         if path:
             from PyQt6.QtCore import QTimer
             QTimer.singleShot(500, lambda p=path: self._ai_transcribe(p))
-
-    def _ai_on_recorder_error(self, error, error_string):
-        self.show_toast(self.tr("Recording error"), error_string, "error")
-        for btn in (getattr(self, "_ai_mic_btn", None),
-                    getattr(self, "_ai_panel_mic_btn", None)):
-            if btn is not None:
-                btn.setText("🎤")
-                btn.setStyleSheet(_btn_ghost())
 
     def _ai_transcribe(self, audio_path):
         """Transcribe the recorded audio and fill the input field."""
