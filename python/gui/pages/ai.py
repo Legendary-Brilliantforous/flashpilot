@@ -284,30 +284,42 @@ class AiPageMixin:
         input_row.setSpacing(8)
         self._ai_input = QPlainTextEdit()
         self._ai_input.setPlaceholderText(
-            self.tr("Ask about a failure, a mode, or a lock-removal method…")
+            self.tr("Ask about a failure, a mode, or a lock-removal method\u2026")
         )
-        self._ai_input.setFixedHeight(64)
+        self._ai_input.setFixedHeight(38)
         self._ai_input.setStyleSheet(
             f"QPlainTextEdit {{ background:{C['inset']}; color:{C['text']};"
-            f" border:1px solid {C['border']}; border-radius:8px;"
-            f" padding:6px; font-size:12px; }}"
+            f" border:1px solid {C['border']}; border-radius:19px;"
+            f" padding:4px 10px; font-size:12px; }}"
         )
+        self._ai_input.textChanged.connect(self._ai_input_changed)
         input_row.addWidget(self._ai_input, 1)
 
-        buttons = QVBoxLayout()
-        buttons.setSpacing(6)
-        self._ai_send_btn = QPushButton(self.tr("Send"))
-        self._ai_send_btn.setStyleSheet(_btn_primary())
+        self._ai_mic_btn = QPushButton(self.tr("\U0001f3a4"))
+        self._ai_mic_btn.setFixedSize(30, 30)
+        self._ai_mic_btn.setStyleSheet(_btn_ghost())
+        self._ai_mic_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._ai_mic_btn.setToolTip(self.tr("Record voice (Ctrl+Shift+M)"))
+        self._ai_mic_btn.clicked.connect(self._ai_toggle_recording)
+        input_row.addWidget(self._ai_mic_btn)
+
+        self._ai_send_btn = QPushButton(self.tr("\u2191"))
+        self._ai_send_btn.setFixedSize(30, 30)
+        self._ai_send_btn.setStyleSheet(self._ai_chatgpt_send_style())
         self._ai_send_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._ai_send_btn.clicked.connect(self._ai_send)
-        buttons.addWidget(self._ai_send_btn)
+        self._ai_send_btn.setEnabled(False)
+        input_row.addWidget(self._ai_send_btn)
+        lay.addLayout(input_row)
 
+        actions_row = QHBoxLayout()
+        actions_row.setSpacing(6)
         self._ai_stop_btn = QPushButton(self.tr("Stop"))
         self._ai_stop_btn.setStyleSheet(_btn_ghost())
         self._ai_stop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._ai_stop_btn.setEnabled(False)
         self._ai_stop_btn.clicked.connect(self._ai_stop)
-        buttons.addWidget(self._ai_stop_btn)
+        actions_row.addWidget(self._ai_stop_btn)
 
         attach_btn = QPushButton(self.tr("Attach"))
         attach_btn.setStyleSheet(_btn_ghost())
@@ -316,14 +328,8 @@ class AiPageMixin:
             self.tr("Attach a text file (log, crash report) to the question")
         )
         attach_btn.clicked.connect(self._ai_attach)
-        buttons.addWidget(attach_btn)
+        actions_row.addWidget(attach_btn)
 
-        self._ai_mic_btn = QPushButton(self.tr("🎤"))
-        self._ai_mic_btn.setStyleSheet(_btn_ghost())
-        self._ai_mic_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._ai_mic_btn.setToolTip(self.tr("Record voice (Ctrl+Shift+M)"))
-        self._ai_mic_btn.clicked.connect(self._ai_toggle_recording)
-        buttons.addWidget(self._ai_mic_btn)
         ask_btn = QPushButton(self.tr("Ask Assistant"))
         ask_btn.setStyleSheet(_btn_ghost())
         ask_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -331,9 +337,9 @@ class AiPageMixin:
             self.tr("Answer from FlashPilot's knowledge base (local, text-based)")
         )
         ask_btn.clicked.connect(self._ai_ask_local)
-        buttons.addWidget(ask_btn)
-        input_row.addLayout(buttons)
-        lay.addLayout(input_row)
+        actions_row.addWidget(ask_btn)
+        actions_row.addStretch(1)
+        lay.addLayout(actions_row)
 
         foot = QHBoxLayout()
         foot.setSpacing(8)
@@ -495,41 +501,49 @@ class AiPageMixin:
 
         self._ai_panel_input = QPlainTextEdit()
         self._ai_panel_input.setPlaceholderText(
-            self.tr("Ask about a failure or a lock-removal method…")
+            self.tr("Ask about a failure or a lock-removal method\u2026")
         )
-        self._ai_panel_input.setFixedHeight(44)
+        self._ai_panel_input.setFixedHeight(36)
         self._ai_panel_input.setStyleSheet(
             f"QPlainTextEdit {{ background:{C['inset']}; color:{C['text']};"
-            f" border:1px solid {C['border']}; border-radius:7px;"
-            f" padding:4px; font-size:11px; }}"
+            f" border:1px solid {C['border']}; border-radius:18px;"
+            f" padding:3px 8px; font-size:11px; }}"
         )
-        lay.addWidget(self._ai_panel_input)
+        self._ai_panel_input.textChanged.connect(self._ai_panel_input_changed)
+        panel_input_row = QHBoxLayout()
+        panel_input_row.setSpacing(6)
+        panel_input_row.addWidget(self._ai_panel_input, 1)
 
-        row = QHBoxLayout()
-        row.setSpacing(6)
-        self._ai_panel_send_btn = QPushButton(self.tr("Send"))
-        self._ai_panel_send_btn.setStyleSheet(_btn_primary())
+        self._ai_panel_mic_btn = QPushButton(self.tr("\U0001f3a4"))
+        self._ai_panel_mic_btn.setFixedSize(26, 26)
+        self._ai_panel_mic_btn.setStyleSheet(_btn_ghost())
+        self._ai_panel_mic_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._ai_panel_mic_btn.setToolTip(self.tr("Record voice"))
+        self._ai_panel_mic_btn.clicked.connect(self._ai_toggle_recording)
+        panel_input_row.addWidget(self._ai_panel_mic_btn)
+
+        self._ai_panel_send_btn = QPushButton(self.tr("\u2191"))
+        self._ai_panel_send_btn.setFixedSize(26, 26)
+        self._ai_panel_send_btn.setStyleSheet(self._ai_chatgpt_send_style())
         self._ai_panel_send_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._ai_panel_send_btn.clicked.connect(self._ai_panel_send)
-        row.addWidget(self._ai_panel_send_btn)
+        self._ai_panel_send_btn.setEnabled(False)
+        panel_input_row.addWidget(self._ai_panel_send_btn)
+        lay.addLayout(panel_input_row)
+
+        controls_row = QHBoxLayout()
+        controls_row.setSpacing(6)
         self._ai_panel_stop_btn = QPushButton(self.tr("Stop"))
         self._ai_panel_stop_btn.setStyleSheet(_btn_ghost())
         self._ai_panel_stop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._ai_panel_stop_btn.setEnabled(False)
         self._ai_panel_stop_btn.clicked.connect(self._ai_stop)
-        row.addWidget(self._ai_panel_stop_btn)
-
-        self._ai_panel_mic_btn = QPushButton(self.tr("🎤"))
-        self._ai_panel_mic_btn.setStyleSheet(_btn_ghost())
-        self._ai_panel_mic_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._ai_panel_mic_btn.setToolTip(self.tr("Record voice"))
-        self._ai_panel_mic_btn.clicked.connect(self._ai_toggle_recording)
-        row.addWidget(self._ai_panel_mic_btn)
-        row.addStretch(1)
+        controls_row.addWidget(self._ai_panel_stop_btn)
+        controls_row.addStretch(1)
         grip = QSizeGrip(panel)
         grip.setFixedSize(14, 14)
-        row.addWidget(grip, 0, Qt.AlignmentFlag.AlignBottom)
-        lay.addLayout(row)
+        controls_row.addWidget(grip, 0, Qt.AlignmentFlag.AlignBottom)
+        lay.addLayout(controls_row)
 
         panel.setMinimumSize(320, 300)
         panel.resize(400, 460)
@@ -694,10 +708,54 @@ class AiPageMixin:
                 f"color:{C['ok'] if ready else C['warn']}; font-size:10px;"
             )
         if not getattr(self, "_ai_busy", False):
-            for btn in (getattr(self, "_ai_send_btn", None),
-                        getattr(self, "_ai_panel_send_btn", None)):
-                if btn is not None:
-                    btn.setEnabled(ready)
+            page_send = getattr(self, "_ai_send_btn", None)
+            panel_send = getattr(self, "_ai_panel_send_btn", None)
+            if page_send is not None:
+                page_send.setEnabled(self._ai_send_ready())
+            if panel_send is not None:
+                panel_send.setEnabled(self._ai_panel_send_ready())
+
+    # ------------------------------------------------------------------
+    # ChatGPT-style input affordances (compact pill + inline round send)
+    # ------------------------------------------------------------------
+    def _ai_chatgpt_send_style(self):
+        """ChatGPT's round, inline send control (arrow-up inside a circle)."""
+        return (
+            f"QPushButton {{ background:{C['accent']}; color:#ffffff; border:none;"
+            f" border-radius:15px; font-size:14px; font-weight:800; }}"
+            f"QPushButton:disabled {{ background:{C['inset']}; color:{C['mute']}; }}"
+        )
+
+    def _ai_input_changed(self):
+        """ChatGPT-style: the send button lights up only when there is text."""
+        if getattr(self, "_ai_busy", False):
+            return
+        btn = getattr(self, "_ai_send_btn", None)
+        if btn is not None:
+            btn.setEnabled(self._ai_send_ready())
+
+    def _ai_panel_input_changed(self):
+        if getattr(self, "_ai_busy", False):
+            return
+        btn = getattr(self, "_ai_panel_send_btn", None)
+        if btn is not None:
+            btn.setEnabled(self._ai_panel_send_ready())
+
+    def _ai_send_ready(self) -> bool:
+        widget = getattr(self, "_ai_input", None)
+        if widget is None:
+            return False
+        has_text = bool(widget.toPlainText().strip())
+        ready, _reason = self._ai_ready()
+        return has_text and ready and not getattr(self, "_ai_busy", False)
+
+    def _ai_panel_send_ready(self) -> bool:
+        widget = getattr(self, "_ai_panel_input", None)
+        if widget is None:
+            return False
+        has_text = bool(widget.toPlainText().strip())
+        ready, _reason = self._ai_ready()
+        return has_text and ready and not getattr(self, "_ai_busy", False)
 
     # ------------------------------------------------------------------
     # Context from the live window
@@ -1036,11 +1094,16 @@ class AiPageMixin:
 
     def _ai_append_transcription(self, text):
         existing = self._ai_input.toPlainText().strip()
+        was_empty = not existing
         if existing:
             self._ai_input.setPlainText(existing + " " + text)
         else:
             self._ai_input.setPlainText(text)
         self._ai_input.setFocus()
+        if was_empty and not getattr(self, "_ai_busy", False):
+            # ChatGPT-style voice: a lone spoken question goes straight to the
+            # advisor instead of sitting unsubmitted in the box.
+            self._ai_send()
 
     def _ai_stop(self):
         self._ai_cancel.set()
@@ -1084,6 +1147,12 @@ class AiPageMixin:
         name = manager.create(self.tr("New chat"))
         self.settings.setValue("ai_active_session", name)
         self._ai_refresh_sessions()
+        opener = self.tr(
+            "What on your mind today? Tell me what you are chasing \u2014 a "
+            "flashing bootloader, a failed FRP, a stuck download mode \u2014 and "
+            "I will walk it through in plain terms."
+        )
+        self._ai_chat().append("assistant", opener)
         self._ai_render_history()
         self._ai_render_suggestions([])
 

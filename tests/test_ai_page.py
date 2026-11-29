@@ -83,7 +83,7 @@ def test_page_has_transcript_input_and_read_only_note(test_window):
     win._on_section("ai")
     assert win._ai_view is not None
     assert win._ai_input.placeholderText()
-    assert win._ai_send_btn.text() == "Send"
+    assert win._ai_send_btn.text() == "\u2191"
     assert win._ai_stop_btn.isEnabled() is False
     # The read-only promise is visible on the page itself.
     page = win._ai_view.parent()
@@ -205,6 +205,53 @@ def test_log_tail_returns_the_newest_lines(test_window):
     win._log_buffer = [("info", f"line {i}") for i in range(300)]
     tail = win.ai_log_tail(5).splitlines()
     assert tail == [f"line {i}" for i in range(295, 300)]
+
+
+# --------------------------------------------------------------------------
+# ChatGPT-style input (compact pill + inline round send)
+# --------------------------------------------------------------------------
+
+def test_chatgpt_send_button_is_round_and_lights_on_typing(test_window, ready_advisor):
+    win = test_window()
+    _configure(win)
+    win._on_section("ai")
+    win._ai_chat().clear()
+    assert win._ai_send_btn.text() == "\u2191"
+    assert win._ai_send_btn.isEnabled() is False  # nothing typed yet
+    win._ai_input.setPlainText("why did odin fail?")
+    assert win._ai_send_btn.isEnabled() is True
+    win._ai_input.setPlainText("")
+    assert win._ai_send_btn.isEnabled() is False
+
+
+def test_panel_send_button_follows_panel_input(test_window, ready_advisor):
+    win = test_window()
+    _configure(win)
+    win._on_section("ai")
+    win._ai_chat().clear()
+    win.show()
+    _settle(rounds=10)
+    win._ai_toggle_panel()
+    panel = win._ai_panel
+    assert panel is not None
+    assert win._ai_panel_send_btn.text() == "\u2191"
+    assert win._ai_panel_send_btn.isEnabled() is False
+    win._ai_panel_input.setPlainText("what does BROM mean?")
+    assert win._ai_panel_send_btn.isEnabled() is True
+    win._ai_toggle_panel()
+    win.close()
+
+
+def test_new_session_opener_opens_the_conversation(test_window, ready_advisor):
+    """A fresh advisor session opens with the conversational question, so the
+    ChatGPT-style voice flow has an AI turn to answer before the user speaks."""
+    win = test_window()
+    _configure(win)
+    win._on_section("ai")
+    win._ai_chat().clear()
+    win._ai_session_new()
+    assert win._ai_chat().messages[-1]["role"] == "assistant"
+    assert "What on your mind" in win._ai_chat().messages[-1]["content"]
 
 
 # --------------------------------------------------------------------------
