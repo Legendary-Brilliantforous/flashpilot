@@ -358,7 +358,7 @@ fn main() {
         }
         "mtk-flash-auto" => {
             if args.len() < 4 {
-                eprintln!("usage: flashpilot-bridge mtk-flash-auto <target> <folder> [--scatter <path>] [--da <auto|da.bin|da_dir>] [--include-boot-regions] [--format-all] [--erase-userdata] [--dry-run] [--backup-before-flash <dir>] [--resume] [--checkpoint <path>]");
+                eprintln!("usage: flashpilot-bridge mtk-flash-auto <target> <folder> [--scatter <path>] [--da <auto|da.bin|da_dir>] [--include-boot-regions] [--format-all] [--erase-userdata] [--dry-run] [--no-verify] [--backup-before-flash <dir>] [--resume] [--checkpoint <path>]");
                 eprintln!("  Discovers the scatter in <folder> (a *.txt with 'partition_index'");
                 eprintln!("  and 'partition_name') unless --scatter is given; DA defaults to the");
                 eprintln!("  bundled containers. Boot-area entries are skipped unless");
@@ -397,6 +397,7 @@ fn main() {
                     "--include-boot-regions" => flash_opts.include_boot_regions = true,
                     "--format-all" => flash_opts.format_all = true,
                     "--dry-run" => flash_opts.dry_run = true,
+                    "--no-verify" => flash_opts.no_verify = true,
                     "--resume" => flash_opts.resume = true,
                     "--checkpoint" => {
                         i += 1;
@@ -422,7 +423,7 @@ fn main() {
                         eprintln!(
                             "error: unknown option '{other}' (expected --scatter <path>, \
                              --da <spec>, --include-boot-regions, --format-all, --erase-userdata, \
-                             --dry-run, --backup-before-flash <dir>, --resume, --checkpoint <path>)"
+                             --dry-run, --no-verify, --backup-before-flash <dir>, --resume, --checkpoint <path>)"
                         );
                         exit(2);
                     }

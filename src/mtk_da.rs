@@ -456,6 +456,11 @@ pub struct FlashOptions {
     /// Resume a previously interrupted flash: skip partitions whose checkpoint
     /// entry matches the current image hash, and persist progress as it goes.
     pub resume: bool,
+    /// Skip the post-write read-back verification. Verification is ON by
+    /// default (the commercial-tool behavior): every written region is read
+    /// back and compared byte-for-byte with the source image, and a mismatch
+    /// is a hard failure instead of a silent bad flash.
+    pub no_verify: bool,
 }
 
 /// Partition names a `--format-all` run erases before downloading: every
@@ -1264,6 +1269,21 @@ impl DaSession {
         // Final ack
         let _ = self.session.read_exact(2, Duration::from_secs(5))?;
         Ok(())
+    }
+
+    /// Read back the region that was just written and compare it with the
+    /// source image. Returns a human-readable mismatch reason on failure.
+    fn verify_written_region(
+        &self,
+        name: &str,
+        start: u64,
+        expected: &[u8],
+    ) -> std::result::Result<(), String> {
+        let actual = self
+            .read_partition_bytes(name, start, expected.len() as u64)
+            .map_err(|e| format!("read-back failed: {e}"))?;
+        crate::util::verify_bytes_match(expected, &actual)
+            .map_err(|e| format!("content mismatch: {e}"))
     }
 
     /// Read a named partition into a Vec (raw read, no scatter needed).
@@ -2180,6 +2200,32 @@ impl DaSession {
                     let _ = save_checkpoint(path, &checkpoint);
                 }
                 continue;
+            }
+            // Verify-after-write (default ON; --no-verify skips it): read the
+            // exact region back and compare it with the source image. A write
+            // that did not stick must never be reported as a good flash.
+            if !opts.no_verify {
+                match self.verify_written_region(&target_name, entry.start_addr, &data) {
+                    Ok(()) => println!(
+                        "Verified {target_name} ({} bytes match)",
+                        data.len()
+                    ),
+                    Err(e) => {
+                        let msg = format!("{target_name}: VERIFY FAILED after write: {e}");
+                        println!("FAILED {msg}");
+                        failed.push(msg);
+                        // Keep the checkpoint honest: this partition is NOT done.
+                        if let Some(path) = checkpoint_path.as_deref() {
+                            checkpoint.entries.push(FlashCheckpointEntry {
+                                partition: target_name.clone(),
+                                image_sha256: image_sha.clone(),
+                                ok: false,
+                            });
+                            let _ = save_checkpoint(path, &checkpoint);
+                        }
+                        continue;
+                    }
+                }
             }
             // Record success so a later --resume can skip this entry.
             if let Some(path) = checkpoint_path.as_deref() {
@@ -3839,6 +3885,18 @@ pub fn mtk_detect_extended() -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flash_options_verify_after_write_by_default() {
+        // Commercial-tool behavior: a full flash reads back what it wrote.
+        // Only an explicit --no-verify may turn the check off.
+        let opts = FlashOptions::default();
+        assert!(
+            !opts.no_verify,
+            "verify-after-write must be ON unless --no-verify is passed"
+        );
+        assert!(!opts.dry_run);
+    }
 
     #[test]
     fn unimplemented_soc_exploits_fail_before_hardware() {
