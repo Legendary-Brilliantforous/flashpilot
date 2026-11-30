@@ -17,9 +17,11 @@ mod imgtools;
 mod moto_flash;
 mod mtk;
 mod mtk_da;
+mod mtk_da_patch;
 mod mtk_xflash;
 mod mtk_daloader;
 mod mtk_exploit;
+mod mtk_preloader_corpus;
 mod mtk_sla;
 mod mtk_sla_keys;
 mod mtp;
@@ -68,6 +70,11 @@ fn main() {
             "  mtk-payload-check      show which bypass_utility payloads are installed (no device)"
         );
         eprintln!("  mtk-brom-dump <t> <out>  run the bypass and save the BootROM if the payload offers one");
+        eprintln!(
+            "  mtk-bypass-sweep <t> <payload> <var1_hex> <count> [watchdog] [payload_addr] [uart]  sweep var_1 for an unknown SoC"
+        );
+        eprintln!("  mtk-preloader-corpus   list per-model preloader corpus dirs (no device)");
+        eprintln!("  mtk-preloader-lookup <hw_code_hex>  resolve a preloader from the corpus");
         eprintln!("  mtk-dealer <t> <da>    dealer mode (auth, unlock, FRP erase, secure config)");
         eprintln!("  mtk-emergency-mode <t> <da>  emergency mode (full partition access)");
         eprintln!("  mtk-exploit <t> <type> [payload]  BROM exploit (mtk_bypass|kamakiri2|dump_preloader|patch_da|custom)");
@@ -112,7 +119,7 @@ fn main() {
         eprintln!("  qcom-frp-reset <t> [--programmer <path|auto>] [--wipe-data] [--storage auto|emmc|ufs]");
         eprintln!("  qcom-info <t>          get device info via Sahara");
         eprintln!("  config-show            show AppConfig / MtkConfig / SamsungConfig defaults (wires config types)");
-        eprintln!("  mtk-crash-brom <bus:addr>  crash PRELOADER (2000) into BootROM\n");
+        eprintln!("  mtk-crash-brom <bus:addr> [attempts]  crash PRELOADER (2000) into BootROM (bounded retry)\n");
         eprintln!("  mtk-brom-exploit <t> <type> [payload]  direct BROM exploit dispatch (wires mtk_brom_exploit)");
         eprintln!("  mtk-detect-extended    extended MTK detect (wires mtk_detect_extended + OperationContext)");
         eprintln!("  mtk-mem-probe <t>      probe BROM memory (wires read16/write16/write32/reset_device)");
@@ -754,7 +761,7 @@ fn main() {
         }
         "mtk-crash-brom" => {
             if args.len() < 3 {
-                eprintln!("usage: flashpilot-bridge mtk-crash-brom <bus:addr>");
+                eprintln!("usage: flashpilot-bridge mtk-crash-brom <bus:addr> [attempts]");
                 exit(2);
             }
             let loc: Vec<&str> = args[2].split(':').collect();
@@ -771,7 +778,81 @@ fn main() {
                     exit(2);
                 }
             };
-            mtk_exploit::preloader_crash_to_brom(bus, addr)
+            let attempts = args
+                .get(3)
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(3);
+            mtk_exploit::preloader_crash_to_brom_opts(bus, addr, attempts)
+        }
+        "mtk-bypass-sweep" => {
+            if args.len() < 6 {
+                eprintln!(
+                    "usage: flashpilot-bridge mtk-bypass-sweep <bus:addr> <payload> <var1_hex> <count> [watchdog_hex] [payload_addr_hex] [uart_hex]"
+                );
+                exit(2);
+            }
+            let parse_hex = |s: &str, what: &str| -> u32 {
+                let t = s.trim().trim_start_matches("0x").trim_start_matches("0X");
+                match u32::from_str_radix(t, 16) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        eprintln!("error: bad {what} '{s}' (hex expected)");
+                        exit(2);
+                    }
+                }
+            };
+            let params = mtk_exploit::BypassSweepParams {
+                payload_path: std::path::PathBuf::from(&args[3]),
+                var1_start: parse_hex(&args[4], "var1"),
+                count: args[5].parse::<u32>().unwrap_or(0),
+                watchdog: args
+                    .get(6)
+                    .map(|s| parse_hex(s, "watchdog"))
+                    .unwrap_or(0x1000_7000),
+                payload_addr: args
+                    .get(7)
+                    .map(|s| parse_hex(s, "payload_addr"))
+                    .unwrap_or(0x100A00),
+                uart: args
+                    .get(8)
+                    .map(|s| parse_hex(s, "uart"))
+                    .unwrap_or(0x1100_2000),
+                var0: None,
+            };
+            mtk_exploit::brom_sweep_var1(&args[2], &params)
+        }
+        "mtk-preloader-corpus" => Ok(mtk_preloader_corpus::corpus_report()),
+        "mtk-preloader-lookup" => {
+            if args.len() < 3 {
+                eprintln!("usage: flashpilot-bridge mtk-preloader-lookup <hw_code_hex>");
+                exit(2);
+            }
+            let t = args[2]
+                .trim()
+                .trim_start_matches("0x")
+                .trim_start_matches("0X");
+            let hw = match u32::from_str_radix(t, 16) {
+                Ok(v) => v,
+                Err(_) => {
+                    eprintln!("error: bad hw_code '{}' (hex expected)", args[2]);
+                    exit(2);
+                }
+            };
+            match mtk_preloader_corpus::lookup(hw) {
+                Some(blob) => Ok(serde_json::json!({
+                    "hw_code": format!("0x{hw:x}"),
+                    "path": blob.path.display().to_string(),
+                    "bytes": blob.bytes.len(),
+                    "preloader": true,
+                })
+                .to_string()),
+                None => Ok(serde_json::json!({
+                    "hw_code": format!("0x{hw:x}"),
+                    "path": null,
+                    "preloader": false,
+                })
+                .to_string()),
+            }
         }
         "mtk-brom-exploit" => {
             if args.len() < 4 {
@@ -1830,6 +1911,7 @@ fn device_arg(cmd: &str, arg2: Option<&String>) -> Option<String> {
             | "mtk-emergency-mode"
             | "mtk-exploit"
             | "mtk-crash-brom"
+            | "mtk-bypass-sweep"
             | "mtk-brom-exploit"
             | "mtk-brom-dump"
             | "mtk-mem-probe"

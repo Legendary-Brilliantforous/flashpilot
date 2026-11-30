@@ -924,10 +924,26 @@ struct DaPayload {
     description: String,
 }
 
+/// Both DA stages resolved from a spec. `da2` is `None` for a plain `.bin`
+/// (single-stage) or a preloader-corpus fallback.
+struct DaStages {
+    da1: DaPayload,
+    da2: Option<Vec<u8>>,
+    da2_addr: u32,
+    da2_sig_len: usize,
+    da1_sig_len: usize,
+    v6: bool,
+}
+
 /// Resolve the DA to upload for `hw_code` from a spec: a plain `.bin`, or the
 /// per-chip entry of the V5/V6 containers (V5 first — this engine speaks the
-/// legacy protocol).
+/// legacy protocol). When no container entry exists, a per-model preloader
+/// from the corpus is used as the DA (see `mtk_preloader_corpus`).
 fn resolve_da_payload(source: &DaSource, hw_code: u32) -> Result<DaPayload> {
+    Ok(resolve_da_stages(source, hw_code)?.da1)
+}
+
+fn resolve_da_stages(source: &DaSource, hw_code: u32) -> Result<DaStages> {
     if let DaSource::Bin(path) = source {
         let bytes = fs::read(path)
             .map_err(|e| BridgeError::Io(format!("read DA {}: {e}", path.display())))?;
@@ -938,15 +954,22 @@ fn resolve_da_payload(source: &DaSource, hw_code: u32) -> Result<DaPayload> {
             )));
         }
         let (addr, _) = crate::mtk_exploit::parse_preloader(&bytes);
-        return Ok(DaPayload {
-            description: format!(
-                "DA binary {} — {} bytes @ 0x{addr:x}",
-                path.display(),
-                bytes.len()
-            ),
-            bytes,
-            addr,
-            sig_len: 0,
+        return Ok(DaStages {
+            da1: DaPayload {
+                description: format!(
+                    "DA binary {} — {} bytes @ 0x{addr:x}",
+                    path.display(),
+                    bytes.len()
+                ),
+                bytes,
+                addr,
+                sig_len: 0,
+            },
+            da2: None,
+            da2_addr: 0,
+            da2_sig_len: 0,
+            da1_sig_len: 0,
+            v6: false,
         });
     }
 
@@ -990,26 +1013,66 @@ fn resolve_da_payload(source: &DaSource, hw_code: u32) -> Result<DaPayload> {
         (Some(e), _, Some(d), _) => (e, v5c.as_ref().unwrap(), d),
         (None, Some(e), _, Some(d)) => (e, v6c.as_ref().unwrap(), d),
         _ => {
+            // No container entry: fall back to a per-model preloader dump if
+            // the user supplied a corpus. This keeps a device whose SoC is
+            // newer than the bundled containers usable without hand-rolling
+            // a DA.
+            if let Some(blob) = crate::mtk_preloader_corpus::lookup(hw_code) {
+                let (addr, data) = crate::mtk_exploit::parse_preloader(&blob.bytes);
+                if !data.is_empty() {
+                    return Ok(DaStages {
+                        da1: DaPayload {
+                            description: blob.description(),
+                            bytes: data,
+                            addr,
+                            sig_len: 0,
+                        },
+                        da2: None,
+                        da2_addr: 0,
+                        da2_sig_len: 0,
+                        da1_sig_len: 0,
+                        v6: false,
+                    });
+                }
+            }
             let marketing = crate::mtk_daloader::marketing_dacode(hw_code)
                 .map(|m| format!(" (dacode {m:#06x})"))
                 .unwrap_or_default();
+            let corpus = crate::mtk_preloader_corpus::corpus_dirs()
+                .iter()
+                .map(|d| d.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
             return Err(BridgeError::InvalidArgument(format!(
-                "no DA entry for hw {hw_code:#06x}{marketing} in the bundled containers"
+                "no DA entry for hw {hw_code:#06x}{marketing} in the bundled containers, and no \
+                 per-model preloader in the corpus ({corpus}); set FLASHPILOT_MTK_PRELOADER_DIR"
             )));
         }
     };
     let (da1, addr, sig_len) = container.stage1(entry, container_data)?;
-    Ok(DaPayload {
-        description: format!(
-            "Bundled DA ({} container): entry hw 0x{:04x} — stage1 {} bytes @ 0x{:x}",
-            if entry.v6 { "V6/XML" } else { "V5/legacy" },
-            entry.hw_code,
-            da1.len(),
-            addr
-        ),
-        bytes: da1.to_vec(),
-        addr,
-        sig_len,
+    // A single-stage entry is still a valid DA; only carbonara needs DA2.
+    let (da2, da2_addr, da2_sig_len) = match container.stage2(entry, container_data) {
+        Ok((d, a, s)) => (Some(d.to_vec()), a, s),
+        Err(_) => (None, 0, 0),
+    };
+    Ok(DaStages {
+        da1: DaPayload {
+            description: format!(
+                "Bundled DA ({} container): entry hw 0x{:04x} — stage1 {} bytes @ 0x{:x}",
+                if entry.v6 { "V6/XML" } else { "V5/legacy" },
+                entry.hw_code,
+                da1.len(),
+                addr
+            ),
+            bytes: da1.to_vec(),
+            addr,
+            sig_len,
+        },
+        da2,
+        da2_addr,
+        da2_sig_len,
+        da1_sig_len: sig_len,
+        v6: entry.v6,
     })
 }
 /// DA (Download Agent) session for partition operations
@@ -1092,6 +1155,12 @@ impl DaSession {
 
     pub fn set_hw_code(&mut self, hw_code: u32) {
         self.hw_code = hw_code;
+    }
+
+    /// Consume the session and hand the raw BROM/DA transport to a different
+    /// protocol layer (e.g. `XFlashSession` for the `carbonara` DA2 boot).
+    pub fn into_brom_session(self) -> BromSession {
+        self.session
     }
 
     /// Send DA command with echo protocol
@@ -3742,10 +3811,205 @@ pub fn mtk_emergency_mode(_target: &str, _da_path: &str) -> Result<String> {
     ))
 }
 
+/// Resolve a target for the unified bypass: an explicit `bus:addr` passes
+/// through; `auto` is accepted only when exactly one MediaTek device is on the
+/// bus (never guess between several).
+fn resolve_single_mtk_target(target: &str) -> Result<String> {
+    let devices = usb::collect_devices(None)?;
+    let ports: Vec<(u8, u8)> = devices
+        .iter()
+        .filter(|d| is_mtk_vid(d.vid))
+        .map(|d| (d.bus, d.address))
+        .collect();
+    pick_single_target(target, &ports)
+}
+
+fn pick_single_target(target: &str, ports: &[(u8, u8)]) -> Result<String> {
+    let t = target.trim();
+    if !t.is_empty() && t != "auto" {
+        return Ok(t.to_string());
+    }
+    match ports.len() {
+        1 => Ok(format!("{}:{}", ports[0].0, ports[0].1)),
+        0 => Err(BridgeError::DeviceState(
+            crate::error::DeviceStateError::NotInBromMode,
+        )),
+        count => Err(BridgeError::DeviceState(
+            crate::error::DeviceStateError::AmbiguousTarget { count },
+        )),
+    }
+}
+
+/// DA auth bypass (mtkclient `carbonara`).
+///
+/// Uploads the stock DA1 for the detected SoC (running the BROM exploit first
+/// when the BootROM is protected), patches the DA2 image, rewrites the DA2
+/// checksum slot in DA1's memory, then boots the patched DA2 with XFlash
+/// `BOOT_TO`. The DA-level download-agent auth check therefore never runs.
+///
+/// Requires the bundled `MTK_DA_V5/V6` container: a single `.bin` DA has no
+/// second stage to patch, and a preloader-corpus fallback has no DA2 either.
+pub fn mtk_da_auth_bypass(target: &str, da_spec: &str) -> Result<String> {
+    let source = classify_da_spec(da_spec)?;
+    if matches!(source, DaSource::Bin(_)) {
+        return Err(BridgeError::NotSupported(
+            "DA auth bypass needs a V5/V6 DA container (MTK_DA_V5.bin / MTK_DA_V6.bin); a single \
+             .bin DA has no second stage to patch"
+                .to_string(),
+        ));
+    }
+
+    // DA1 is uploaded by the normal path (including the protected-BROM
+    // exploit and the 0xC0 loader sync).
+    let opened = open_da_session(target, da_spec)?;
+    let (da1_addr, _, _, hw_code) = opened.da.da_info();
+    let mut out = opened.log;
+
+    let stages = resolve_da_stages(&source, hw_code)?;
+    let da2 = stages.da2.ok_or_else(|| {
+        BridgeError::NotSupported(format!(
+            "hw {hw_code:#06x}: no DA2 region in the container; carbonara needs a two-stage DA"
+        ))
+    })?;
+
+    // carbonara boots DA2 through the XFlash BOOT_TO command. XML/V6 loaders
+    // use a different command encoding that is not implemented here; refuse
+    // them explicitly instead of timing out against the wrong protocol.
+    if stages.v6 {
+        return Err(BridgeError::NotSupported(format!(
+            "hw {hw_code:#06x}: DA2 is a V6/XML loader; DA auth bypass currently supports the \
+             XFlash (V5) BOOT_TO path only"
+        )));
+    }
+
+    if let Some(reason) = crate::mtk_da_patch::check_carbonara_patched(&stages.da1.bytes) {
+        return Err(BridgeError::NotSupported(format!(
+            "hw {hw_code:#06x}: DA1 is already patched against carbonara ({reason}); the DA2 \
+             auth check cannot be bypassed with this DA"
+        )));
+    }
+
+    let patch = crate::mtk_da_patch::patch_da2_legacy(&da2);
+    if !patch.is_patched() {
+        out.push(
+            "no known DA2 auth pattern matched; the stock DA2 will be booted unpatched"
+                .to_string(),
+        );
+    }
+    if patch.applied.iter().any(|p| *p == "cmd_f0") {
+        out.push("DA2 CMD 0xF0 (storage info) trampoline installed".to_string());
+    }
+
+    let strip = if stages.da2_sig_len != 0 {
+        let len = patch.patched.len().checked_sub(stages.da2_sig_len).ok_or_else(|| {
+            BridgeError::InvalidArgument("DA2 signature length exceeds the image".to_string())
+        })?;
+        &patch.patched[..len]
+    } else {
+        &patch.patched[..]
+    };
+    if strip.is_empty() {
+        return Err(BridgeError::InvalidArgument(
+            "DA2 is empty after stripping its signature".to_string(),
+        ));
+    }
+
+    let (hash_pos, hash_mode, hashlen) = crate::mtk_da_patch::compute_hash_pos(
+        &stages.da1.bytes,
+        &da2,
+        stages.da1_sig_len,
+        stages.da2_sig_len,
+        stages.v6,
+    )
+    .ok_or_else(|| {
+        BridgeError::Protocol(crate::error::ProtocolError::UnexpectedResponse(format!(
+            "hw {hw_code:#06x}: could not locate the DA2 checksum slot in DA1 (no digest of the \
+             DA2 image and no V5/V6 fallback marker); carbonara cannot patch this DA"
+        )))
+    })?;
+    if hashlen > strip.len() {
+        return Err(BridgeError::Protocol(
+            crate::error::ProtocolError::UnexpectedResponse(format!(
+                "hw {hw_code:#06x}: DA2 checksum covers {hashlen} bytes but the patched stage is \
+                 only {}",
+                strip.len()
+            )),
+        ));
+    }
+    // Repoint the DA1 checksum slot at the patched DA2. This also validates
+    // that the slot is large enough for the selected digest.
+    let da1_patched =
+        crate::mtk_da_patch::fix_hash(&stages.da1.bytes, &strip[..hashlen], hash_pos, hash_mode)
+            .ok_or_else(|| {
+                BridgeError::Protocol(crate::error::ProtocolError::UnexpectedResponse(format!(
+                    "hw {hw_code:#06x}: DA1 checksum slot {hash_pos:#x} is too small for a {} \
+                     digest",
+                    hash_mode.name()
+                )))
+            })?;
+    let digest =
+        &da1_patched[hash_pos..hash_pos + hash_mode.len()];
+
+    // Hand the live DA connection to the XFlash protocol and boot stage 2.
+    let mut xf = crate::mtk_xflash::XFlashSession::new(opened.da.into_brom_session());
+    if !xf.sync() {
+        return Err(BridgeError::Protocol(
+            crate::error::ProtocolError::UnexpectedResponse(
+                "XFlash sync after DA1 failed".to_string(),
+            ),
+        ));
+    }
+    // `setup_env` is the first real XFlash round-trip. A legacy DA does not
+    // answer it, and booting DA2 over the wrong protocol would only time out.
+    if !xf.setup_env() {
+        return Err(BridgeError::NotSupported(format!(
+            "hw {hw_code:#06x}: DA1 did not answer the XFlash SETUP_ENVIRONMENT command; this \
+             looks like a legacy DA (no BOOT_TO). DA auth bypass needs an XFlash DA2"
+        )));
+    }
+    let _ = xf.setup_hw_init();
+
+    // Rewrite the DA1 checksum slot in RAM. mtkclient ignores the return value:
+    // the write lands, and the jump to the slot is immediately superseded by
+    // the DA2 boot below.
+    let _ = xf.boot_to(da1_addr as u64 + hash_pos as u64, &digest);
+
+    let da2_addr = stages.da2_addr & 0xFFFF_FFFF;
+    let boot_addr = if da2_addr == 0 { 0x4000_0000 } else { da2_addr as u64 };
+    if !xf.boot_to(boot_addr, strip) {
+        return Err(BridgeError::Protocol(
+            crate::error::ProtocolError::UnexpectedResponse(format!(
+                "hw {hw_code:#06x}: patched DA2 boot at {boot_addr:#x} failed; the device is \
+                 still controlled by DA1 (checksum slot {hash_pos:#x})"
+            )),
+        ));
+    }
+    xf.reinit();
+
+    out.push(format!("hw {hw_code:#06x}: DA2 {} ({})", hash_mode.name(), patch.applied.join(", ")));
+    out.push(format!(
+        "DA1 checksum slot {hash_pos:#x} rewritten for the patched DA2; DA2 booted at {boot_addr:#x}"
+    ));
+    out.push("DA auth bypass applied — DA2 is live".to_string());
+
+    Ok(serde_json::json!({
+        "bypass": "da_auth_bypass",
+        "supported": true,
+        "hw_code": format!("0x{hw_code:x}"),
+        "da1_addr": format!("0x{da1_addr:x}"),
+        "da2_addr": format!("0x{boot_addr:x}"),
+        "hash_mode": hash_mode.name(),
+        "hash_pos": format!("0x{hash_pos:x}"),
+        "patched": patch.applied,
+        "results": out,
+    })
+    .to_string())
+}
+
 /// Unified bypass entry point - wires mtk_brom_exploit + config timeouts as load-bearing
 pub fn mtk_bypass_unified(
     target: &str,
-    _da_path: &str,
+    da_path: &str,
     scatter_path: Option<&str>,
     config: MtkBypassConfig,
 ) -> Result<String> {
@@ -3785,11 +4049,13 @@ pub fn mtk_bypass_unified(
             }
         }
         MtkBypassMode::DaAuthBypass => {
-            // Previously only appended a text line ("DA auth bypass mode")
-            // and returned success without patching or sending anything.
-            return Err(BridgeError::NotSupported(
-                "DA auth bypass not implemented".to_string(),
-            ));
+            let resolved = resolve_single_mtk_target(target)?;
+            let spec = if da_path.trim().is_empty() {
+                "auto"
+            } else {
+                da_path
+            };
+            return mtk_da_auth_bypass(&resolved, spec);
         }
         MtkBypassMode::FactoryMode => {
             results.push("Factory/Dealer mode".to_string());
@@ -4203,13 +4469,33 @@ is_download: true
     }
 
     #[test]
-    fn da_auth_bypass_is_not_implemented() {
+    fn da_auth_bypass_rejects_single_bin_da() {
+        // A single-stage .bin has no DA2 to patch: the mode must refuse it
+        // before touching the device rather than silently doing nothing.
+        let da = tempfile::Builder::new()
+            .suffix(".bin")
+            .tempfile()
+            .expect("temp da");
+        std::fs::write(da.path(), b"MMM\x01not-a-real-da").unwrap();
         let cfg = MtkBypassConfig {
             mode: MtkBypassMode::DaAuthBypass,
             ..Default::default()
         };
-        let err = mtk_bypass_unified("1:1", "/missing/da.bin", None, cfg).unwrap_err();
-        assert!(err.to_string().contains("not implemented"), "{err}");
+        let err = mtk_bypass_unified("1:1", da.path().to_str().unwrap(), None, cfg).unwrap_err();
+        assert!(matches!(err, BridgeError::NotSupported(_)), "{err}");
+        assert!(err.to_string().contains("V5/V6"), "{err}");
+    }
+
+    #[test]
+    fn auto_target_requires_exactly_one_mtk_device() {
+        assert_eq!(pick_single_target("3:4", &[(1, 2)]).unwrap(), "3:4");
+        assert_eq!(pick_single_target("auto", &[(1, 2)]).unwrap(), "1:2");
+        assert!(pick_single_target("auto", &[]).is_err());
+        let err = pick_single_target("auto", &[(1, 2), (3, 4)]).unwrap_err();
+        assert!(matches!(
+            err,
+            BridgeError::DeviceState(crate::error::DeviceStateError::AmbiguousTarget { count: 2 })
+        ));
     }
 
     #[test]

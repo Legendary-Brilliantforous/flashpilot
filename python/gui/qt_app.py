@@ -5947,7 +5947,9 @@ class FlashPilotWindow(
             if auth_bypass:
                 self._ui.line.emit("[step] " + self.tr("Running auth bypass (da_auth_bypass)..."))
                 try:
-                    self._mtk_run(["mtk-bypass", "auto", da, "da_auth_bypass", scatter, "1"], timeout=300)
+                    # carbonara patches DA2, so it needs the bundled V5/V6
+                    # container rather than the selected single .bin DA.
+                    self._mtk_run(["mtk-bypass", "auto", "auto", "da_auth_bypass", scatter, "1"], timeout=300)
                 except Exception as e:
                     self._toasts.show_error(self.tr("Auth bypass failed"), str(e))
                     return
@@ -5988,7 +5990,9 @@ class FlashPilotWindow(
             if auth_bypass:
                 self._ui.line.emit("[step] Running auth bypass (da_auth_bypass)...")
                 try:
-                    self._mtk_run(["mtk-bypass", "auto", da, "da_auth_bypass", scatter, "1"], timeout=300)
+                    # carbonara patches DA2, so it needs the bundled V5/V6
+                    # container rather than the selected single .bin DA.
+                    self._mtk_run(["mtk-bypass", "auto", "auto", "da_auth_bypass", scatter, "1"], timeout=300)
                 except Exception as e:
                     self._toasts.show_error("Auth bypass failed", str(e))
                     return
@@ -6015,7 +6019,9 @@ class FlashPilotWindow(
             if auth_bypass:
                 self._ui.line.emit("[step] Running auth bypass (da_auth_bypass)...")
                 try:
-                    self._mtk_run(["mtk-bypass", "auto", da, "da_auth_bypass", scatter, "1"], timeout=300)
+                    # carbonara patches DA2, so it needs the bundled V5/V6
+                    # container rather than the selected single .bin DA.
+                    self._mtk_run(["mtk-bypass", "auto", "auto", "da_auth_bypass", scatter, "1"], timeout=300)
                 except Exception as e:
                     self._toasts.show_error("Auth bypass failed", str(e))
                     return

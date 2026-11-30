@@ -520,7 +520,10 @@ been implemented. Current state, with the code that closes each one:
 | 3. Import the published parameter table | **done** — 52 unique hw_codes, incl. all 22 from §4.1 | `CHIP_TABLE` |
 | 4. BootROM dump | **done** — `mtk-brom-dump <t> <out>`, `MTK_BOOTROM_OUT` | `BypassUtility::dump_bootrom` |
 | 5. `upload_da_bytes` hw_code sourcing | **done** — `hw_code` is now an explicit parameter, not `target_config.raw` | `DaSession::upload_da_bytes` |
-| 6. `crash_method` 2 + retry loop | **partly** — methods 0/1/2 are all attempted; no bounded re-enumeration loop | `preloader_crash_to_brom` |
+| 6. `crash_method` 2 + retry loop | **done** — all three methods plus a bounded re-enumeration loop (`preloader_crash_to_brom_opts`) | `preloader_crash_to_brom` |
+| 7. `var_1` sweep harness | **done** — `mtk-bypass-sweep` (bounded 4096 values, resume hint on a wedged BROM) | `brom_sweep_var1` |
+| 8. Per-model preloader corpus | **mechanism done, blobs not bundled** — corpus lookup before the "no DA" error, `index.json` + filename tokens, `MMM\x01` validation | `mtk_preloader_corpus` |
+| 9. `da_auth_bypass` | **done** — mtkclient `carbonara`: DA2 patch + hash slot rewrite + XFlash `BOOT_TO` | `mtk_da_auth_bypass`, `mtk_da_patch` |
 
 Additional corrections found while implementing §2/§3:
 
@@ -541,5 +544,13 @@ Additional corrections found while implementing §2/§3:
   and only the `generic_*` blobs are rewritten. A per-SoC blob that needs a
   different watchdog would have to be rebuilt upstream.
 
-Still genuinely open on this axis: the bounded crash/`var_1` sweep harness
-(§4.6 item 6) and the 835 per-model preloader corpus (§4.6 item 7).
+Still genuinely open on this axis: none of the §4.6 items remain unimplemented
+as mechanisms. The 835-blob corpus itself is not bundled (licensing and
+wrong-model risk); users point `FLASHPILOT_MTK_PRELOADER_DIR` at their own
+dumps. The crash retry and `var_1` sweep are bounded by design, and
+`da_auth_bypass` requires the V5/V6 container because carbonara patches DA2.
+
+Hardware verification status: the DA2 patch/hash logic is unit-tested against
+synthetic DA images, but the XFlash `BOOT_TO` stage-2 boot has not been run on
+a physical protected device in this pass. Treat `da_auth_bypass` as
+EXPERIMENTAL until it is confirmed on a known-protected unit.

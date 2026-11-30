@@ -41,9 +41,31 @@
 - **BootROM dump.** New `mtk-brom-dump <target> <out>` (and `MTK_BOOTROM_OUT`
   for the existing bypass paths) saves the 0x20000-byte BootROM when the
   payload offers one, in bulk or word-interleaved mode.
-- **Three preloader crash methods.** `preloader_crash_to_brom` now also tries
-  the zero-signature SEND_DA and a bare `READ32(0)`; the latter needs no
-  `SEND_DA` at all, so it works on preloaders that reject `0xD7`.
+- **Three preloader crash methods, now with bounded retries.** The preloader
+  crash sends the `ldr/bx` + jump, the zero-signature SEND_DA, and a bare
+  `READ32(0)`; the latter needs no `SEND_DA` at all, so it works on preloaders
+  that reject `0xD7`. A bounded loop (3 attempts by default, `[attempts]`
+  argument) re-enumerates the preloader and retries after a lost jump instead
+  of giving up after one pass.
+- **`var_1` sweep harness for unknown SoCs.** New
+  `mtk-bypass-sweep <t> <payload> <var1_hex> <count> [watchdog] [payload_addr] [uart]`
+  (bounded at 4096 values) tries the per-SoC BROM trigger index until the
+  payload replies, reports the value that worked, and on a wedged device tells
+  the operator which `var_1` to resume from after replug.
+- **Per-model preloader corpus fallback.** When the bundled `MTK_DA_V5/V6`
+  containers have no entry for the detected `hw_code`, the DA path now looks
+  for that model's preloader dump in `$FLASHPILOT_MTK_PRELOADER_DIR`,
+  `~/.local/share/flashpilot/preloaders`, or `payloads/mtk/preloader`. The
+  corpus is user/vendor-supplied (no 835-blob set is bundled); lookups accept
+  an `index.json` or exact `hw_code` filename tokens and validate the `MMM\x01`
+  header. `mtk-preloader-corpus` / `mtk-preloader-lookup` inspect it.
+- **DA auth bypass (`da_auth_bypass`) implemented.** The mode used to return
+  "not implemented". It now runs the mtkclient `carbonara` flow: upload stock
+  DA1, refuse a DA1 already patched against carbonara, apply the legacy DA2
+  security/CMD-0xF0/readmem patches, locate the DA2 checksum slot in DA1
+  (MD5/SHA-1/SHA-256 with V5/V6 fallbacks), rewrite it in RAM, and boot the
+  patched DA2 over XFlash `BOOT_TO`. Requires the V5/V6 container (a single
+  `.bin` has no stage 2).
 
 ## 1.2.4 (Advisor: Markdown, auto-suggest, named sessions, expanded RAG)
 
