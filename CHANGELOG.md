@@ -67,6 +67,33 @@
   patched DA2 over XFlash `BOOT_TO`. Requires the V5/V6 container (a single
   `.bin` has no stage 2).
 
+### Rockchip — MaskROM / loader engine (new)
+- **RockUSB transport.** New `src/rockchip.rs` speaks the CBW/CSW protocol
+  directly: `READ_FLASH_ID`, `READ_FLASH_INFO`, `READ_CHIP_INFO`,
+  `READ_CAPABILITY`, `READ_LBA`, `WRITE_LBA`, `ERASE_LBA` and `DEVICE_RESET`,
+  with transfers chunked at 512 KiB and every range bounds-checked against the
+  loader's reported geometry.
+- **MaskROM boot-stage upload.** `rk-load <target> <soc>` sends DDR init as
+  vendor request `0x0471` and usbplug as `0x0472`, reproducing the ROM's
+  padding rules and CRC-CCITT exactly (a wrong CRC is a silent stall), then
+  waits for the loader to re-enumerate. `rk-upload` takes explicit images.
+- **Bundled payloads.** `payloads/rockchip/<soc>/` ships DDR init + usbplug for
+  RK3288, RK3326, RK3399, RK3566, RK3568 and RK3588 from
+  `rockchip-linux/rkbin`, with provenance and the upstream notice in
+  `payloads/rockchip/README.md`. Resolution refuses to guess between two DDR
+  images: the wrong DDR part never trains.
+- **`parameter.txt` parsing.** New `src/rockchip_param.rs` parses the Rockchip
+  `mtdparts=` list (sector sizes, `-` = rest, `(name:flag)` suffixes) and
+  resolves every partition against the device's real sector count.
+- **FRP / ADB paths.** `rk-frp` backs up `persist`, then erases `userdata` and
+  `persist` — the platform-standard FRP clear, since Rockchip has no lock state
+  in silicon. `rk-adb-enable` dumps `boot.img` and prints the ramdisk patch
+  recipe; the write-back stays manual in this slice.
+- Every destructive command requires the exact phrase `I UNDERSTAND`.
+  Rockchip is CLI-only for now (no GUI transport mode, no flow entries) and
+  nothing has been verified on hardware yet — see
+  `operations/device_research/rockchip_engine.md`.
+
 ## 1.2.4 (Advisor: Markdown, auto-suggest, named sessions, expanded RAG)
 
 ### Device detection & battery/network diagnostics (read-only, ADB)

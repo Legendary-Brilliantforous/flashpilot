@@ -23,6 +23,9 @@ mod mtk_daloader;
 mod mtk_exploit;
 mod mtk_preloader_corpus;
 mod mtk_sla;
+mod rockchip;
+mod rockchip_param;
+mod rockchip_payload;
 mod mtk_sla_keys;
 mod mtp;
 mod pac;
@@ -75,6 +78,20 @@ fn main() {
         );
         eprintln!("  mtk-preloader-corpus   list per-model preloader corpus dirs (no device)");
         eprintln!("  mtk-preloader-lookup <hw_code_hex>  resolve a preloader from the corpus");
+        eprintln!("  rk-detect              detect Rockchip MaskROM/loader devices");
+        eprintln!("  rk-info <t>            loader identity: chip, flash id, size, capabilities");
+        eprintln!("  rk-load <t> <soc>      MaskROM: upload bundled DDR init + usbplug (e.g. rk3566)");
+        eprintln!("  rk-upload <t> <ddr> <usbplug>  MaskROM: upload explicit stage images");
+        eprintln!("  rk-payloads            list bundled Rockchip payloads (no device)");
+        eprintln!("  rk-parts <t> <parameter.txt>  resolve the partition table against the device");
+        eprintln!("  rk-read <t> <sector> <count> <out>  dump raw sectors");
+        eprintln!("  rk-write <t> <sector> <file> \"I UNDERSTAND\"  write raw sectors");
+        eprintln!("  rk-erase <t> <sector> <count> \"I UNDERSTAND\"  erase raw sectors");
+        eprintln!("  rk-dump-part <t> <parameter.txt> <part> <out>  dump one named partition");
+        eprintln!("  rk-erase-part <t> <parameter.txt> <part> \"I UNDERSTAND\"  erase one partition");
+        eprintln!("  rk-frp <t> <parameter.txt> <backup_dir> \"I UNDERSTAND\"  clear FRP (persist + userdata)");
+        eprintln!("  rk-adb-enable <t> <parameter.txt> <out_dir>  dump boot.img for ADB patching");
+        eprintln!("  rk-reset <t> <normal|maskrom|poweroff|msc|disconnect>  reset the device");
         eprintln!("  mtk-dealer <t> <da>    dealer mode (auth, unlock, FRP erase, secure config)");
         eprintln!("  mtk-emergency-mode <t> <da>  emergency mode (full partition access)");
         eprintln!("  mtk-exploit <t> <type> [payload]  BROM exploit (mtk_bypass|kamakiri2|dump_preloader|patch_da|custom)");
@@ -861,6 +878,151 @@ fn main() {
             }
             let payload = args.get(4).map(|s| s.as_str());
             mtk_da::mtk_brom_exploit(&args[2], &args[3], payload)
+        }
+        // ---------------- Rockchip (MaskROM / loader) ----------------
+        "rk-detect" => rockchip::detect(),
+        "rk-info" => {
+            if args.len() < 3 {
+                eprintln!("usage: flashpilot-bridge rk-info <bus:addr|auto>");
+                exit(2);
+            }
+            rockchip::info_json(&args[2])
+        }
+        "rk-load" => {
+            if args.len() < 4 {
+                eprintln!("usage: flashpilot-bridge rk-load <bus:addr> <soc>");
+                eprintln!("  MaskROM only: uploads the bundled DDR init + usbplug for <soc>.");
+                exit(2);
+            }
+            (|| -> crate::error::Result<String> {
+                let set = rockchip_payload::resolve(&args[3])?;
+                let new_target =
+                    rockchip::upload_boot(&args[2], &set.ddr_bytes, &set.usbplug_bytes)?;
+                Ok(serde_json::json!({
+                    "soc": set.soc,
+                    "ddr": set.ddr.display().to_string(),
+                    "usbplug": set.usbplug.display().to_string(),
+                    "loader_target": new_target,
+                })
+                .to_string())
+            })()
+        }
+        "rk-upload" => {
+            if args.len() < 5 {
+                eprintln!("usage: flashpilot-bridge rk-upload <bus:addr> <ddr.bin> <usbplug.bin>");
+                eprintln!("  MaskROM only: send explicit stage images (no bundled payload lookup).");
+                exit(2);
+            }
+            (|| -> crate::error::Result<String> {
+                let ddr = std::fs::read(&args[3]).map_err(|e| {
+                    crate::error::BridgeError::Io(format!("read {}: {e}", args[3]))
+                })?;
+                let plug = std::fs::read(&args[4]).map_err(|e| {
+                    crate::error::BridgeError::Io(format!("read {}: {e}", args[4]))
+                })?;
+                let new_target = rockchip::upload_boot(&args[2], &ddr, &plug)?;
+                Ok(serde_json::json!({
+                    "ddr": args[3],
+                    "usbplug": args[4],
+                    "loader_target": new_target,
+                })
+                .to_string())
+            })()
+        }
+        "rk-payloads" => Ok(rockchip_payload::list_json()),
+        "rk-parts" => {
+            if args.len() < 4 {
+                eprintln!("usage: flashpilot-bridge rk-parts <bus:addr> <parameter.txt>");
+                exit(2);
+            }
+            rockchip::parts_json(&args[2], &args[3])
+        }
+        "rk-read" => {
+            if args.len() < 6 {
+                eprintln!("usage: flashpilot-bridge rk-read <bus:addr> <start_sector> <count> <out>");
+                exit(2);
+            }
+            (|| -> crate::error::Result<String> {
+                let start = args[3].parse::<u32>().map_err(|_| {
+                    crate::error::BridgeError::InvalidArgument("bad start sector".into())
+                })?;
+                let count = args[4].parse::<u32>().map_err(|_| {
+                    crate::error::BridgeError::InvalidArgument("bad sector count".into())
+                })?;
+                rockchip::read_to_file(&args[2], start, count, &args[5])
+            })()
+        }
+        "rk-write" => {
+            if args.len() < 6 {
+                eprintln!("usage: flashpilot-bridge rk-write <bus:addr> <start_sector> <file> \"I UNDERSTAND\"");
+                exit(2);
+            }
+            (|| -> crate::error::Result<String> {
+                let start = args[3].parse::<u32>().map_err(|_| {
+                    crate::error::BridgeError::InvalidArgument("bad start sector".into())
+                })?;
+                rockchip::write_from_file(&args[2], start, &args[4], &args[5])
+            })()
+        }
+        "rk-erase" => {
+            if args.len() < 6 {
+                eprintln!("usage: flashpilot-bridge rk-erase <bus:addr> <start_sector> <count> \"I UNDERSTAND\"");
+                exit(2);
+            }
+            (|| -> crate::error::Result<String> {
+                let start = args[3].parse::<u32>().map_err(|_| {
+                    crate::error::BridgeError::InvalidArgument("bad start sector".into())
+                })?;
+                let count = args[4].parse::<u32>().map_err(|_| {
+                    crate::error::BridgeError::InvalidArgument("bad sector count".into())
+                })?;
+                rockchip::erase_range(&args[2], start, count, &args[5])
+            })()
+        }
+        "rk-dump-part" => {
+            if args.len() < 6 {
+                eprintln!("usage: flashpilot-bridge rk-dump-part <bus:addr> <parameter.txt> <part> <out>");
+                exit(2);
+            }
+            rockchip::dump_part(&args[2], &args[3], &args[4], &args[5])
+        }
+        "rk-erase-part" => {
+            if args.len() < 6 {
+                eprintln!("usage: flashpilot-bridge rk-erase-part <bus:addr> <parameter.txt> <part> \"I UNDERSTAND\"");
+                exit(2);
+            }
+            rockchip::erase_part(&args[2], &args[3], &args[4], &args[5])
+        }
+        "rk-frp" => {
+            if args.len() < 6 {
+                eprintln!("usage: flashpilot-bridge rk-frp <bus:addr> <parameter.txt> <backup_dir> \"I UNDERSTAND\"");
+                eprintln!("  Clears the platform FRP/lock state: backs up persist, then erases persist + userdata.");
+                exit(2);
+            }
+            rockchip::frp(&args[2], &args[3], &args[4], &args[5])
+        }
+        "rk-adb-enable" => {
+            if args.len() < 5 {
+                eprintln!("usage: flashpilot-bridge rk-adb-enable <bus:addr> <parameter.txt> <out_dir>");
+                eprintln!("  Dumps boot.img and prints the ramdisk patch + write-back steps.");
+                exit(2);
+            }
+            rockchip::adb_prepare(&args[2], &args[3], &args[4])
+        }
+        "rk-reset" => {
+            if args.len() < 4 {
+                eprintln!("usage: flashpilot-bridge rk-reset <bus:addr> <normal|maskrom|poweroff|msc|disconnect>");
+                exit(2);
+            }
+            (|| -> crate::error::Result<String> {
+                let opcode = rockchip::reset::parse(&args[3]).ok_or_else(|| {
+                    crate::error::BridgeError::InvalidArgument(format!(
+                        "unknown reset mode '{}' (normal|maskrom|poweroff|msc|disconnect)",
+                        args[3]
+                    ))
+                })?;
+                rockchip::reset_device(&args[2], opcode)
+            })()
         }
         "mtk-detect-extended" => mtk_da::mtk_detect_extended(),
         "mtk-mem-probe" => {
@@ -1810,8 +1972,18 @@ fn main() {
                 eprintln!("error: {e}");
             }
             // Actionable explanation: convert raw protocol/USB errors into
-            // (why, fix) pairs so users know what to do next.
-            let hint = sam_errors::render(&e.to_string());
+            // (why, fix) pairs so users know what to do next. Rockchip speaks
+            // a different loader, so it gets its own guidance instead of the
+            // Samsung download-mode text.
+            let hint = if args
+                .get(1)
+                .map(|c| c.starts_with("rk-"))
+                .unwrap_or(false)
+            {
+                rockchip::render_hint(&e.to_string())
+            } else {
+                sam_errors::render(&e.to_string())
+            };
             if !hint.is_empty() {
                 eprintln!("{hint}");
             }
@@ -1912,6 +2084,18 @@ fn device_arg(cmd: &str, arg2: Option<&String>) -> Option<String> {
             | "mtk-exploit"
             | "mtk-crash-brom"
             | "mtk-bypass-sweep"
+            | "rk-info"
+            | "rk-load"
+            | "rk-upload"
+            | "rk-parts"
+            | "rk-read"
+            | "rk-write"
+            | "rk-erase"
+            | "rk-dump-part"
+            | "rk-erase-part"
+            | "rk-frp"
+            | "rk-adb-enable"
+            | "rk-reset"
             | "mtk-brom-exploit"
             | "mtk-brom-dump"
             | "mtk-mem-probe"

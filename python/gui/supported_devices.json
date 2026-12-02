@@ -10132,9 +10132,10 @@
           "status": "planned",
           "actions": [
             "info",
-            "flash"
+            "backup",
+            "frp"
           ],
-          "notes": "Rockchip fastboot mode (U-Boot gadget; `fastboot devices` shows 2207:<pid>). Planned: readback/info via the `fastboot` path — verify VID/PID and speeds on hardware; status flips to 'researched' only after a real device dump."
+          "notes": "MaskROM/loader engine (cli): rk-load uploads the bundled DDR init + usbplug, rk-info/rk-parts/rk-dump-part/rk-frp then work over RockUSB. Fastboot gadget (2207:<pid>) also shows up. Not verified on hardware yet - status flips to 'researched' after a real device dump."
         },
         {
           "model": "RK3568",
@@ -10144,9 +10145,10 @@
           "status": "planned",
           "actions": [
             "info",
-            "flash"
+            "backup",
+            "frp"
           ],
-          "notes": "Rockchip fastboot mode (U-Boot gadget; `fastboot devices` shows 2207:<pid>). Planned: readback/info via the `fastboot` path — verify VID/PID and speeds on hardware; status flips to 'researched' only after a real device dump."
+          "notes": "MaskROM/loader engine (cli): rk-load uploads the bundled DDR init + usbplug, rk-info/rk-parts/rk-dump-part/rk-frp then work over RockUSB. Fastboot gadget (2207:<pid>) also shows up. Not verified on hardware yet - status flips to 'researched' after a real device dump."
         },
         {
           "model": "RK3576",

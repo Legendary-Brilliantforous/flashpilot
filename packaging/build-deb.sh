@@ -10,6 +10,7 @@
 #   /usr/lib/flashpilot/flashpilot-bridge    compiled Rust bridge
 #   /usr/lib/flashpilot/payloads/mtk/       MediaTek BROM payloads (GPLv3)
 #   /usr/lib/flashpilot/payloads/qcom/      Qualcomm firehose programmers + index
+#   /usr/lib/flashpilot/payloads/rockchip/  Rockchip mask-ROM DDR init + usbplug
 #   /usr/lib/flashpilot/venv/               bundled Python venv (PyQt6 + segno)
 #   /usr/share/flashpilot/                  python/, main.py, scripts/, root/,
 #                                          pit/, docs/, i18n/, LICENSE, README
@@ -72,6 +73,17 @@ mkdir -p "$STAGE/usr/lib/flashpilot/payloads/qcom"
 install -m 0644 payloads/qcom/*.mbn "$STAGE/usr/lib/flashpilot/payloads/qcom/"
 install -m 0644 payloads/qcom/index.json "$STAGE/usr/lib/flashpilot/payloads/qcom/index.json"
 install -m 0644 payloads/qcom/README.md "$STAGE/usr/lib/flashpilot/payloads/qcom/README.md"
+
+# 3d. Bundled Rockchip mask-ROM payloads (Rockchip EULA, see
+#     payloads/rockchip/README.md). One directory per SoC.
+mkdir -p "$STAGE/usr/lib/flashpilot/payloads/rockchip"
+for soc in payloads/rockchip/*/; do
+  [ -d "$soc" ] || continue
+  name=$(basename "$soc")
+  mkdir -p "$STAGE/usr/lib/flashpilot/payloads/rockchip/$name"
+  install -m 0644 "$soc"*.bin "$STAGE/usr/lib/flashpilot/payloads/rockchip/$name/"
+done
+install -m 0644 payloads/rockchip/README.md "$STAGE/usr/lib/flashpilot/payloads/rockchip/README.md"
 
 # 4. Bundled venv (PyQt6 + segno + lz4 + samloader + requests + tqdm).
 #    Default: build a FRESH, clean venv from requirements so the .deb is
@@ -154,11 +166,12 @@ find "$STAGE/usr/share/flashpilot" -type f ! -name "*.sh" -exec chmod 0644 {} +
 find "$STAGE/usr/share/flashpilot" -type f -name "*.sh" -exec chmod 0755 {} +
 find "$STAGE/usr/share/flashpilot" -type d -exec chmod 0755 {} +
 
-# 6. Udev rules: Samsung (04e8), MediaTek (0e8d), Spreadtrum/UNISOC (1782)
-#    -> plugdev users get device access without sudo.
+# 6. Udev rules: Samsung (04e8), MediaTek (0e8d), Spreadtrum/UNISOC (1782),
+#    Rockchip (2207) -> plugdev users get device access without sudo.
 install -m 0644 root/60-odin4.rules "$STAGE/usr/lib/udev/rules.d/60-odin4.rules"
 install -m 0644 root/60-flashpilot-mtk.rules "$STAGE/usr/lib/udev/rules.d/60-flashpilot-mtk.rules"
 install -m 0644 root/60-flashpilot-spd.rules "$STAGE/usr/lib/udev/rules.d/60-flashpilot-spd.rules"
+install -m 0644 root/60-flashpilot-rockchip.rules "$STAGE/usr/lib/udev/rules.d/60-flashpilot-rockchip.rules"
 
 # 7. Launcher.
 install -m 0755 packaging/launcher.sh "$STAGE/usr/bin/flashpilot"

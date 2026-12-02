@@ -1,0 +1,4 @@
+# FlashPilot - Rockchip mask-ROM / loader access (plugdev)
+# 2207:11xx = MaskROM (no DRAM yet, needs DDR init + usbplug upload)
+# 2207:3xxx = loader (RockUSB live; read/write/erase work here)
+SUBSYSTEM=="usb", ATTR{idVendor}=="2207", MODE="0660", GROUP="plugdev"
