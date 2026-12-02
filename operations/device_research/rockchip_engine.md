@@ -82,6 +82,14 @@ rk-reset <t> <normal|maskrom|poweroff|msc|disconnect>
 - Reads and writes are bounds-checked against the loader's reported geometry.
 - `persist` is backed up before `rk-frp` erases anything.
 
+## Hardware notes
+
+- 2026-12-02: an InCar `M10_R04` (`2207:0007`, serial `B10K944BD015983`) was
+  attached in normal Android/MTP mode (interface class 6). `rk-detect` reports
+  `stage: "android"` and `rk-info`/`rk-load` refuse immediately with the
+  MaskROM instructions instead of timing out. No MaskROM/loader session has
+  been run yet, so upload/read/write remain unverified on hardware.
+
 ## Not done yet
 
 - Partition-level flash from an `update.img` / per-partition images with

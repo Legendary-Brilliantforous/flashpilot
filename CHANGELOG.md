@@ -89,6 +89,11 @@
   `persist` — the platform-standard FRP clear, since Rockchip has no lock state
   in silicon. `rk-adb-enable` dumps `boot.img` and prints the ramdisk patch
   recipe; the write-back stays manual in this slice.
+- **Stage detection uses the descriptor.** A booted Rockchip Android device keeps
+  VID `2207` with its normal PID (e.g. `2207:0007` on an InCar M10_R04) and only
+  exposes MTP; it is now reported as `android` and rejected immediately instead
+  of being mistaken for a loader and timing out. `rk-detect` also prints the
+  interface classes and the bridge's mode hint.
 - Every destructive command requires the exact phrase `I UNDERSTAND`.
   Rockchip is CLI-only for now (no GUI transport mode, no flow entries) and
   nothing has been verified on hardware yet — see

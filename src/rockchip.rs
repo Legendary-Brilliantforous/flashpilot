@@ -218,13 +218,23 @@ impl FlashInfo {
     }
 }
 
-/// What a 0x2207 PID means before we talk to it.
+/// What a 0x2207 device is doing before we talk to it.
+///
+/// The PID family alone is not enough: Android devices based on a Rockchip SoC
+/// keep VID `0x2207` and show their *normal* PIDs (`0x0007` on the InCar
+/// M10_R04, for example) while exposing an MTP interface. Sending RockUSB
+/// commands there just times out, so the interface classes have to be checked
+/// first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RkStage {
-    /// PID `0x110a`-style: silicon ROM, only the vendor boot upload works.
+    /// PID `0x11xx`: silicon ROM, only the vendor boot upload works.
     Maskrom,
-    /// Anything else: `usbplug` is running, RockUSB commands are live.
+    /// PID `0x3xxx` (or a vendor-specific interface): `usbplug` is running.
     Loader,
+    /// Booted Android/UMS: MTP (class 6) or mass-storage (class 8) interface.
+    Android,
+    /// A 2207 device in an unrecognised state.
+    Other,
 }
 
 impl RkStage {
@@ -232,18 +242,47 @@ impl RkStage {
         match self {
             RkStage::Maskrom => "maskrom",
             RkStage::Loader => "loader",
+            RkStage::Android => "android",
+            RkStage::Other => "other",
         }
     }
 
-    /// The maskrom PID family is `0x11xx`. A loader is `0x3xxx`. Treating an
-    /// unknown small PID as maskrom is the safe default: the LBA commands are
-    /// not answered there, so guessing "loader" only produces a confusing
-    /// timeout instead of "upload a loader first".
+    /// PID-family-only guess, used when no descriptor is available.
     pub fn from_pid(pid: u16) -> Self {
-        if (pid >> 8) == 0x11 {
-            RkStage::Maskrom
-        } else {
+        match pid >> 8 {
+            0x11 => RkStage::Maskrom,
+            // Loader PIDs are 0x300a..0x350c today; keep the whole 0x30-0x3f
+            // block so a newer loader is still recognised.
+            0x30..=0x3F => RkStage::Loader,
+            _ => RkStage::Other,
+        }
+    }
+
+    /// Classify using the descriptor: MTP/MSC wins over the PID family,
+    /// because a booted Android device still uses a Rockchip VID/PID.
+    pub fn classify(pid: u16, interfaces: &[crate::config::InterfaceInfo]) -> Self {
+        if pid >> 8 == 0x11 {
+            return RkStage::Maskrom;
+        }
+        // 6 = still image (MTP/PTP), 8 = mass storage (UMS).
+        if interfaces.iter().any(|i| i.class == 6 || i.class == 8) {
+            return RkStage::Android;
+        }
+        if RkStage::from_pid(pid) == RkStage::Loader {
+            return RkStage::Loader;
+        }
+        // A vendor-specific interface with a bulk pair is the RockUSB loader
+        // shape, even on a PID we do not have in the table.
+        let vendor_bulk = interfaces.iter().any(|i| {
+            i.class == 0xFF
+                && i.endpoints
+                    .iter()
+                    .any(|e| e.transfer_type.eq_ignore_ascii_case("bulk"))
+        });
+        if vendor_bulk {
             RkStage::Loader
+        } else {
+            RkStage::Other
         }
     }
 }
@@ -301,13 +340,31 @@ impl RockUsb {
     /// Open the device and claim its bulk interface.
     pub fn open(target: &str) -> Result<Self> {
         let info = find_target(target)?;
-        let stage = RkStage::from_pid(info.pid);
-        if stage == RkStage::Maskrom {
-            return Err(BridgeError::InvalidArgument(format!(
-                "{}:{} is in MaskROM (pid {:04x}), not loader mode; upload the DDR init + \
-                 usbplug first (rk-load)",
-                info.bus, info.address, info.pid
-            )));
+        let stage = RkStage::classify(info.pid, &info.interfaces);
+        match stage {
+            RkStage::Maskrom => {
+                return Err(BridgeError::InvalidArgument(format!(
+                    "{}:{} is in MaskROM (pid {:04x}), not loader mode; upload the DDR init + \
+                     usbplug first (rk-load)",
+                    info.bus, info.address, info.pid
+                )))
+            }
+            RkStage::Android => {
+                return Err(BridgeError::InvalidArgument(format!(
+                    "{}:{} is a booted Android/MTP device (pid {:04x}, not a RockUSB loader). \
+                     Boot it into MaskROM or loader mode first (maskrom/recovery key while \
+                     plugging USB, or `adb reboot loader`); then run rk-detect again",
+                    info.bus, info.address, info.pid
+                )))
+            }
+            RkStage::Other => {
+                return Err(BridgeError::InvalidArgument(format!(
+                    "{}:{} (pid {:04x}) is not in a RockUSB loader state; boot it into \
+                     MaskROM or loader mode and retry",
+                    info.bus, info.address, info.pid
+                )))
+            }
+            RkStage::Loader => {}
         }
         let mut dev = UsbDevice::open(info.vid, info.pid, info.bus, info.address)?;
         let (iface, in_ep, out_ep) =
@@ -717,11 +774,16 @@ pub fn send_boot_stage(dev: &UsbDevice, request: u16, payload: &[u8]) -> Result<
 /// shift both.
 pub fn upload_boot(target: &str, ddr: &[u8], usbplug: &[u8]) -> Result<String> {
     let info = find_target(target)?;
-    let stage = RkStage::from_pid(info.pid);
+    let stage = RkStage::classify(info.pid, &info.interfaces);
     if stage != RkStage::Maskrom {
-        return Err(BridgeError::DeviceState(
-            crate::error::DeviceStateError::NotInBromMode,
-        ));
+        return Err(BridgeError::InvalidArgument(format!(
+            "{}:{} is {} (pid {:04x}); rk-load only works in MaskROM. Hold the maskrom/recovery \
+             key while plugging USB in, then retry",
+            info.bus,
+            info.address,
+            stage.name(),
+            info.pid
+        )));
     }
     let dev = UsbDevice::open(info.vid, info.pid, info.bus, info.address)?;
     send_boot_stage(&dev, REQ_DDR, ddr)?;
@@ -733,7 +795,7 @@ pub fn upload_boot(target: &str, ddr: &[u8], usbplug: &[u8]) -> Result<String> {
         if let Ok(devices) = usb::collect_devices(Some(RK_VID)) {
             if let Some(d) = devices
                 .iter()
-                .find(|d| RkStage::from_pid(d.pid) == RkStage::Loader)
+                .find(|d| RkStage::classify(d.pid, &d.interfaces) == RkStage::Loader)
             {
                 return Ok(format!("{}:{}", d.bus, d.address));
             }
@@ -751,12 +813,14 @@ pub fn detect() -> Result<String> {
     let rows: Vec<serde_json::Value> = devices
         .iter()
         .map(|d| {
-            let stage = RkStage::from_pid(d.pid);
+            let stage = RkStage::classify(d.pid, &d.interfaces);
             serde_json::json!({
                 "target": format!("{}:{}", d.bus, d.address),
                 "vid": format!("{:04x}", d.vid),
                 "pid": format!("{:04x}", d.pid),
                 "stage": stage.name(),
+                "mode": d.mode,
+                "interface_classes": d.interfaces.iter().map(|i| i.class).collect::<Vec<_>>(),
                 "product": d.product,
                 "serial": d.serial,
             })
@@ -765,7 +829,7 @@ pub fn detect() -> Result<String> {
     Ok(serde_json::json!({
         "count": rows.len(),
         "devices": rows,
-        "note": "stage is inferred from the PID family: 0x11xx is MaskROM (upload a loader), 0x3xxx is loader (RockUSB live)",
+        "note": "stage comes from the PID family and the interface classes: 0x11xx is MaskROM (upload a loader), 0x3xxx is loader (RockUSB live), and an MTP/mass-storage interface means the device booted Android instead of sitting in MaskROM",
     })
     .to_string())
 }
@@ -1191,12 +1255,38 @@ mod tests {
         assert!(!parse_status(&csw).unwrap().ok);
     }
 
+    fn iface(class: u8) -> crate::config::InterfaceInfo {
+        crate::config::InterfaceInfo {
+            number: 0,
+            class,
+            subclass: 0,
+            protocol: 0,
+            endpoints: vec![],
+        }
+    }
+
     #[test]
     fn stage_comes_from_the_pid_family() {
         assert_eq!(RkStage::from_pid(0x110a), RkStage::Maskrom);
         assert_eq!(RkStage::from_pid(0x110c), RkStage::Maskrom);
         assert_eq!(RkStage::from_pid(0x350a), RkStage::Loader);
         assert_eq!(RkStage::from_pid(0x330c), RkStage::Loader);
+        // A booted Android Rockchip device keeps VID 2207 with its normal PID.
+        assert_eq!(RkStage::from_pid(0x0007), RkStage::Other);
+    }
+
+    #[test]
+    fn mtp_interface_beats_the_pid_family() {
+        // 2207:0007 on the InCar M10_R04: MTP class 6, not a loader.
+        assert_eq!(RkStage::classify(0x0007, &[iface(6)]), RkStage::Android);
+        assert_eq!(RkStage::classify(0x0006, &[iface(8)]), RkStage::Android);
+        // A vendor-specific interface with a 3xxx PID is a real loader.
+        assert_eq!(RkStage::classify(0x350a, &[iface(0xFF)]), RkStage::Loader);
+        assert_eq!(RkStage::classify(0x350a, &[]), RkStage::Loader);
+        // MaskROM wins regardless of interface (it can expose 0xff too).
+        assert_eq!(RkStage::classify(0x110a, &[iface(0xFF)]), RkStage::Maskrom);
+        // Unknown PID with no vendor interface is not assumed to be a loader.
+        assert_eq!(RkStage::classify(0x0007, &[iface(3)]), RkStage::Other);
     }
 
     #[test]
