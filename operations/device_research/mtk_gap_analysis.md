@@ -554,3 +554,134 @@ Hardware verification status: the DA2 patch/hash logic is unit-tested against
 synthetic DA images, but the XFlash `BOOT_TO` stage-2 boot has not been run on
 a physical protected device in this pass. Treat `da_auth_bypass` as
 EXPERIMENTAL until it is confirmed on a known-protected unit.
+
+---
+
+## 9. Addendum — MTK ADB enable (stub replaced)
+
+"ADB enable" used to be a stack of stubs rather than an operation: an invented
+DA `SET_PROP` (`0xC8`) command, a boot-image patch that parsed the ramdisk and
+then returned `not implemented: boot image rebuild+flash`, a filesystem edit
+that always failed, and an FRP-wipe fallback. None of those could enable ADB,
+and two of them looked implemented. The gap is now **closed by
+implementation**, not by dropping the operation.
+
+| Piece | State | Where |
+|---|---|---|
+| DA `SET_PROP` (`0xC8`) | **removed** — no vendor evidence for the command; it was never confirmed to work | `DaSession::enable_adb` |
+| Boot ramdisk patch | **done** — reads `boot`/`boot_a`/`boot_b` over the DA, requires `ANDROID!`, patches the ramdisk, writes and verifies | `mtk-adb-enable` |
+| Filesystem edit | **removed** — ext4/f2fs edit was never implemented and always failed | `try_userdata_edit` |
+| FRP wipe fallback | **removed** — that is `mtk-frp`'s job, not ADB enable | `mtk-frp` |
+| Ramdisk prop patching | **done** — reuses the unit-tested `src/imgtools.rs` implementation | `patch_ramdisk`, `boot_patch_adb_cli` |
+
+Command surface:
+
+```
+mtk-adb-enable <target> <da|auto> <scatter> [--dry-run] [--no-verify]
+               [--backup <dir>] [--checkpoint <path>] [--out <dir>]
+               [--prop-file <path>] [--patch-vbmeta] [--no-reboot]
+```
+
+The flow, in order:
+
+1. Read `boot` (or `boot_a`/`boot_b`) **exactly** over the DA and require the
+   `ANDROID!` magic before touching anything. Save the full partition dump as
+   `<part>.original.img` (the exact undo image), then patch only the boot
+   image's own byte extent, computed from the v0–v2 header, into
+   `<part>.image.img`. The partition's trailing zero padding is never treated
+   as image data: the patcher appends whatever tail it is handed, so feeding
+   it the whole partition would make a grown ramdisk overflow the partition.
+   An existing undo image is never overwritten — a second run writes
+   `<part>.original-2.img` instead, so the pristine dump survives — and a
+   pre-write copy is written to `<part>.preflash.img` when `--backup <dir>`
+   names a different directory. Boot headers v3+/GKI are refused explicitly —
+   the patcher only handles v0–v2 ramdisk layouts.
+2. Patch the ramdisk props with the tested `src/imgtools.rs` code — no
+   hand-rolled cpio rebuild: `ro.adb.secure=0`, `ro.debuggable=1`,
+   `ro.secure=0`, `persist.sys.usb.config=mtp,adb`, `sys.usb.configfs=1`.
+   When `default.prop` is a symlink into `/system`, the system prop text is
+   supplied with `--prop-file`.
+3. Enforce that the patched image fits the partition, then write it and read it
+   back, comparing byte-for-byte; a mismatch is a hard failure unless
+   `--no-verify`.
+4. After each verified partition, write a JSON checkpoint (`--checkpoint`,
+   default `<out>/adb_enable_checkpoint.json`). A re-run resumes
+   automatically: a partition whose already-written image hash matches is
+   skipped instead of reflashed.
+5. `--dry-run` performs the read, patch and size check but writes the patched
+   image to `--out` only, never to flash.
+6. `--patch-vbmeta` optionally sets the AVB flags (offset 80, default `0x03` =
+   `HASHTREE_DISABLED | VERIFICATION_DISABLED`) via `vbmeta_patch_cli`, and
+   refuses to report success when the read-back cannot be confirmed. A patched
+   boot image breaks AVB, so this is opt-in, not automatic.
+
+**Hardware status: EXPERIMENTAL / hardware-unverified.** No MTK device has run
+this path. The ramdisk patcher is unit-tested against synthetic boot images and
+the DA read/write primitives are exercised elsewhere, but the full
+read → patch → write → verify → boot cycle has not been confirmed on a physical
+unit. Booting a patched image may additionally require the `--patch-vbmeta`
+step or an unlocked bootloader; an enforcing device will reject the image
+otherwise. Treat a reported success as "bytes written and verified byte-for-byte
+on the bus", not as "ADB is up".
+
+---
+
+## 10. Addendum — MTK emergency console (stub replaced)
+
+"Emergency mode" was two fakes in one: `mtk-emergency-mode` returned a hard
+`NotSupported`, so the operation could never run, while `mtk-bypass … emergency`
+returned `{"results":["Emergency mode"]}` **without touching the device** — a
+fabricated success in the same family as the §9 stubs. There is also no vendor
+"emergency" DA command to implement: mtkclient has none, and inventing one is
+exactly the mistake that produced the removed `SET_PROP` (`0xC8`) path. The
+operation is now a **FlashPilot console over the already-verified DA
+primitives** — auto DA selection, BROM exploit when protected, GPT read, and DA
+`READ`/`WRITE`/`FORMAT` — not a protocol extension.
+
+| Operation | Gate | Effect |
+|---|---|---|
+| *(none)* / `--list` | — | Opens the DA and reports chip identity (`hw_code`, DA addresses), the device GPT and the available capabilities. **Read-only: changes nothing.** |
+| `--read <part>=<file>` | — | Streams the partition to `file` and reports its SHA-256. Read-only. |
+| `--write <part>=<file>` | `--i-understand` | Checks the image fits, backs up `<part>.preflash.img` (when ≤ 512 MiB), writes, then reads the write back byte-for-byte unless `--no-verify`. An existing undo image is never overwritten: later copies get `-2`, `-3`, … |
+| `--erase <part>` | `--i-understand` | Best-effort backup up to the same cap (larger partitions proceed with a loud no-undo warning), DA `FORMAT`, zero-fill fallback. |
+| `--backup <dir>` / `--no-backup` | — | Backup directory (default `flashpilot-mtk-emergency/`) or explicitly skip it. A partition over the 512 MiB cap needs `--no-backup --i-understand`. |
+| `--dry-run` | — | Does everything except the write/erase; never reboots. |
+| `--checkpoint <path>` | — | JSON checkpoint (default `<backup>/.emergency_checkpoint.json`); a re-run skips an identical already-written image. |
+| `--reboot` | opt-in | Reboots after success. Nothing else implies it. |
+
+Command surface:
+
+```
+mtk-emergency-mode <target> <da|auto> [--list]
+                   [--read <part>=<file>] [--write <part>=<file>]
+                   [--erase <part>] [--backup <dir>] [--no-backup]
+                   [--no-verify] [--dry-run] [--checkpoint <path>]
+                   [--i-understand] [--reboot]
+```
+
+`mtk-bypass <t> <da> emergency` now calls this console instead of returning a
+literal string.
+
+Safety rules, in order:
+
+1. Argument validation runs **before** the device is opened. Mutually exclusive
+   operations are rejected and `--write`/`--erase` without `--i-understand`
+   fail, so a missing confirmation never touches USB.
+2. Opening with no operation is read-only: no write, erase or reboot path is
+   reachable from it.
+3. Every write is read back and compared byte-for-byte; a mismatch is a hard
+   failure unless `--no-verify`. The backup is taken before the write, so the
+   undo image exists even when the write fails halfway.
+4. `--erase` backs up first where it can. `FORMAT` cannot be verified
+   (`verify: n/a`); the zero-fill fallback verifies only the first 4 KiB, which
+   proves the region reads as zero, not that the old contents are unrecoverable.
+5. `--dry-run` plus `--checkpoint` are the recovery story: inspect first, then
+   let a resume skip partitions whose written image already matches.
+6. "Emergency" is a FlashPilot **console concept**. It grants nothing the DA
+   primitives do not already grant, and no vendor emergency command is invented.
+
+**Hardware status: EXPERIMENTAL / hardware-unverified.** The DA read/write
+primitives are exercised by other flows and the option parsing/target
+resolution is unit-tested, but this console has not been run on MTK hardware in
+this pass. Treat a reported success as "bytes written and verified on the bus",
+not as "the device is in a vendor emergency state" — there is no such state.

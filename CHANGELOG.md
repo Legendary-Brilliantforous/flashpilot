@@ -66,6 +66,43 @@
   (MD5/SHA-1/SHA-256 with V5/V6 fallbacks), rewrite it in RAM, and boot the
   patched DA2 over XFlash `BOOT_TO`. Requires the V5/V6 container (a single
   `.bin` has no stage 2).
+- **ADB enable is a real boot-image patch.** `mtk-adb-enable <target>
+  <da|auto> <scatter>` replaces the stubbed flow: it reads `boot`/`boot_a`/
+  `boot_b` over the DA, requires the `ANDROID!` magic, saves the untouched
+  partition dump as `<part>.original.img`, and patches only the boot image's
+  own byte extent (never the partition's zero padding) with the tested
+  `src/imgtools.rs` code (`ro.adb.secure=0`, `ro.debuggable=1`, `ro.secure=0`,
+  `persist.sys.usb.config=mtp,adb`, `sys.usb.configfs=1`; a `default.prop`
+  symlink is handled with `--prop-file`). A patch that would not fit the
+  partition is refused; otherwise it is written and read back byte-for-byte
+  unless `--no-verify`. Adds a `<part>.preflash.img` backup (an existing undo
+  image is never overwritten — a re-run writes `-2`, `-3`, …), a JSON checkpoint
+  after each verified partition (`--checkpoint`, default
+  `<out>/adb_enable_checkpoint.json`) whose resume skips an identical
+  already-written image, and `--dry-run` that patches to `--out` without
+  writing flash. Optional `--patch-vbmeta` clears the AVB flags (`0x03`) on
+  `vbmeta`, since a patched boot breaks AVB verification; it is opt-in and will
+  not claim success when the read-back fails. Removed the invented DA
+  `SET_PROP` (`0xC8`) path, the fake boot-patch stub, the never-working
+  filesystem edit and the FRP-wipe fallback. **Not yet hardware-verified —
+  EXPERIMENTAL;** booting the patched image may need the vbmeta step or an
+  unlocked bootloader.
+- **Emergency mode is a real full-access DA console.** `mtk-emergency-mode
+  <target> <da|auto>` used to return `NotSupported` while `mtk-bypass …
+  emergency` reported `{"results":["Emergency mode"]}` without touching the
+  device. It now opens the DA (auto DA selection, BROM exploit when protected),
+  reads the device GPT and reports chip identity, the partition table and the
+  capabilities — read-only until an operation is requested. `--list`,
+  `--read <part>=<file>` (SHA-256), `--write <part>=<file>` and `--erase
+  <part>` are gated: write/erase need `--i-understand` and validate before USB
+  is touched, take a `<part>.preflash.img` backup (512 MiB cap, larger needs
+  `--no-backup --i-understand`), and read back byte-for-byte unless
+  `--no-verify` (erase reports `verify: n/a` for FORMAT, zero-fill verified on
+  the first 4 KiB). Backups are never clobbered: a second write/erase to the
+  same partition writes `<part>.preflash-2.img` and leaves the pristine undo
+  image intact. Adds `--dry-run`, `--checkpoint` resume and opt-in
+  `--reboot`. "Emergency" is a FlashPilot console over existing DA primitives,
+  not a vendor command. **Not yet run on MTK hardware — EXPERIMENTAL.**
 
 ### Rockchip — MaskROM / loader engine (new)
 - **RockUSB transport.** New `src/rockchip.rs` speaks the CBW/CSW protocol

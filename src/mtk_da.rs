@@ -463,6 +463,182 @@ pub struct FlashOptions {
     pub no_verify: bool,
 }
 
+/// Options for the boot-image ADB enable flow (`mtk-adb-enable`).
+#[derive(Debug, Clone)]
+pub struct AdbEnableOptions {
+    /// Prepare and validate the patched images but never write flash and
+    /// never reboot.
+    pub dry_run: bool,
+    /// Skip the read-back verification of every written region. Verification
+    /// is ON by default: a write that did not stick must never look like a
+    /// successful ADB enable.
+    pub no_verify: bool,
+    /// Where the exact pre-write image is copied before flashing. Defaults to
+    /// `out_dir` (the `.original.img` written by the prepare step).
+    pub backup_dir: Option<String>,
+    /// JSON checkpoint recording the partition hashes already written, so a
+    /// re-run after an interruption resumes instead of reflashing them.
+    pub checkpoint_path: Option<String>,
+    /// Directory holding the dumped originals and the patched images.
+    pub out_dir: String,
+    /// Optional `prop.default` text used when the ramdisk's `default.prop`
+    /// is a symlink into `/system`.
+    pub prop_file: Option<String>,
+    /// Also patch the vbmeta AVB flags (0x03: disable verification and
+    /// hashtree), which a modified boot image needs on verified-boot devices.
+    pub patch_vbmeta: bool,
+    /// Reboot to normal mode after a successful run.
+    pub reboot: bool,
+}
+
+impl Default for AdbEnableOptions {
+    fn default() -> Self {
+        Self {
+            dry_run: false,
+            no_verify: false,
+            backup_dir: None,
+            checkpoint_path: None,
+            out_dir: "flashpilot-mtk-adb".to_string(),
+            prop_file: None,
+            patch_vbmeta: false,
+            reboot: true,
+        }
+    }
+}
+
+/// Largest partition the emergency console will copy into memory as an undo
+/// image. The copy is held in RAM so it can be written back even when the
+/// partition is the one being erased; 512 MiB keeps that bounded, and anything
+/// larger needs an explicit `--no-backup --i-understand` decision.
+pub const EMERGENCY_BACKUP_CAP: u64 = 512 * 1024 * 1024;
+
+/// Default directory for the emergency console's pre-write undo images.
+pub(crate) const EMERGENCY_BACKUP_DIR: &str = "flashpilot-mtk-emergency";
+
+/// Options for the MTK emergency console (`mtk-emergency-mode`).
+///
+/// There is no vendor "emergency" DA command; the console is a thin, verified
+/// front-end over the existing DA primitives (GPT/F1/F2/F3), read-only unless
+/// an explicit `--write`/`--erase` is paired with `--i-understand`.
+#[derive(Debug, Clone, Default)]
+pub struct EmergencyOptions {
+    /// List the device partitions and stop (no operation).
+    pub list: bool,
+    /// Read one partition to a file: (partition, output file).
+    pub read: Option<(String, String)>,
+    /// Write one image to a partition: (partition, input file).
+    pub write: Option<(String, String)>,
+    /// Erase one partition.
+    pub erase: Option<String>,
+    /// Where the pre-write undo image goes (default `flashpilot-mtk-emergency`).
+    pub backup_dir: Option<String>,
+    /// Do not take an undo image. Only honoured together with `--i-understand`
+    /// for writes, and required when the partition exceeds the in-memory cap.
+    pub no_backup: bool,
+    /// Skip the post-write read-back check. Verification is ON by default so a
+    /// write that did not stick cannot look like a success.
+    pub no_verify: bool,
+    /// Report the planned operation without touching flash or rebooting.
+    pub dry_run: bool,
+    /// JSON checkpoint so a re-run after an interruption skips an image that is
+    /// already on flash (same partition + same SHA-256).
+    pub checkpoint_path: Option<String>,
+    /// Explicit confirmation for write/erase: there is no undo for a
+    /// wrong-victim write, so the destructive operations are opt-in.
+    pub i_understand: bool,
+    /// Reboot to normal mode after a successful, non-dry-run operation.
+    pub reboot: bool,
+}
+
+/// Parse a `part=file` operand. Pure so the CLI/flag errors are unit-testable
+/// and a malformed operand never reaches the DA (or a write path).
+pub(crate) fn parse_part_op(
+    spec: &str,
+    flag: &str,
+) -> std::result::Result<(String, String), String> {
+    let Some((part, file)) = spec.split_once('=') else {
+        return Err(format!(
+            "{flag} expects part=file, got '{spec}' (missing '=')"
+        ));
+    };
+    let part = part.trim();
+    let file = file.trim();
+    if part.is_empty() {
+        return Err(format!(
+            "{flag} expects part=file, got '{spec}' (empty partition)"
+        ));
+    }
+    if file.is_empty() {
+        return Err(format!(
+            "{flag} expects part=file, got '{spec}' (empty file)"
+        ));
+    }
+    Ok((part.to_string(), file.to_string()))
+}
+
+/// Exact GPT lookup by partition name. No fuzzy/A-B fallback: the emergency
+/// console must operate on the partition the user named, and the caller's
+/// error lists the available names instead of guessing a victim.
+pub(crate) fn resolve_gpt_partition<'a>(
+    parts: &'a [(String, u64, u64)],
+    name: &str,
+) -> Option<&'a (String, u64, u64)> {
+    parts.iter().find(|(n, _, _)| n == name)
+}
+
+/// True when an undo image of `size` bytes may be held in memory.
+pub(crate) fn emergency_backup_fits(size: u64) -> bool {
+    size <= EMERGENCY_BACKUP_CAP
+}
+
+/// True when this run leaves flash untouched: listing, `--read` and every
+/// `--dry-run` are read-only; only a real `--write`/`--erase` is not. Pure so
+/// the report cannot claim `read_only: false` for a read or vice versa.
+pub(crate) fn emergency_is_read_only(opts: &EmergencyOptions) -> bool {
+    !((opts.write.is_some() || opts.erase.is_some()) && !opts.dry_run)
+}
+
+/// Reject contradictory/missing-confirmation options BEFORE any USB is opened,
+/// so an unconfirmed write/erase can never touch the device.
+pub(crate) fn validate_emergency_options(
+    opts: &EmergencyOptions,
+) -> std::result::Result<(), String> {
+    let ops = usize::from(opts.read.is_some())
+        + usize::from(opts.write.is_some())
+        + usize::from(opts.erase.is_some());
+    if ops > 1 {
+        return Err("choose only one of --read/--write/--erase".to_string());
+    }
+    if opts.list && ops > 0 {
+        return Err(
+            "--list cannot be combined with --read/--write/--erase; drop --list".to_string(),
+        );
+    }
+    if (opts.write.is_some() || opts.erase.is_some()) && !opts.i_understand {
+        return Err(
+            "refusing to write/erase without --i-understand (no undo for a wrong-victim \
+                    write); re-run with --i-understand"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// A partition image that was patched on disk and is ready to be written by
+/// the ADB enable flow.
+struct PendingAdbPatch {
+    partition: String,
+    start: u64,
+    /// Content read from the device before patching (the restore image).
+    original: Vec<u8>,
+    /// Where that restore image was saved.
+    original_path: String,
+    /// Patched image bytes to write.
+    data: Vec<u8>,
+    patched_path: String,
+    summary: serde_json::Value,
+}
+
 /// Partition names a `--format-all` run erases before downloading: every
 /// scatter target that resolves in the device GPT (A/B aware, user area
 /// only), plus userdata/cache when asked. Pure so it is testable without a
@@ -689,6 +865,239 @@ pub(crate) fn preflash_backup_path(
         return Err(format!("unsafe partition name for backup: {name:?}"));
     }
     Ok(dir.join(format!("{name}.preflash.img")))
+}
+
+/// Reject a backup file name that could escape the backup directory.
+fn validate_backup_file_name(file: &str) -> std::result::Result<(), String> {
+    if file.is_empty() || file.contains('/') || file.contains('\\') || file.contains("..") {
+        return Err(format!("unsafe backup file name: {file:?}"));
+    }
+    Ok(())
+}
+
+/// Where a backup would go if nothing is overwritten: `<dir>/<file>`, or
+/// `<dir>/<stem>-2.<ext>` when that name is taken. Undo images are never
+/// clobbered — a second write/erase to the same partition must not destroy the
+/// pristine copy the first one saved, which may be the only way back.
+pub(crate) fn fresh_image_path(
+    dir: &Path,
+    file: &str,
+) -> std::result::Result<std::path::PathBuf, String> {
+    validate_backup_file_name(file)?;
+    let base = dir.join(file);
+    if !base.exists() {
+        return Ok(base);
+    }
+    let (stem, ext) = match file.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem, Some(ext)),
+        _ => (file, None),
+    };
+    for n in 2..=999u32 {
+        let candidate = match ext {
+            Some(ext) => dir.join(format!("{stem}-{n}.{ext}")),
+            None => dir.join(format!("{stem}-{n}")),
+        };
+        if !candidate.exists() {
+            return Ok(candidate);
+        }
+    }
+    Err(format!(
+        "too many existing backups named {file} in {}; move them out of the way",
+        dir.display()
+    ))
+}
+
+/// Save an undo image without ever overwriting an existing one. An identical
+/// existing file is reused (a re-run does not pile up copies); a different one
+/// is kept and the new image goes to the next free `-N` name, so the pristine
+/// backup always survives. Returns the path actually holding `data`.
+pub(crate) fn save_unique_image(
+    dir: &Path,
+    file: &str,
+    data: &[u8],
+) -> std::result::Result<String, String> {
+    validate_backup_file_name(file)?;
+    ensure_dir(dir).map_err(|e| format!("create backup dir {}: {e}", dir.display()))?;
+    let base = dir.join(file);
+    if base.is_file() {
+        match fs::read(&base) {
+            Ok(existing) if existing == data => {
+                return Ok(base.to_string_lossy().into_owned());
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("[mtk] warning: cannot read existing backup {base:?}: {e}"),
+        }
+    }
+    let dest = fresh_image_path(dir, file)?;
+    if dest != base {
+        eprintln!(
+            "[mtk] warning: {base:?} already holds a different image; keeping it and writing \
+             {dest:?} instead (no backup is ever overwritten)"
+        );
+    }
+    fs::write(&dest, data)
+        .map_err(|e| format!("write backup {}: {e}", dest.display()))?;
+    Ok(dest.to_string_lossy().into_owned())
+}
+
+/// Resolve the first matching partition from `names`, preferring a scatter
+/// entry and falling back to the device GPT. Returns
+/// (partition_name, start_addr, length_bytes).
+pub(crate) fn resolve_named_target(
+    names: &[&str],
+    scatter: Option<&ScatterFile>,
+    gpt: &[(String, u64, u64)],
+) -> Option<(String, u64, u64)> {
+    if let Some(scatter) = scatter {
+        for name in names {
+            if let Some(entry) = scatter.get_partition(name) {
+                return Some((entry.partition_name.clone(), entry.start_addr, entry.length));
+            }
+        }
+    }
+    for name in names {
+        if let Some((found, start, len)) = gpt.iter().find(|(n, _, _)| n == name) {
+            return Some((found.clone(), *start, *len));
+        }
+    }
+    None
+}
+
+/// boot > boot_a > boot_b, preferring the scatter then falling back to the
+/// device GPT.
+pub(crate) fn resolve_boot_target(
+    scatter: Option<&ScatterFile>,
+    gpt: &[(String, u64, u64)],
+) -> Option<(String, u64, u64)> {
+    resolve_named_target(&["boot", "boot_a", "boot_b"], scatter, gpt)
+}
+
+/// Byte extent of the boot image inside a partition dump (v0-v2 headers).
+/// The vendor leaves zero padding after the image; the patcher appends the
+/// tail it is given, so passing partition padding would push a grown ramdisk
+/// past the partition. v3+/GKI is out of scope for `imgtools` (its header
+/// parser rejects page_size 0), so refuse it with an explicit message.
+pub(crate) fn boot_image_extent(img: &[u8]) -> std::result::Result<usize, String> {
+    // ANDROID! magic + page_size@36 + header_version@40.
+    const HEADER_MIN: usize = 44;
+    if img.len() < HEADER_MIN || !img.starts_with(b"ANDROID!") {
+        return Err(format!(
+            "not a boot image (missing ANDROID! magic or a truncated {HEADER_MIN}-byte header)"
+        ));
+    }
+    let read_u32 = |off: usize| -> std::result::Result<u32, String> {
+        let bytes = img.get(off..off + 4).ok_or_else(|| {
+            format!(
+                "truncated boot image header: need bytes {off}..{}",
+                off + 4
+            )
+        })?;
+        Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    };
+
+    let page = u64::from(read_u32(36)?);
+    if page == 0 {
+        return Err("invalid boot image page size 0".to_string());
+    }
+    let header_version = read_u32(40)?;
+    if header_version >= 3 {
+        return Err(format!(
+            "boot image v{header_version} (GKI) is not supported by the ramdisk patcher; \
+             only v0-v2"
+        ));
+    }
+    let aligned = |n: u32| -> u64 { u64::from(n).div_ceil(page) * page };
+
+    let kernel = aligned(read_u32(8)?);
+    let ramdisk = aligned(read_u32(16)?);
+    let second = aligned(read_u32(24)?);
+    let mut size = page
+        .checked_add(kernel)
+        .and_then(|s| s.checked_add(ramdisk))
+        .and_then(|s| s.checked_add(second))
+        .ok_or_else(|| "boot image header sizes overflow".to_string())?;
+    if header_version >= 1 {
+        // v1 boot images carry a recovery_dtbo section after the ramdisk.
+        size = size
+            .checked_add(aligned(read_u32(1632)?))
+            .ok_or_else(|| "boot image v1 recovery_dtbo size overflows".to_string())?;
+    }
+    if header_version >= 2 {
+        // v2 adds a dtb section after recovery_dtbo.
+        size = size
+            .checked_add(aligned(read_u32(1648)?))
+            .ok_or_else(|| "boot image v2 dtb size overflows".to_string())?;
+    }
+    if size == 0 || size > img.len() as u64 {
+        return Err(format!(
+            "boot image extent {size} exceeds the {}-byte partition dump",
+            img.len()
+        ));
+    }
+    Ok(size as usize)
+}
+
+/// (patched_len, partition_len) -> Err when the patched image does not fit.
+/// An image that outgrew its partition would be truncated by the flash, so
+/// the fit is checked (and unit-testable) before any write.
+pub(crate) fn ensure_image_fits(
+    name: &str,
+    patched_len: u64,
+    partition_len: u64,
+) -> std::result::Result<(), String> {
+    if patched_len > partition_len {
+        return Err(format!(
+            "patched {name} image is {patched_len} bytes but the partition is only {partition_len} bytes; \
+             refusing to write a truncated image"
+        ));
+    }
+    Ok(())
+}
+
+/// Where the pre-flash copy of `part` will go: a non-clobbering
+/// `<backup_dir>/<part>.preflash.img` when a separate backup dir is configured,
+/// otherwise the byte-exact `.original.img` already saved into `out_dir`.
+fn preflash_backup_dest(
+    out_dir: &str,
+    backup_dir: Option<&str>,
+    part: &str,
+    original_path: &str,
+) -> std::result::Result<String, String> {
+    match backup_dir {
+        Some(dir) if dir != out_dir => Ok(fresh_image_path(
+            Path::new(dir),
+            &format!("{part}.preflash.img"),
+        )?
+        .to_string_lossy()
+        .into_owned()),
+        _ => Ok(original_path.to_string()),
+    }
+}
+
+/// Write the pre-flash copy (a byte-exact undo image) before the flash write,
+/// so a wrong or oversized patch is always restorable. A previously saved
+/// undo image is never overwritten (see `save_unique_image`).
+fn save_preflash_backup(
+    out_dir: &str,
+    backup_dir: Option<&str>,
+    part: &str,
+    original: &[u8],
+    original_path: &str,
+) -> std::result::Result<String, String> {
+    match backup_dir {
+        Some(dir) if dir != out_dir => {
+            let dest = save_unique_image(
+                Path::new(dir),
+                &format!("{part}.preflash.img"),
+                original,
+            )?;
+            println!("[ADB Enable] Pre-flash backup of {part} -> {dest}");
+            Ok(dest)
+        }
+        // The prepare step already wrote exactly this image and it is not
+        // overwritten, so it is still the pristine undo copy.
+        _ => Ok(original_path.to_string()),
+    }
 }
 
 /// One entry in a flash checkpoint.
@@ -1566,251 +1975,622 @@ impl DaSession {
         Ok(())
     }
 
-    /// Universal ADB Enable - tries multiple strategies
-    pub fn enable_adb(&self, scatter: &ScatterFile) -> std::result::Result<(), String> {
-        println!("[ADB Enable] Attempting universal ADB enable...");
-
-        // Strategy 1: Try DA property commands (newest DAs)
-        if self.try_da_set_prop().is_ok() {
-            println!("[ADB Enable] ✓ DA SET_PROP succeeded");
-            return Ok(());
-        }
-
-        // Strategy 2: Try boot.img patch (most universal)
-        if let Ok(()) = self.try_boot_patch(scatter) {
-            println!("[ADB Enable] ✓ Boot.img patch succeeded");
-            return Ok(());
-        }
-
-        // Strategy 3: Try userdata/persist edit
-        if let Ok(()) = self.try_userdata_edit(scatter) {
-            println!("[ADB Enable] ✓ Userdata/persist edit succeeded");
-            return Ok(());
-        }
-
-        // Strategy 4: Wipe FRP/metadata (for FRP-locked devices)
-        if let Ok(()) = self.try_frp_wipe(scatter) {
-            println!("[ADB Enable] ✓ FRP/metadata wipe succeeded");
-            return Ok(());
-        }
-
-        Err("All ADB enable strategies failed".to_string())
-    }
-
-    /// Try DA SET_PROP command (DA v3.3004+)
-    fn try_da_set_prop(&self) -> std::result::Result<(), String> {
-        // CMD 0xC8: SET_PROP (available on newer DAs)
-        let props = vec![
-            ("persist.sys.usb.config", "adb"),
-            ("persist.service.adb.enable", "1"),
-            ("ro.adb.secure", "0"),
-            ("ro.debuggable", "1"),
-            ("ro.secure", "0"),
-        ];
-
-        for (key, val) in props {
-            let mut payload = Vec::new();
-            payload.extend_from_slice(&(key.len() as u32).to_be_bytes());
-            payload.extend_from_slice(key.as_bytes());
-            payload.extend_from_slice(&(val.len() as u32).to_be_bytes());
-            payload.extend_from_slice(val.as_bytes());
-
-            let resp = self.send_cmd(0xC8, &payload, 2);
-            if resp.is_err() {
-                return Err("SET_PROP not supported".to_string());
+    /// Enable ADB by patching the boot image ramdisk properties with the
+    /// tested `imgtools` patcher, then optionally disabling AVB on vbmeta.
+    ///
+    /// Safety: the current content of every partition is dumped before
+    /// anything is written (`<out_dir>/<part>.original.img`, plus a
+    /// `.preflash.img` copy when a backup directory is configured), each write
+    /// is read back and compared unless `--no-verify` is passed, a write is
+    /// skipped when a checkpoint already records the identical image, and
+    /// `--dry-run` runs the complete patch/validate pass without touching
+    /// flash or rebooting.
+    pub fn enable_adb(
+        &self,
+        scatter: &ScatterFile,
+        opts: &AdbEnableOptions,
+    ) -> std::result::Result<String, String> {
+        println!("[ADB Enable] Resolving boot partition (scatter first, then device GPT)...");
+        let gpt = match self.list_gpt() {
+            Ok(parts) => parts,
+            Err(e) => {
+                println!("[ADB Enable] Device GPT unavailable ({e}); using the scatter only");
+                Vec::new()
             }
-        }
-        Ok(())
-    }
-
-    /// Explicit not-implemented error for the final boot-image rebuild step.
-    /// Kept separate so the failure mode is unit-testable without a device.
-    fn boot_patch_unsupported_error() -> std::result::Result<(), String> {
-        Err("not implemented: boot image rebuild+flash".to_string())
-    }
-
-    /// Try patching boot.img ramdisk
-    fn try_boot_patch(&self, scatter: &ScatterFile) -> std::result::Result<(), String> {
-        let boot = scatter
-            .get_partition("boot")
-            .or_else(|| scatter.get_partition("boot_a"))
-            .or_else(|| scatter.get_partition("boot_b"))
-            .ok_or("No boot partition in scatter")?;
-
+        };
+        let (boot_name, boot_start, boot_len) =
+            resolve_boot_target(Some(scatter), &gpt).ok_or_else(|| {
+                "no boot partition found (looked for boot, boot_a, boot_b in the scatter and \
+                 the device GPT)"
+                    .to_string()
+            })?;
         println!(
-            "[ADB Enable] Found boot partition: {} @ 0x{:X}",
-            boot.partition_name, boot.start_addr
+            "[ADB Enable] {boot_name} @0x{boot_start:x} ({} bytes)",
+            boot_len
         );
-
-        // Read current boot.img
-        let mut boot_data = Vec::new();
-        self.read_partition_raw(
-            &boot.partition_name,
-            boot.start_addr,
-            boot.length,
-            &mut boot_data,
-        )?;
-
-        // Check if it's a boot image (Android boot image header)
-        if !boot_data.starts_with(b"ANDROID!") {
-            return Err("Not a valid Android boot image".to_string());
-        }
-
-        // Parse boot image header to find ramdisk offset/size
-        let (ramdisk_offset, ramdisk_size) = self.parse_boot_header(&boot_data)?;
-
-        // Extract ramdisk (guarded: a corrupt header must not OOB-slice)
-        let ramdisk_end = ramdisk_offset.checked_add(ramdisk_size);
-        if ramdisk_end.is_none() || ramdisk_end.unwrap() > boot_data.len() {
+        let boot = self.read_partition_exact(&boot_name, boot_start, boot_len)?;
+        if !boot.starts_with(b"ANDROID!") {
             return Err(format!(
-                "boot image ramdisk out of range: offset {ramdisk_offset} + size {ramdisk_size} > {} bytes",
-                boot_data.len()
+                "{boot_name} is not an Android boot image (missing ANDROID! magic); \
+                 refusing to patch an unknown image"
             ));
         }
-        let ramdisk = &boot_data[ramdisk_offset..ramdisk_offset + ramdisk_size];
+        // Patch only the image's own byte extent: the patcher appends the tail
+        // it is handed, so feeding it the whole partition (mostly zero
+        // padding) would make a grown ramdisk overflow the partition. The
+        // full dump is still kept for exact restore.
+        let extent = boot_image_extent(&boot)?;
 
-        // Decompress ramdisk (gzip)
-        let mut decoder = flate2::read::GzDecoder::new(ramdisk);
-        let mut ramdisk_unpacked = Vec::new();
-        decoder
-            .read_to_end(&mut ramdisk_unpacked)
-            .map_err(|e| format!("gzip decode: {e}"))?;
+        ensure_dir(Path::new(&opts.out_dir))
+            .map_err(|e| format!("create {}: {e}", opts.out_dir))?;
+        // Never overwrite an earlier pristine dump: a second run must not
+        // replace the only stock image with an already-patched one.
+        let original_path = save_unique_image(
+            Path::new(&opts.out_dir),
+            &format!("{boot_name}.original.img"),
+            &boot,
+        )?;
+        println!("[ADB Enable] Original {boot_name} saved to {original_path}");
+        println!(
+            "[ADB Enable] boot image: {extent} bytes inside a {boot_len}-byte partition"
+        );
 
-        // Parse cpio archive, find default.prop
-        let mut cpio_data: Vec<u8> = ramdisk_unpacked;
-        let mut modified = false;
-        let _new_cpio: Vec<u8> = Vec::new();
+        let image_path = format!("{}/{}.image.img", opts.out_dir, boot_name);
+        fs::write(&image_path, &boot[..extent])
+            .map_err(|e| format!("write {image_path}: {e}"))?;
 
-        // Simple cpio parsing to find and modify default.prop
-        while !cpio_data.is_empty() {
-            if cpio_data.len() < 110 {
-                break;
-            }
-            let magic = &cpio_data[0..6];
-            if magic != b"070701" && magic != b"070702" {
-                break;
-            }
+        let patched_path = format!("{}/{}.adb.img", opts.out_dir, boot_name);
+        println!("[ADB Enable] Patching ramdisk ADB props -> {patched_path}");
+        let summary_json = crate::imgtools::boot_patch_adb_cli(
+            &image_path,
+            &patched_path,
+            opts.prop_file.as_deref(),
+        )
+        .map_err(|e| e.to_string())?;
+        let ramdisk: serde_json::Value = serde_json::from_str(&summary_json)
+            .map_err(|e| format!("parse boot patch summary: {e}"))?;
+        let patched = fs::read(&patched_path).map_err(|e| format!("read {patched_path}: {e}"))?;
+        ensure_image_fits(&boot_name, patched.len() as u64, boot_len)?;
+        println!(
+            "[ADB Enable] Ramdisk patched: {} bytes, image fits the partition",
+            patched.len()
+        );
+        let boot_backup =
+            preflash_backup_dest(&opts.out_dir, opts.backup_dir.as_deref(), &boot_name, &original_path)?;
 
-            let namesize =
-                u32::from_be_bytes([cpio_data[12], cpio_data[13], cpio_data[14], cpio_data[15]])
-                    as usize;
-            let filesize =
-                u32::from_be_bytes([cpio_data[24], cpio_data[25], cpio_data[26], cpio_data[27]])
-                    as usize;
-
-            let name_start = 110;
-            let name_end = name_start + namesize;
-            if name_end > cpio_data.len() {
-                break;
-            }
-            let name = String::from_utf8_lossy(&cpio_data[name_start..name_end])
-                .trim_end_matches('\0')
-                .to_string();
-
-            let file_start = (name_end + 3) & !3; // 4-byte align
-            let file_end = file_start + filesize;
-            if file_end > cpio_data.len() {
-                break;
-            }
-
-            let file_data = &cpio_data[file_start..file_end];
-
-            if name == "default.prop" {
-                // Modify default.prop
-                let mut content = String::from_utf8_lossy(file_data).to_string();
-                let adb_props = [
-                    "ro.secure=0",
-                    "ro.debuggable=1",
-                    "ro.adb.secure=0",
-                    "persist.sys.usb.config=adb",
-                    "persist.service.adb.enable=1",
-                ];
-                for prop in adb_props {
-                    if !content.contains(prop.split('=').next().unwrap()) {
-                        content.push_str(&format!("\n{}", prop));
+        // Prepare (but do not flash) the vbmeta patch too, so a dry run
+        // validates the whole operation instead of only the boot image.
+        let mut vbmeta_pending: Option<PendingAdbPatch> = None;
+        let mut vbmeta_report = serde_json::Value::Null;
+        if opts.patch_vbmeta {
+            match resolve_named_target(&["vbmeta", "vbmeta_a", "vbmeta_b"], Some(scatter), &gpt) {
+                Some((vb_name, vb_start, vb_len)) => {
+                    println!(
+                        "[ADB Enable] vbmeta target: {vb_name} @0x{vb_start:x} ({} bytes)",
+                        vb_len
+                    );
+                    let original = self.read_partition_exact(&vb_name, vb_start, vb_len)?;
+                    let vb_original_path = save_unique_image(
+                        Path::new(&opts.out_dir),
+                        &format!("{vb_name}.original.img"),
+                        &original,
+                    )?;
+                    let avb_path = format!("{}/{}.avb.img", opts.out_dir, vb_name);
+                    let avb_json =
+                        crate::imgtools::vbmeta_patch_cli(&vb_original_path, &avb_path, 0x03)
+                            .map_err(|e| e.to_string())?;
+                    let avb: serde_json::Value = serde_json::from_str(&avb_json)
+                        .map_err(|e| format!("parse vbmeta patch summary: {e}"))?;
+                    if avb.get("patched").and_then(|v| v.as_bool()) == Some(true) {
+                        let data =
+                            fs::read(&avb_path).map_err(|e| format!("read {avb_path}: {e}"))?;
+                        ensure_image_fits(&vb_name, data.len() as u64, vb_len)?;
+                        vbmeta_pending = Some(PendingAdbPatch {
+                            partition: vb_name,
+                            start: vb_start,
+                            original,
+                            original_path: vb_original_path,
+                            data,
+                            patched_path: avb_path,
+                            summary: avb,
+                        });
                     } else {
-                        // Replace existing
-                        let lines: Vec<&str> = content.lines().collect();
-                        content = lines
-                            .iter()
-                            .map(|l| {
-                                if l.starts_with(prop.split('=').next().unwrap()) {
-                                    prop
-                                } else {
-                                    l
-                                }
-                            })
-                            .collect::<Vec<_>>()
-                            .join("\n");
+                        println!("[ADB Enable] {vb_name}: not an AVB image, skipped");
+                        vbmeta_report = serde_json::json!({
+                            "partition": vb_name,
+                            "start": vb_start,
+                            "backup": serde_json::Value::Null,
+                            "patched": serde_json::Value::Null,
+                            "verify": "skipped",
+                            "resume_skipped": false,
+                            "avb": avb,
+                        });
                     }
                 }
-                modified = true;
-
-                // Rebuild cpio entry with new content
-                let new_file_data = content.as_bytes();
-                let _new_filesize = new_file_data.len();
-                // Reconstruct header with new filesize...
-                // For simplicity, we'll skip full cpio rebuild here
-                println!("[ADB Enable] Would modify default.prop (full cpio rebuild needed)");
+                None => println!(
+                    "[ADB Enable] --patch-vbmeta: no vbmeta partition in the scatter or device GPT"
+                ),
             }
-
-            let next_offset = (file_end + 3) & !3;
-            cpio_data = cpio_data[next_offset..].to_vec();
         }
 
-        if !modified {
-            return Err("default.prop not found in ramdisk".to_string());
+        if opts.dry_run {
+            println!("[ADB Enable] dry-run: patch validated, nothing written to flash");
+            let vbmeta = match &vbmeta_pending {
+                Some(p) => serde_json::json!({
+                    "partition": p.partition.clone(),
+                    "start": p.start,
+                    "backup": preflash_backup_dest(
+                        &opts.out_dir,
+                        opts.backup_dir.as_deref(),
+                        &p.partition,
+                        &p.original_path,
+                    )?,
+                    "patched": p.patched_path.clone(),
+                    "verify": "dry-run",
+                    "resume_skipped": false,
+                    "avb": p.summary.clone(),
+                }),
+                None => vbmeta_report,
+            };
+            let report = serde_json::json!({
+                "status": "ok",
+                "written": false,
+                "dry_run": true,
+                "reboot": opts.reboot,
+                "boot": {
+                    "partition": boot_name,
+                    "start": boot_start,
+                    "backup": boot_backup,
+                    "patched": patched_path,
+                    "verify": "dry-run",
+                    "resume_skipped": false,
+                    "image_bytes": extent,
+                    "ramdisk": ramdisk,
+                },
+                "vbmeta": vbmeta,
+            });
+            return serde_json::to_string_pretty(&report)
+                .map_err(|e| format!("serialize ADB enable report: {e}"));
         }
 
-        // Analysis succeeded, but rebuilding a compressed cpio and writing the
-        // boot image back is not implemented. Reporting Ok here used to claim
-        // ADB was enabled when nothing was flashed.
-        Self::boot_patch_unsupported_error()
+        // Pre-flash backup: keep the exact bytes about to be overwritten so a
+        // wrong patch is always restorable.
+        let boot_backup = save_preflash_backup(
+            &opts.out_dir,
+            opts.backup_dir.as_deref(),
+            &boot_name,
+            &boot,
+            &original_path,
+        )?;
+
+        let checkpoint_path = opts
+            .checkpoint_path
+            .clone()
+            .unwrap_or_else(|| format!("{}/.adb_enable_checkpoint.json", opts.out_dir));
+        let mut checkpoint = load_checkpoint(&checkpoint_path).unwrap_or_default();
+        let (boot_resume_skipped, boot_verify) = self.flash_adb_patch(
+            &boot_name,
+            boot_start,
+            &patched,
+            opts,
+            &checkpoint_path,
+            &mut checkpoint,
+        )?;
+
+        if let Some(p) = &vbmeta_pending {
+            let vb_backup = save_preflash_backup(
+                &opts.out_dir,
+                opts.backup_dir.as_deref(),
+                &p.partition,
+                &p.original,
+                &p.original_path,
+            )?;
+            let (resume_skipped, verify) = self.flash_adb_patch(
+                &p.partition,
+                p.start,
+                &p.data,
+                opts,
+                &checkpoint_path,
+                &mut checkpoint,
+            )?;
+            vbmeta_report = serde_json::json!({
+                "partition": p.partition.clone(),
+                "start": p.start,
+                "backup": vb_backup,
+                "patched": p.patched_path.clone(),
+                "verify": verify,
+                "resume_skipped": resume_skipped,
+                "avb": p.summary.clone(),
+            });
+        }
+
+        let report = serde_json::json!({
+            "status": "ok",
+            "written": true,
+            "dry_run": false,
+            "reboot": opts.reboot,
+            "boot": {
+                "partition": boot_name,
+                "start": boot_start,
+                "backup": boot_backup,
+                "patched": patched_path,
+                "verify": boot_verify,
+                "resume_skipped": boot_resume_skipped,
+                "image_bytes": extent,
+                "ramdisk": ramdisk,
+            },
+            "vbmeta": vbmeta_report,
+        });
+        serde_json::to_string_pretty(&report)
+            .map_err(|e| format!("serialize ADB enable report: {e}"))
     }
 
-    /// Try editing userdata/persist partition
-    fn try_userdata_edit(&self, scatter: &ScatterFile) -> std::result::Result<(), String> {
-        // Try common partition names
-        for name in &["userdata", "persist", "metadata", "frp", "nvdata"] {
-            if let Some(part) = scatter.get_partition(name) {
-                println!("[ADB Enable] Trying {} partition...", name);
-                // Read partition
-                let mut data = vec![0u8; part.length as usize];
-                self.read_partition_raw(
-                    &part.partition_name,
-                    part.start_addr,
-                    part.length,
-                    &mut data,
-                )?;
+    /// Read a partition and require every requested byte to arrive: a short
+    /// read must not let the patcher work on a truncated image.
+    fn read_partition_exact(
+        &self,
+        name: &str,
+        start: u64,
+        length: u64,
+    ) -> std::result::Result<Vec<u8>, String> {
+        let mut data = Vec::new();
+        self.read_partition_raw(name, start, length, &mut data)?;
+        if data.len() as u64 != length {
+            return Err(format!(
+                "short read from {name}: got {} of {length} bytes",
+                data.len()
+            ));
+        }
+        Ok(data)
+    }
 
-                // Try to find and modify persist.sys.usb.config
-                // This requires filesystem parsing (ext4/f2fs) - complex
+    /// Write one prepared image, then (unless `no_verify`) read it back and
+    /// compare. The checkpoint records the partition + image hash only once
+    /// the write (and its verification, when enabled) has succeeded, so a
+    /// resumed run never re-writes bytes that already match.
+    fn write_verified(
+        &self,
+        name: &str,
+        start: u64,
+        data: &[u8],
+        no_verify: bool,
+        checkpoint_path: &str,
+        checkpoint: &mut FlashCheckpoint,
+    ) -> std::result::Result<(bool, &'static str), String> {
+        let sha = crate::util::sha256_bytes(data);
+        if checkpoint_already_done(checkpoint, name, &sha) {
+            println!("[mtk] Checkpoint says {name} already holds this image; skipping write");
+            return Ok((true, "skipped"));
+        }
+        println!(
+            "[mtk] Writing {name} ({} bytes) @0x{start:x}...",
+            data.len()
+        );
+        self.write_partition_bytes(name, start, data)?;
+        let verify = if no_verify {
+            println!("[mtk] Verification skipped (--no-verify)");
+            "skipped"
+        } else {
+            println!("[mtk] Verifying {name}...");
+            self.verify_written_region(name, start, data)?;
+            "ok"
+        };
+        checkpoint.entries.retain(|e| e.partition != name);
+        checkpoint.entries.push(FlashCheckpointEntry {
+            partition: name.to_string(),
+            image_sha256: sha,
+            ok: true,
+        });
+        if let Err(e) = save_checkpoint(checkpoint_path, checkpoint) {
+            eprintln!("[mtk] warning: could not persist checkpoint: {e}");
+        }
+        Ok((false, verify))
+    }
+
+    /// ADB-enable wrapper over the shared verified write path: identical
+    /// semantics (checkpoint skip, verify-after-write, dry-run handled by the
+    /// caller), so the flash and emergency paths cannot drift apart.
+    fn flash_adb_patch(
+        &self,
+        name: &str,
+        start: u64,
+        patched: &[u8],
+        opts: &AdbEnableOptions,
+        checkpoint_path: &str,
+        checkpoint: &mut FlashCheckpoint,
+    ) -> std::result::Result<(bool, &'static str), String> {
+        self.write_verified(
+            name,
+            start,
+            patched,
+            opts.no_verify,
+            checkpoint_path,
+            checkpoint,
+        )
+    }
+
+    /// Resolve one partition by exact GPT name, listing the available names
+    /// when it is missing. Never falls back to a fuzzy match: an emergency
+    /// write/erase must hit exactly the partition the user named.
+    fn emergency_target(
+        &self,
+        parts: &[(String, u64, u64)],
+        name: &str,
+    ) -> std::result::Result<(String, u64, u64), String> {
+        resolve_gpt_partition(parts, name)
+            .map(|(n, s, l)| (n.clone(), *s, *l))
+            .ok_or_else(|| {
+                let mut names: Vec<&str> = parts.iter().map(|(n, _, _)| n.as_str()).collect();
+                names.sort_unstable();
+                format!(
+                    "partition '{name}' not found in the device GPT; available: {}",
+                    names.join(", ")
+                )
+            })
+    }
+
+    /// Full-access DA console, read-only by default.
+    ///
+    /// There is no vendor "emergency" DA command (mtkclient has none either),
+    /// so this is not a new protocol: it is a console over the verified DA
+    /// primitives (`list_gpt`, `READ_PARTITION`, `WRITE_PARTITION`,
+    /// `FORMAT`/zero-fill). Safety rails:
+    /// - no operand = capabilities report, nothing is written;
+    /// - write/erase need `--i-understand` (validated before USB is opened);
+    /// - write takes a byte-exact undo image unless it is above the in-memory
+    ///   cap, in which case it refuses without `--no-backup --i-understand`;
+    /// - every write is read back and compared unless `--no-verify`, and the
+    ///   checkpoint is only persisted after that check passes;
+    /// - `--dry-run` reports the plan and touches neither flash nor reboot.
+    pub fn emergency_console(
+        &self,
+        opts: &EmergencyOptions,
+    ) -> std::result::Result<String, String> {
+        let parts = self.list_gpt().map_err(|e| {
+            format!(
+                "the DA could not read a device GPT ({e}); the emergency console resolves \
+                 partitions by name and refuses to guess addresses"
+            )
+        })?;
+        let partitions: Vec<serde_json::Value> = parts
+            .iter()
+            .map(|(name, start, size)| {
+                serde_json::json!({"name": name, "start": start, "size": size})
+            })
+            .collect();
+        let (da_addr, da_len, da_arg, hw_code) = self.da_info();
+        let chip = serde_json::json!({
+            "hw_code": format!("0x{hw_code:x}"),
+            "da_addr": format!("0x{da_addr:x}"),
+            "da_len": da_len,
+            "da_arg": da_arg,
+        });
+
+        let operation = if let Some((part, file)) = &opts.read {
+            let (name, start, size) = self.emergency_target(&parts, part)?;
+            println!("[Emergency] Reading {name} (offset 0x{start:x}, {size} bytes) -> {file}...");
+            // Streamed to disk: reading a whole partition into RAM is exactly
+            // what the backup cap exists to avoid. Read-only, never writes flash.
+            self.read_partition(&name, start, size, file)?;
+            let sha = crate::util::sha256_file(Path::new(file))
+                .map_err(|e| format!("sha256 of {file}: {e}"))?;
+            serde_json::json!({
+                "kind": "read",
+                "partition": name,
+                "start": start,
+                "file": file,
+                "bytes": size,
+                "sha256": sha,
+                "verify": "n/a",
+            })
+        } else if let Some((part, file)) = &opts.write {
+            let (name, start, size) = self.emergency_target(&parts, part)?;
+            let data = fs::read(file).map_err(|e| format!("read {file}: {e}"))?;
+            if data.is_empty() {
+                return Err(format!(
+                    "{file} is empty; refusing to write an empty image to {name}"
+                ));
+            }
+            ensure_image_fits(&name, data.len() as u64, size)?;
+            let sha = crate::util::sha256_bytes(&data);
+            let backup_dir = opts
+                .backup_dir
+                .clone()
+                .unwrap_or_else(|| EMERGENCY_BACKUP_DIR.to_string());
+            let backup_name = format!("{name}.preflash.img");
+            // Planned destination; the actual write below picks the next free
+            // `-N` name instead of overwriting an existing undo image.
+            let backup_planned = fresh_image_path(Path::new(&backup_dir), &backup_name)?
+                .to_string_lossy()
+                .into_owned();
+
+            // A wrong-victim write has no recovery without the undo image, so
+            // an image that does not fit the in-memory cap is a refusal unless
+            // the caller explicitly accepts a no-backup write.
+            if !opts.no_backup && !emergency_backup_fits(size) {
+                return Err(format!(
+                    "{name} is {size} bytes, above the {} MiB in-memory undo cap; refusing to \
+                     write without a pre-write image. Pass --no-backup --i-understand to write \
+                     anyway (no recovery if this is the wrong partition)",
+                    EMERGENCY_BACKUP_CAP / (1024 * 1024)
+                ));
+            }
+            let mut backup = serde_json::Value::Null;
+            let mut backup_saved: Option<String> = None;
+            if !opts.no_backup {
+                if !opts.dry_run {
+                    let original = self.read_partition_exact(&name, start, size)?;
+                    let saved =
+                        save_unique_image(Path::new(&backup_dir), &backup_name, &original)?;
+                    println!("[Emergency] Pre-write undo image of {name} -> {saved}");
+                    backup_saved = Some(saved);
+                }
+                backup = serde_json::json!(backup_saved.unwrap_or(backup_planned));
+            }
+
+            if opts.dry_run {
+                println!("[Emergency] dry-run: {name} would be written; flash untouched");
+                serde_json::json!({
+                    "kind": "write",
+                    "partition": name,
+                    "start": start,
+                    "file": file,
+                    "bytes": data.len(),
+                    "sha256": sha,
+                    "backup": backup,
+                    "written": false,
+                    "verify": "dry-run",
+                    "resume_skipped": false,
+                })
+            } else {
+                let checkpoint_path = opts
+                    .checkpoint_path
+                    .clone()
+                    .unwrap_or_else(|| format!("{backup_dir}/.emergency_checkpoint.json"));
+                if let Some(parent) = Path::new(&checkpoint_path).parent() {
+                    if !parent.as_os_str().is_empty() {
+                        let _ = ensure_dir(parent);
+                    }
+                }
+                let mut checkpoint = load_checkpoint(&checkpoint_path).unwrap_or_default();
+                let (resume_skipped, verify) = self.write_verified(
+                    &name,
+                    start,
+                    &data,
+                    opts.no_verify,
+                    &checkpoint_path,
+                    &mut checkpoint,
+                )?;
+                serde_json::json!({
+                    "kind": "write",
+                    "partition": name,
+                    "start": start,
+                    "file": file,
+                    "bytes": data.len(),
+                    "sha256": sha,
+                    "backup": backup,
+                    "written": !resume_skipped,
+                    "verify": verify,
+                    "resume_skipped": resume_skipped,
+                })
+            }
+        } else if let Some(part) = &opts.erase {
+            let (name, start, size) = self.emergency_target(&parts, part)?;
+            let backup_dir = opts
+                .backup_dir
+                .clone()
+                .unwrap_or_else(|| EMERGENCY_BACKUP_DIR.to_string());
+            let backup_name = format!("{name}.preflash.img");
+            let backup_planned = fresh_image_path(Path::new(&backup_dir), &backup_name)?
+                .to_string_lossy()
+                .into_owned();
+            let mut backup = serde_json::Value::Null;
+            if opts.no_backup {
+                println!("[Emergency] WARNING: --no-backup: erasing {name} without an undo image");
+            } else if emergency_backup_fits(size) {
+                if !opts.dry_run {
+                    let original = self.read_partition_exact(&name, start, size)?;
+                    let saved =
+                        save_unique_image(Path::new(&backup_dir), &backup_name, &original)?;
+                    println!("[Emergency] Pre-erase undo image of {name} -> {saved}");
+                    backup = serde_json::json!(saved);
+                } else {
+                    backup = serde_json::json!(backup_planned);
+                }
+            } else {
+                // Erase is the requesting action, so an oversized partition is
+                // a loud warning rather than a refusal (unlike a write).
                 println!(
-                    "[ADB Enable] Found {} partition ({}MB) - filesystem edit needed",
-                    name,
-                    part.size_mb()
+                    "[Emergency] WARNING: {name} is {size} bytes, above the {} MiB in-memory \
+                     undo cap: NO undo image is taken and this erase cannot be undone",
+                    EMERGENCY_BACKUP_CAP / (1024 * 1024)
                 );
             }
-        }
-        Err("Filesystem-level edit not implemented".to_string())
-    }
 
-    /// Wipe FRP/metadata partitions
-    fn try_frp_wipe(&self, scatter: &ScatterFile) -> std::result::Result<(), String> {
-        let mut wiped = false;
-        for name in &["frp", "nvdata", "metadata", "protect1", "protect2"] {
-            if let Some(part) = scatter.get_partition(name) {
-                println!("[ADB Enable] Wiping {} partition...", name);
-                self.format_partition(&part.partition_name)?;
-                wiped = true;
+            if opts.dry_run {
+                println!("[Emergency] dry-run: {name} would be erased; flash untouched");
+                serde_json::json!({
+                    "kind": "erase",
+                    "partition": name,
+                    "start": start,
+                    "bytes": size,
+                    "backup": backup,
+                    "method": serde_json::Value::Null,
+                    "written": false,
+                    "verify": "dry-run",
+                })
+            } else {
+                let method = match self.format_partition(&name) {
+                    Ok(()) => "format",
+                    Err(e) => {
+                        println!(
+                            "[Emergency] format {name} failed ({e}); falling back to zero-fill"
+                        );
+                        self.zero_fill_partition(&name).map_err(|e2| {
+                            format!("erase {name} failed: format: {e}; zero-fill: {e2}")
+                        })?;
+                        "zero-fill"
+                    }
+                };
+                // FORMAT has no read-back contract, so only the zero-fill path
+                // can be verified (a non-zero head means the erase did not stick).
+                let verify = if method == "format" {
+                    "n/a"
+                } else if opts.no_verify {
+                    "skipped"
+                } else {
+                    let read_len = size.min(4096);
+                    if read_len == 0 {
+                        "n/a"
+                    } else {
+                        let mut probe = Vec::new();
+                        self.read_partition_raw(&name, start, read_len, &mut probe)?;
+                        if probe.iter().any(|b| *b != 0) {
+                            return Err(format!(
+                                "{name}: zero-fill verification failed (read-back is not all zero)"
+                            ));
+                        }
+                        "ok"
+                    }
+                };
+                serde_json::json!({
+                    "kind": "erase",
+                    "partition": name,
+                    "start": start,
+                    "bytes": size,
+                    "backup": backup,
+                    "method": method,
+                    "written": true,
+                    "verify": verify,
+                })
             }
-        }
-        if wiped {
-            println!("[ADB Enable] FRP/metadata partitions wiped - reboot required");
-            Ok(())
         } else {
-            Err("No FRP/metadata partitions found".to_string())
-        }
+            // Default path (including the old two-argument callers): a
+            // read-only capabilities report. Nothing is written.
+            println!(
+                "[Emergency] Read-only console: {} partition(s) readable from the device GPT",
+                partitions.len()
+            );
+            serde_json::Value::Null
+        };
+
+        // `read_only` describes the run, not the operand: listing, `--read` and
+        // every `--dry-run` leave flash untouched, so only a real write/erase
+        // may report `false`.
+        let read_only = emergency_is_read_only(opts);
+        let report = serde_json::json!({
+            "status": "ok",
+            "mode": "emergency",
+            "read_only": read_only,
+            "reboot": opts.reboot,
+            "chip": chip,
+            "partition_count": partitions.len(),
+            "partitions": partitions,
+            "capabilities": ["read", "write", "erase"],
+            "operation": operation,
+        });
+        serde_json::to_string_pretty(&report)
+            .map_err(|e| format!("serialize emergency report: {e}"))
     }
 
     /// Read raw partition data (for boot.img patching)
@@ -1843,28 +2623,6 @@ impl DaSession {
             total += chunk.len();
         }
         Ok(())
-    }
-
-    /// Parse Android boot image header
-    fn parse_boot_header(&self, data: &[u8]) -> std::result::Result<(usize, usize), String> {
-        if data.len() < 1600 || !data.starts_with(b"ANDROID!") {
-            return Err("Invalid boot image header".to_string());
-        }
-        // Boot img header (v0-v4): kernel_size, ramdisk_offset, ramdisk_size at offset 8, 16, 20
-        let kernel_size = u32::from_le_bytes([data[8], data[9], data[10], data[11]]) as usize;
-        let _ramdisk_offset = u32::from_le_bytes([data[16], data[17], data[18], data[19]]) as usize;
-        let ramdisk_size = u32::from_le_bytes([data[20], data[21], data[22], data[23]]) as usize;
-
-        let page_size = u32::from_le_bytes([data[36], data[37], data[38], data[39]]) as usize;
-        if page_size == 0 {
-            return Err("Invalid page size".to_string());
-        }
-
-        // Align offsets
-        let kernel_pages = (kernel_size + page_size - 1) / page_size;
-        let actual_ramdisk_offset = (1 + kernel_pages) * page_size;
-
-        Ok((actual_ramdisk_offset, ramdisk_size))
     }
 
     /// FRP bypass - comprehensive multi-strategy wipe. Formats/zero-fills all
@@ -3397,12 +4155,53 @@ pub fn mtk_screen_lock(target: &str, da_spec: &str, wipe_userdata: bool) -> Resu
     Ok(out.join("\n"))
 }
 
+/// `mtk-adb-enable` — patch the boot image ramdisk properties for ADB (and
+/// optionally disable AVB on vbmeta), writing through the DA with the same
+/// safety rails as a flash: pre-write dump, verify-after-write, checkpoint
+/// and dry-run.
+pub fn mtk_adb_enable_opts(
+    target: &str,
+    da_spec: &str,
+    scatter_path: &str,
+    opts: &AdbEnableOptions,
+) -> Result<String> {
+    let opened = open_da_session(target, da_spec)?;
+    let mut da = opened.da;
+    let mut out = opened.log;
+
+    // Same packet sizing as the flash flow: large boot images are written
+    // with the configured chunk size instead of the hard-coded default.
+    let ctx = crate::config::app_config_for_operation(None);
+    let pkt = crate::config::mtk_packet_size(&ctx.mtk);
+    da.set_packet_size(pkt);
+    out.push(format!("Packet size: {pkt} bytes"));
+
+    let scatter = ScatterFile::parse(scatter_path)?;
+    out.push(format!(
+        "Scatter: {}{} ({} partitions)",
+        scatter.project,
+        if scatter.platform.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", scatter.platform)
+        },
+        scatter.entries.len()
+    ));
+
+    let report = da.enable_adb(&scatter, opts)?;
+    if opts.reboot && !opts.dry_run {
+        da.reboot(0)?;
+        out.push("Device rebooted to normal mode.".to_string());
+    }
+    out.push(report);
+    Ok(out.join("\n"))
+}
+
+/// Stable no-flag entry point. The CLI calls `mtk_adb_enable_opts` so it can
+/// pass the parsed options; this wrapper keeps the previous API working.
+#[allow(dead_code)] // kept as the stable one-arg API; the CLI uses `_opts`.
 pub fn mtk_adb_enable(target: &str, da_path: &str, scatter_path: &str) -> Result<String> {
-    let ops = MtKOperations {
-        enable_adb: true,
-        ..Default::default()
-    };
-    mtk_flash_flow(target, da_path, scatter_path, "", ops)
+    mtk_adb_enable_opts(target, da_path, scatter_path, &AdbEnableOptions::default())
 }
 
 pub fn mtk_reboot(target: &str, da_path: &str, mode: u8) -> Result<String> {
@@ -3800,15 +4599,48 @@ pub fn mtk_dealer_mode(target: &str, da_path: &str) -> Result<String> {
     Ok(serde_json::json!({"dealer_mode": results}).to_string())
 }
 
-/// Emergency download mode with full partition access.
+/// Emergency DA console with full partition access, read-only by default.
 ///
-/// No emergency command sequence is implemented yet; the previous version
-/// fabricated a "full partition access granted" success without sending a
-/// single command to the device.
-pub fn mtk_emergency_mode(_target: &str, _da_path: &str) -> Result<String> {
-    Err(BridgeError::NotSupported(
-        "mtk emergency mode not implemented".to_string(),
-    ))
+/// No vendor "emergency" DA command exists (mtkclient has none); this opens a
+/// normal verified DA session (including the BROM exploit when the BootROM is
+/// protected) and exposes `list_gpt` + read/write/erase with backups,
+/// read-back verification, a checkpoint and dry-run. Validation runs BEFORE
+/// `open_da_session`, so a missing `--i-understand` never touches USB.
+pub fn mtk_emergency_mode_opts(
+    target: &str,
+    da_spec: &str,
+    opts: &EmergencyOptions,
+) -> Result<String> {
+    validate_emergency_options(opts).map_err(BridgeError::InvalidArgument)?;
+
+    let opened = open_da_session(target, da_spec)?;
+    let mut da = opened.da;
+    let mut out = opened.log;
+
+    // Same packet sizing as the flash/ADB flows so a large image is written
+    // with the configured chunk size instead of the hard-coded default.
+    let ctx = crate::config::app_config_for_operation(None);
+    let pkt = crate::config::mtk_packet_size(&ctx.mtk);
+    da.set_packet_size(pkt);
+    out.push(format!("Packet size: {pkt} bytes"));
+
+    let report = da
+        .emergency_console(opts)
+        .map_err(|e| BridgeError::Protocol(crate::error::ProtocolError::UnexpectedResponse(e)))?;
+    if opts.reboot && !opts.dry_run {
+        da.reboot(0)?;
+        out.push("Device rebooted to normal mode.".to_string());
+    }
+    out.push(report);
+    Ok(out.join("\n"))
+}
+
+/// Stable no-flag entry point (the CLI calls `mtk_emergency_mode_opts`). This
+/// keeps the previous name/signature: the default is a read-only capabilities
+/// report, never a fabricated "access granted".
+#[allow(dead_code)] // kept as the stable one-arg API; the CLI uses `_opts`.
+pub fn mtk_emergency_mode(target: &str, da_path: &str) -> Result<String> {
+    mtk_emergency_mode_opts(target, da_path, &EmergencyOptions::default())
 }
 
 /// Resolve a target for the unified bypass: an explicit `bus:addr` passes
@@ -4061,7 +4893,20 @@ pub fn mtk_bypass_unified(
             results.push("Factory/Dealer mode".to_string());
         }
         MtkBypassMode::EmergencyMode => {
-            results.push("Emergency mode".to_string());
+            // Real console instead of a fabricated success string: resolve the
+            // one MTK device, bring up the DA and report the read-only
+            // capabilities. Never returns without touching the device.
+            let resolved = resolve_single_mtk_target(target)?;
+            let spec = if da_path.trim().is_empty() {
+                "auto"
+            } else {
+                da_path
+            };
+            let opts = EmergencyOptions {
+                list: true,
+                ..Default::default()
+            };
+            return mtk_emergency_mode_opts(&resolved, spec, &opts);
         }
         MtkBypassMode::SlaBypass => {
             results.push("SLA bypass mode".to_string());
@@ -4165,7 +5010,7 @@ pub fn mtk_flash_flow(
         results.push("FRP bypassed".to_string());
     }
     if ops.enable_adb {
-        da_session.enable_adb(&scatter)?;
+        da_session.enable_adb(&scatter, &AdbEnableOptions::default())?;
         results.push("ADB enable attempted".to_string());
     }
     if ops.reboot {
@@ -4463,9 +5308,189 @@ is_download: true
     }
 
     #[test]
+    fn parse_part_op_requires_part_and_file() {
+        assert_eq!(
+            parse_part_op("boot=boot.img", "--read").unwrap(),
+            ("boot".to_string(), "boot.img".to_string())
+        );
+        let err = parse_part_op("boot", "--read").unwrap_err();
+        assert!(
+            err.contains("--read") && err.contains("part=file"),
+            "error must name the flag and part=file: {err}"
+        );
+        let err = parse_part_op("=boot.img", "--write").unwrap_err();
+        assert!(
+            err.contains("--write") && err.contains("part=file") && err.contains("empty partition"),
+            "{err}"
+        );
+        let err = parse_part_op("boot=", "--write").unwrap_err();
+        assert!(
+            err.contains("--write") && err.contains("part=file") && err.contains("empty file"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn resolve_gpt_partition_is_exact_only() {
+        let parts = vec![
+            ("boot".to_string(), 0x1000u64, 0x1000u64),
+            ("boot_a".to_string(), 0x2000, 0x1000),
+            ("system_a".to_string(), 0x3000, 0x1000),
+        ];
+        let hit = resolve_gpt_partition(&parts, "boot_a").unwrap();
+        assert_eq!(hit.1, 0x2000);
+        assert!(resolve_gpt_partition(&parts, "bootx").is_none());
+        // No fuzzy/A-B fallback: "system" must not resolve to "system_a".
+        assert!(resolve_gpt_partition(&parts, "system").is_none());
+    }
+
+    #[test]
+    fn validate_emergency_options_blocks_destructive_combinations() {
+        let read_write = EmergencyOptions {
+            read: Some(("boot".into(), "boot.img".into())),
+            write: Some(("boot".into(), "boot.img".into())),
+            ..Default::default()
+        };
+        let err = validate_emergency_options(&read_write).unwrap_err();
+        assert!(err.contains("choose only one of --read/--write/--erase"), "{err}");
+
+        let list_erase = EmergencyOptions {
+            list: true,
+            erase: Some("userdata".into()),
+            i_understand: true,
+            ..Default::default()
+        };
+        let err = validate_emergency_options(&list_erase).unwrap_err();
+        assert!(err.contains("--list"), "{err}");
+
+        // Unconfirmed write/erase must be rejected here, i.e. before any USB.
+        let unconfirmed_write = EmergencyOptions {
+            write: Some(("boot".into(), "boot.img".into())),
+            ..Default::default()
+        };
+        let err = validate_emergency_options(&unconfirmed_write).unwrap_err();
+        assert!(err.contains("--i-understand"), "{err}");
+
+        let unconfirmed_erase = EmergencyOptions {
+            erase: Some("userdata".into()),
+            ..Default::default()
+        };
+        let err = validate_emergency_options(&unconfirmed_erase).unwrap_err();
+        assert!(err.contains("--i-understand"), "{err}");
+
+        let confirmed_write = EmergencyOptions {
+            write: Some(("boot".into(), "boot.img".into())),
+            i_understand: true,
+            ..Default::default()
+        };
+        assert!(validate_emergency_options(&confirmed_write).is_ok());
+
+        // The default (no operand) is the read-only capabilities report.
+        assert!(validate_emergency_options(&EmergencyOptions::default()).is_ok());
+        assert!(validate_emergency_options(&EmergencyOptions {
+            list: true,
+            ..Default::default()
+        })
+        .is_ok());
+    }
+
+    #[test]
+    fn emergency_options_default_is_read_only() {
+        let opts = EmergencyOptions::default();
+        assert!(opts.read.is_none() && opts.write.is_none() && opts.erase.is_none());
+        assert!(!opts.list);
+        assert!(!opts.dry_run);
+        assert!(!opts.no_verify);
+        assert!(!opts.reboot);
+        assert!(!opts.no_backup);
+        assert!(!opts.i_understand);
+        assert!(opts.backup_dir.is_none());
+    }
+
+    #[test]
+    fn emergency_backup_cap_boundary() {
+        // The in-memory undo image is bounded at 512 MiB: at/below the cap a
+        // backup is mandatory, one byte above it the write needs an explicit
+        // --no-backup --i-understand.
+        assert_eq!(EMERGENCY_BACKUP_CAP, 512 * 1024 * 1024);
+        assert!(emergency_backup_fits(0));
+        assert!(emergency_backup_fits(EMERGENCY_BACKUP_CAP));
+        assert!(!emergency_backup_fits(EMERGENCY_BACKUP_CAP + 1));
+    }
+
+    #[test]
+    fn emergency_read_only_flag_tracks_flash_mutation() {
+        // `read_only` must describe the run: listing and --read never write
+        // flash, --dry-run never writes, and only a real write/erase does.
+        assert!(emergency_is_read_only(&EmergencyOptions::default()));
+        assert!(emergency_is_read_only(&EmergencyOptions {
+            list: true,
+            ..Default::default()
+        }));
+        assert!(emergency_is_read_only(&EmergencyOptions {
+            read: Some(("boot".into(), "boot.img".into())),
+            ..Default::default()
+        }));
+        assert!(emergency_is_read_only(&EmergencyOptions {
+            write: Some(("boot".into(), "boot.img".into())),
+            i_understand: true,
+            dry_run: true,
+            ..Default::default()
+        }));
+        assert!(emergency_is_read_only(&EmergencyOptions {
+            erase: Some("userdata".into()),
+            i_understand: true,
+            dry_run: true,
+            ..Default::default()
+        }));
+        assert!(!emergency_is_read_only(&EmergencyOptions {
+            write: Some(("boot".into(), "boot.img".into())),
+            i_understand: true,
+            ..Default::default()
+        }));
+        assert!(!emergency_is_read_only(&EmergencyOptions {
+            erase: Some("userdata".into()),
+            i_understand: true,
+            ..Default::default()
+        }));
+    }
+
+    #[test]
+    fn emergency_mode_refuses_unconfirmed_write_before_touching_usb() {
+        // The confirmation check runs before open_da_session, so even a
+        // non-existent DA/target must yield the confirmation error, proving no
+        // device I/O was attempted.
+        let opts = EmergencyOptions {
+            write: Some(("boot".into(), "boot.img".into())),
+            ..Default::default()
+        };
+        let err = mtk_emergency_mode_opts("1:1", "/missing/da.bin", &opts).unwrap_err();
+        assert!(matches!(err, BridgeError::InvalidArgument(_)), "{err}");
+        assert!(err.to_string().contains("--i-understand"), "{err}");
+    }
+
+    #[test]
     fn emergency_mode_is_not_fabricated_success() {
+        // Default call with no device: it must fail instead of printing a
+        // made-up "access granted" success.
         let err = mtk_emergency_mode("1:1", "/missing/da.bin").unwrap_err();
-        assert!(err.to_string().contains("not implemented"), "{err}");
+        let msg = err.to_string();
+        assert!(!msg.contains("granted"), "{msg}");
+        assert!(!msg.contains("\"results\""), "{msg}");
+    }
+
+    #[test]
+    fn emergency_bypass_mode_does_not_fabricate_results() {
+        let cfg = MtkBypassConfig {
+            mode: MtkBypassMode::EmergencyMode,
+            ..Default::default()
+        };
+        let err = mtk_bypass_unified("1:1", "/missing/da.bin", None, cfg).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            !msg.contains("Emergency mode"),
+            "bypass must not return a stub result string: {msg}"
+        );
     }
 
     #[test]
@@ -4503,15 +5528,6 @@ is_download: true
         let err = mtk_bypass_cli("1:1", "/missing/da.bin", "nonsense", None, false).unwrap_err();
         assert!(matches!(err, BridgeError::InvalidArgument(_)), "{err}");
         assert!(err.to_string().contains("nonsense"), "{err}");
-    }
-
-    #[test]
-    fn boot_patch_rebuild_step_is_not_implemented() {
-        let err = DaSession::boot_patch_unsupported_error().unwrap_err();
-        assert!(
-            err.contains("not implemented: boot image rebuild+flash"),
-            "{err}"
-        );
     }
 
     // ------------------------------------------------------------------
@@ -4937,6 +5953,48 @@ is_download: true
     }
 
     #[test]
+    fn fresh_image_path_never_targets_an_existing_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("boot.preflash.img");
+        // Nothing there yet: the natural name is used.
+        assert_eq!(
+            fresh_image_path(dir.path(), "boot.preflash.img").unwrap(),
+            base
+        );
+        std::fs::write(&base, b"original").unwrap();
+        // Taken: a second undo image must not overwrite the pristine one.
+        let second = fresh_image_path(dir.path(), "boot.preflash.img").unwrap();
+        assert_ne!(second, base);
+        assert_eq!(second, dir.path().join("boot.preflash-2.img"));
+        std::fs::write(&second, b"second").unwrap();
+        assert_eq!(
+            fresh_image_path(dir.path(), "boot.preflash.img").unwrap(),
+            dir.path().join("boot.preflash-3.img")
+        );
+        // A hostile name still cannot escape the directory.
+        assert!(fresh_image_path(dir.path(), "../boot.img").is_err());
+    }
+
+    #[test]
+    fn save_unique_image_preserves_the_first_undo_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = save_unique_image(dir.path(), "boot.preflash.img", b"stock").unwrap();
+        assert_eq!(std::fs::read(&first).unwrap(), b"stock");
+
+        // Same bytes again: the existing image is reused, no copy is piled up.
+        let again = save_unique_image(dir.path(), "boot.preflash.img", b"stock").unwrap();
+        assert_eq!(again, first);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+
+        // Different bytes: the pristine image survives and the new one lands
+        // beside it, because the first copy may be the only way back.
+        let second = save_unique_image(dir.path(), "boot.preflash.img", b"patched").unwrap();
+        assert_ne!(second, first);
+        assert_eq!(std::fs::read(&first).unwrap(), b"stock");
+        assert_eq!(std::fs::read(&second).unwrap(), b"patched");
+    }
+
+    #[test]
     fn preflash_backup_path_rejects_traversal() {
         let dir = std::path::Path::new("/tmp/bk");
         assert_eq!(
@@ -5090,5 +6148,258 @@ is_download: true
     fn pmt_rejects_garbage() {
         assert!(parse_pmt_table(&[0u8; 256]).is_err());
         assert!(parse_pmt_table(b"GPT    ").is_err());
+    }
+    // ------------------------------------------------------------------
+    // ADB enable target resolution (no USB, no patching).
+    // ------------------------------------------------------------------
+
+    fn scatter_with(entries: Vec<ScatterEntry>) -> ScatterFile {
+        ScatterFile {
+            entries,
+            version: "1.0".to_string(),
+            platform: "MT6765".to_string(),
+            project: "test".to_string(),
+            block_size: 512,
+        }
+    }
+
+    #[test]
+    fn adb_boot_target_prefers_scatter_then_gpt() {
+        let gpt = vec![
+            ("boot".to_string(), 0x9000, 0x800),
+            ("boot_a".to_string(), 0x2000, 0x1000),
+            ("boot_b".to_string(), 0x3000, 0x1000),
+        ];
+        // The scatter wins over the GPT and "boot" wins over boot_a/boot_b.
+        let scatter = scatter_with(vec![scatter_entry("boot_b", 0), scatter_entry("boot", 0)]);
+        assert_eq!(
+            resolve_boot_target(Some(&scatter), &gpt).unwrap(),
+            ("boot".to_string(), 0, 0x1000)
+        );
+
+        // Scatter without a boot entry: GPT fallback keeps boot > boot_a > boot_b.
+        let scatter = scatter_with(vec![scatter_entry("system", 0)]);
+        assert_eq!(
+            resolve_boot_target(Some(&scatter), &gpt).unwrap(),
+            ("boot".to_string(), 0x9000, 0x800)
+        );
+        let gpt_no_boot = vec![
+            ("boot_b".to_string(), 0x3000, 0x1000),
+            ("boot_a".to_string(), 0x2000, 0x1000),
+        ];
+        assert_eq!(
+            resolve_boot_target(Some(&scatter), &gpt_no_boot).unwrap(),
+            ("boot_a".to_string(), 0x2000, 0x1000)
+        );
+        assert_eq!(
+            resolve_boot_target(None, &gpt_no_boot).unwrap(),
+            ("boot_a".to_string(), 0x2000, 0x1000)
+        );
+        assert!(resolve_boot_target(None, &[]).is_none());
+    }
+
+    #[test]
+    fn adb_named_target_uses_the_same_preference_order() {
+        let gpt = vec![("vbmeta".to_string(), 0x5000, 0x100)];
+        let scatter = scatter_with(vec![scatter_entry("vbmeta_b", 0)]);
+        assert_eq!(
+            resolve_named_target(&["vbmeta", "vbmeta_a", "vbmeta_b"], Some(&scatter), &gpt)
+                .unwrap(),
+            ("vbmeta_b".to_string(), 0, 0x1000)
+        );
+        let scatter = scatter_with(vec![scatter_entry("system", 0)]);
+        assert_eq!(
+            resolve_named_target(&["vbmeta", "vbmeta_a", "vbmeta_b"], Some(&scatter), &gpt)
+                .unwrap(),
+            ("vbmeta".to_string(), 0x5000, 0x100)
+        );
+        assert!(resolve_named_target(&["vbmeta"], None, &[]).is_none());
+    }
+
+    #[test]
+    fn adb_patched_image_must_fit_the_partition() {
+        assert!(ensure_image_fits("boot", 0x1000, 0x1000).is_ok());
+        let err = ensure_image_fits("boot", 0x1001, 0x1000).unwrap_err();
+        assert!(err.contains("boot"), "{err}");
+        assert!(err.contains("4097") && err.contains("4096"), "{err}");
+    }
+
+    #[test]
+    fn adb_enable_options_default_to_a_real_verified_run() {
+        let opts = AdbEnableOptions::default();
+        assert!(!opts.dry_run);
+        assert!(!opts.no_verify, "verify-after-write must stay on by default");
+        assert!(!opts.patch_vbmeta);
+        assert!(opts.reboot);
+        assert!(!opts.out_dir.is_empty());
+    }
+
+    // ------------------------------------------------------------------
+    // Boot image extent: patch the image, never the partition padding.
+    // ------------------------------------------------------------------
+
+    fn align_up(n: usize, page: usize) -> usize {
+        n.div_ceil(page) * page
+    }
+
+    /// Synthetic boot image whose declared sections have `page` granularity.
+    fn synthetic_boot(
+        page: u32,
+        kernel: u32,
+        ramdisk: u32,
+        second: u32,
+        header_version: u32,
+        recovery_dtbo: u32,
+        dtb: u32,
+    ) -> Vec<u8> {
+        let p = page as usize;
+        let mut img = vec![0u8; p.max(1664)];
+        img[..8].copy_from_slice(b"ANDROID!");
+        img[8..12].copy_from_slice(&kernel.to_le_bytes());
+        img[16..20].copy_from_slice(&ramdisk.to_le_bytes());
+        img[24..28].copy_from_slice(&second.to_le_bytes());
+        img[36..40].copy_from_slice(&page.to_le_bytes());
+        img[40..44].copy_from_slice(&header_version.to_le_bytes());
+        img[1632..1636].copy_from_slice(&recovery_dtbo.to_le_bytes());
+        img[1648..1652].copy_from_slice(&dtb.to_le_bytes());
+        let mut size = p
+            + align_up(kernel as usize, p)
+            + align_up(ramdisk as usize, p)
+            + align_up(second as usize, p);
+        if header_version >= 1 {
+            size += align_up(recovery_dtbo as usize, p);
+        }
+        if header_version >= 2 {
+            size += align_up(dtb as usize, p);
+        }
+        img.resize(size, 0);
+        img
+    }
+
+    fn cpio_newc(name: &str, data: &[u8]) -> Vec<u8> {
+        let mut hdr = vec![b'0'; 110];
+        hdr[0..6].copy_from_slice(b"070701");
+        hdr[54..62].copy_from_slice(format!("{:08X}", data.len()).as_bytes());
+        hdr[94..102].copy_from_slice(format!("{:08X}", name.len() + 1).as_bytes());
+        let mut e = hdr;
+        e.extend_from_slice(name.as_bytes());
+        e.push(0);
+        while e.len() % 4 != 0 {
+            e.push(0);
+        }
+        e.extend_from_slice(data);
+        while e.len() % 4 != 0 {
+            e.push(0);
+        }
+        e
+    }
+
+    fn gzip_best(data: &[u8]) -> Vec<u8> {
+        use flate2::Compression;
+        let mut enc = flate2::GzBuilder::new()
+            .mtime(0)
+            .write(Vec::new(), Compression::best());
+        enc.write_all(data).unwrap();
+        enc.finish().unwrap()
+    }
+
+    /// Poorly compressible filler keeps the gzip size tracking the raw size,
+    /// so appending the ADB props reliably grows the patched image.
+    fn pseudo_random(len: usize) -> Vec<u8> {
+        let mut out = Vec::with_capacity(len);
+        let mut x = 0x1234_5678u32;
+        for _ in 0..len {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            out.push((x >> 24) as u8);
+        }
+        out
+    }
+
+    fn boot_image_with_prop() -> Vec<u8> {
+        let page = 2048u32;
+        let p = page as usize;
+        let mut rd_raw = cpio_newc("default.prop", b"ro.adb.secure=1\nro.debuggable=0\n");
+        rd_raw.extend_from_slice(&cpio_newc("filler", &pseudo_random(8192)));
+        rd_raw.extend_from_slice(&cpio_newc("TRAILER!!!", b""));
+        let rd = gzip_best(&rd_raw);
+        let kernel = vec![0u8; 100];
+
+        let mut img = vec![0u8; p];
+        img[..8].copy_from_slice(b"ANDROID!");
+        img[8..12].copy_from_slice(&(kernel.len() as u32).to_le_bytes());
+        img[16..20].copy_from_slice(&(rd.len() as u32).to_le_bytes());
+        img[36..40].copy_from_slice(&page.to_le_bytes());
+        img.extend_from_slice(&kernel);
+        img.resize(p + align_up(kernel.len(), p), 0);
+        img.extend_from_slice(&rd);
+        img.resize(align_up(img.len(), p), 0);
+        img
+    }
+
+    #[test]
+    fn boot_image_extent_ignores_partition_padding() {
+        let img = synthetic_boot(2048, 100, 3000, 0, 0, 0, 0);
+        let extent = boot_image_extent(&img).unwrap();
+        assert_eq!(extent, 2048 + 2048 + 4096);
+
+        // The same image inside a padded partition dump has the same extent.
+        let mut partition = img;
+        partition.resize(1 << 20, 0);
+        assert_eq!(boot_image_extent(&partition).unwrap(), extent);
+    }
+
+    #[test]
+    fn boot_image_extent_adds_v1_and_v2_tails() {
+        // v1 appends one aligned page for the recovery DTBO.
+        let v1 = synthetic_boot(2048, 100, 100, 0, 1, 100, 0);
+        assert_eq!(boot_image_extent(&v1).unwrap(), 4 * 2048);
+        // v2 appends one aligned page for recovery DTBO and one for the DTB.
+        let v2 = synthetic_boot(2048, 100, 100, 0, 2, 100, 100);
+        assert_eq!(boot_image_extent(&v2).unwrap(), 5 * 2048);
+        // Larger sections are rounded up, never truncated.
+        let v2 = synthetic_boot(2048, 5000, 100, 0, 2, 5000, 9000);
+        assert_eq!(boot_image_extent(&v2).unwrap(), 13 * 2048);
+    }
+
+    #[test]
+    fn boot_image_extent_rejects_gki_v3() {
+        let img = synthetic_boot(2048, 100, 100, 0, 3, 0, 0);
+        let err = boot_image_extent(&img).unwrap_err();
+        assert!(err.contains("v3") && err.contains("GKI"), "{err}");
+    }
+
+    #[test]
+    fn adb_enable_patches_only_the_image_extent_not_partition_padding() {
+        // A fake partition: the boot image plus the vendor's zero padding.
+        let mut partition = boot_image_with_prop();
+        let extent = boot_image_extent(&partition).unwrap();
+        assert!(extent < 1 << 20, "synthetic image unexpectedly large");
+        partition.resize(1 << 20, 0);
+
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("boot.image.img");
+        let patched_path = dir.path().join("boot.adb.img");
+        fs::write(&image, &partition[..extent]).unwrap();
+        crate::imgtools::boot_patch_adb_cli(
+            image.to_str().unwrap(),
+            patched_path.to_str().unwrap(),
+            None,
+        )
+        .unwrap();
+        let patched = fs::read(&patched_path).unwrap();
+
+        assert!(
+            patched.len() > extent,
+            "the ADB props must grow the ramdisk ({} bytes for a {extent}-byte image)",
+            patched.len()
+        );
+        // The fixed path fits; the old whole-partition path did not, because
+        // the patcher appends the padding it is handed plus the growth.
+        assert!(ensure_image_fits("boot", patched.len() as u64, partition.len() as u64).is_ok());
+        let whole_partition_path = patched.len() as u64 + (partition.len() - extent) as u64;
+        assert!(
+            ensure_image_fits("boot", whole_partition_path, partition.len() as u64).is_err(),
+            "regression: a whole-partition dump must not fit once the ramdisk grows"
+        );
     }
 }

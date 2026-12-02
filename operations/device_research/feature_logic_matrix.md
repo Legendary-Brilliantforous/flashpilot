@@ -74,7 +74,7 @@ BROM exploit, DA upload, scatter-driven flash, FRP, partition work.
 | `mtk-adb-enable` | enable ADB via FRP bypass | wired |
 | `mtk-factory` | factory reset | wired |
 | `mtk-reboot` / `mtk-reset` | reboot / reset device | wired |
-| `mtk-emergency` / `mtk-emergency-mode` | detect/enter emergency mode | wired |
+| `mtk-emergency` / `mtk-emergency-mode` | detect; full-access DA console (`--list`/`--read`/`--write`/`--erase`, gated; experimental, hardware-unverified) | wired |
 | `mtk-bypass` | BROM exploit (dump preloader) | wired |
 | `mtk-brom-exploit` | kamakiri2 / bypass_utility exploit | wired |
 | `mtk-exploit` | BROM exploit with a custom payload | partial — logging stub on some paths |

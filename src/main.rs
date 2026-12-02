@@ -62,7 +62,7 @@ fn main() {
         eprintln!("  mtk-flash <t> <da> <scatter> <fw_dir>  flash firmware from scatter");
         eprintln!("  mtk-backup <t> <da> <scatter> <out_dir>  backup partitions");
         eprintln!("  mtk-frp <t> <da> <scatter>  FRP bypass (wipe frp/nvdata)");
-        eprintln!("  mtk-adb-enable <t> <da> <scatter>  attempt ADB enable");
+        eprintln!("  mtk-adb-enable <t> <da> <scatter> [--dry-run] [--no-verify] [--patch-vbmeta] [--no-reboot] [--backup <dir>] [--checkpoint <path>] [--out <dir>] [--prop-file <path>]  patch boot.img ramdisk for ADB");
         eprintln!(
             "  mtk-reboot <t> <da> <mode>  reboot device (0=normal,1=bl,2=rec,3=fastboot,4=brom)"
         );
@@ -93,7 +93,7 @@ fn main() {
         eprintln!("  rk-adb-enable <t> <parameter.txt> <out_dir>  dump boot.img for ADB patching");
         eprintln!("  rk-reset <t> <normal|maskrom|poweroff|msc|disconnect>  reset the device");
         eprintln!("  mtk-dealer <t> <da>    dealer mode (auth, unlock, FRP erase, secure config)");
-        eprintln!("  mtk-emergency-mode <t> <da>  emergency mode (full partition access)");
+        eprintln!("  mtk-emergency-mode <t> <da> [--list] [--read <part=file>] [--write <part=file>] [--erase <part>] [--backup <dir>] [--no-backup] [--no-verify] [--dry-run] [--checkpoint <path>] [--i-understand] [--reboot]  verified DA console (read-only by default)");
         eprintln!("  mtk-exploit <t> <type> [payload]  BROM exploit (mtk_bypass|kamakiri2|dump_preloader|patch_da|custom)");
         eprintln!("  mtk-gpt <t> <da>       list device GPT partition table by name (no scatter)");
         eprintln!(
@@ -533,13 +533,66 @@ fn main() {
             mtk_da::mtk_frp_bypass_gpt(&args[2], &args[3])
         }
         "mtk-adb-enable" => {
-            if args.len() < 4 {
+            if args.len() < 5 {
                 eprintln!(
-                    "usage: flashpilot-bridge mtk-adb-enable <target> <da_file> <scatter_file>"
+                    "usage: flashpilot-bridge mtk-adb-enable <target> <da_file> <scatter_file> \
+                     [--dry-run] [--no-verify] [--backup <dir>] [--checkpoint <path>] \
+                     [--out <dir>] [--prop-file <path>] [--patch-vbmeta] [--no-reboot]"
                 );
                 exit(2);
             }
-            mtk_da::mtk_adb_enable(&args[2], &args[3], &args[4])
+            let mut adb_opts = mtk_da::AdbEnableOptions::default();
+            let mut i = 5;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--dry-run" => adb_opts.dry_run = true,
+                    "--no-verify" => adb_opts.no_verify = true,
+                    "--patch-vbmeta" => adb_opts.patch_vbmeta = true,
+                    "--no-reboot" => adb_opts.reboot = false,
+                    "--backup" => {
+                        i += 1;
+                        if i >= args.len() {
+                            eprintln!("error: --backup needs a directory");
+                            exit(2);
+                        }
+                        adb_opts.backup_dir = Some(args[i].clone());
+                    }
+                    "--checkpoint" => {
+                        i += 1;
+                        if i >= args.len() {
+                            eprintln!("error: --checkpoint needs a path");
+                            exit(2);
+                        }
+                        adb_opts.checkpoint_path = Some(args[i].clone());
+                    }
+                    "--out" => {
+                        i += 1;
+                        if i >= args.len() {
+                            eprintln!("error: --out needs a directory");
+                            exit(2);
+                        }
+                        adb_opts.out_dir = args[i].clone();
+                    }
+                    "--prop-file" => {
+                        i += 1;
+                        if i >= args.len() {
+                            eprintln!("error: --prop-file needs a path");
+                            exit(2);
+                        }
+                        adb_opts.prop_file = Some(args[i].clone());
+                    }
+                    other => {
+                        eprintln!(
+                            "error: unknown option '{other}' (expected --dry-run, --no-verify, \
+                             --backup <dir>, --checkpoint <path>, --out <dir>, --prop-file <path>, \
+                             --patch-vbmeta, --no-reboot)"
+                        );
+                        exit(2);
+                    }
+                }
+                i += 1;
+            }
+            mtk_da::mtk_adb_enable_opts(&args[2], &args[3], &args[4], &adb_opts)
         }
         "mtk-reboot" => {
             if args.len() < 4 {
@@ -576,10 +629,88 @@ fn main() {
         }
         "mtk-emergency-mode" => {
             if args.len() < 4 {
-                eprintln!("usage: flashpilot-bridge mtk-emergency-mode <target> <da_file>");
+                eprintln!(
+                    "usage: flashpilot-bridge mtk-emergency-mode <target> <da_file> \
+                     [--list] [--read <part=file>] [--write <part=file>] [--erase <part>] \
+                     [--backup <dir>] [--no-backup] [--no-verify] [--dry-run] \
+                     [--checkpoint <path>] [--i-understand] [--reboot]"
+                );
                 exit(2);
             }
-            mtk_da::mtk_emergency_mode(&args[2], &args[3])
+            let mut em_opts = mtk_da::EmergencyOptions::default();
+            let mut i = 4;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--list" => em_opts.list = true,
+                    "--no-backup" => em_opts.no_backup = true,
+                    "--no-verify" => em_opts.no_verify = true,
+                    "--dry-run" => em_opts.dry_run = true,
+                    "--i-understand" => em_opts.i_understand = true,
+                    "--reboot" => em_opts.reboot = true,
+                    "--read" => {
+                        i += 1;
+                        if i >= args.len() {
+                            eprintln!("error: --read needs <part=file>");
+                            exit(2);
+                        }
+                        match mtk_da::parse_part_op(&args[i], "--read") {
+                            Ok(v) => em_opts.read = Some(v),
+                            Err(e) => {
+                                eprintln!("error: {e}");
+                                exit(2);
+                            }
+                        }
+                    }
+                    "--write" => {
+                        i += 1;
+                        if i >= args.len() {
+                            eprintln!("error: --write needs <part=file>");
+                            exit(2);
+                        }
+                        match mtk_da::parse_part_op(&args[i], "--write") {
+                            Ok(v) => em_opts.write = Some(v),
+                            Err(e) => {
+                                eprintln!("error: {e}");
+                                exit(2);
+                            }
+                        }
+                    }
+                    "--erase" => {
+                        i += 1;
+                        if i >= args.len() {
+                            eprintln!("error: --erase needs <partition>");
+                            exit(2);
+                        }
+                        em_opts.erase = Some(args[i].clone());
+                    }
+                    "--backup" => {
+                        i += 1;
+                        if i >= args.len() {
+                            eprintln!("error: --backup needs a directory");
+                            exit(2);
+                        }
+                        em_opts.backup_dir = Some(args[i].clone());
+                    }
+                    "--checkpoint" => {
+                        i += 1;
+                        if i >= args.len() {
+                            eprintln!("error: --checkpoint needs a path");
+                            exit(2);
+                        }
+                        em_opts.checkpoint_path = Some(args[i].clone());
+                    }
+                    other => {
+                        eprintln!(
+                            "error: unknown option '{other}' (expected --list, --read <part=file>, \
+                             --write <part=file>, --erase <part>, --backup <dir>, --no-backup, \
+                             --no-verify, --dry-run, --checkpoint <path>, --i-understand, --reboot)"
+                        );
+                        exit(2);
+                    }
+                }
+                i += 1;
+            }
+            mtk_da::mtk_emergency_mode_opts(&args[2], &args[3], &em_opts)
         }
         "mtk-exploit" => {
             if args.len() < 4 {

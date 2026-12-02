@@ -6085,7 +6085,28 @@ class FlashPilotWindow(
             return
         scatter, da = files
         self._ui.line.emit(f"[step] MTK ADB enable: scatter={scatter} da={da}")
-        self._mtk_run(["mtk-adb-enable", "auto", da, scatter], timeout=1800)
+        self._confirm_experimental_overlay(
+            "mtk_adb_enable",
+            "Enable ADB by patching the boot image",
+            "Reads the boot partition, enables ADB inside the ramdisk\n"
+            "(ro.debuggable=1, ro.adb.secure=0, persist.sys.usb.config=mtp,adb),\n"
+            "and writes it back.\n\n"
+            "Before writing it saves the untouched partition as <part>.original.img\n"
+            "in flashpilot-mtk-adb/ under the current directory (an earlier dump is\n"
+            "never overwritten), reads the write back to verify it byte-for-byte,\n"
+            "and records a checkpoint so a re-run resumes instead of rewriting.\n\n"
+            "The patched image no longer matches its AVB signature, so the vbmeta\n"
+            "AVB flags are cleared too (also backed up and verified). A locked\n"
+            "bootloader will still refuse a modified image.\n\n"
+            "This path is EXPERIMENTAL and has not been verified on hardware.",
+            "mtk_adb_enable",
+            "Enable ADB",
+            lambda: self._mtk_run(
+                ["mtk-adb-enable", "auto", da, scatter, "--patch-vbmeta"],
+                timeout=1800,
+            ),
+            chip="mtk",
+        )
 
     def _mtk_list_parts(self):
         da = self.mtk_da_edit.text().strip()
