@@ -103,6 +103,25 @@
   image intact. Adds `--dry-run`, `--checkpoint` resume and opt-in
   `--reboot`. "Emergency" is a FlashPilot console over existing DA primitives,
   not a vendor command. **Not yet run on MTK hardware — EXPERIMENTAL.**
+- **Invented factory/dealer DA commands removed.** `mtk-factory` and
+  `mtk-dealer` sent DA `0xE0`–`0xE8` (factory mode, dealer mode/auth,
+  bootloader unlock, FRP erase, secure config) and reported "Entered factory
+  mode" / "Dealer mode enabled" / "Bootloader unlock command sent" / "Secure
+  config written (ADB enabled)" from the BROM echo; mtkclient's
+  `mtk_da_handler.py` and `xflash_lib.py` contain none of them, so both
+  commands are **deleted** — use `mtk-emergency-mode --list`, `mtk-frp-gpt` or
+  `mtk-adb-enable`. `mtk-bypass` modes now do real work: `standard` opens a DA
+  session and refuses a protected chip, `sla_bypass` reports the real auth
+  state, `custom` runs the operator's payload (via
+  `mtk-exploit … custom <payload>` / `MtkBypassConfig.payload_path`), and the
+  `factory` mode is rejected
+  instead of printing a string (`--skip-auth` is accepted but reported as not a
+  DA command). Fixes `mtk-auth-flash`, whose default `MTK_BYPASS_MODE=auto` was
+  not a valid mode and whose bypass failure was swallowed, so an
+  "AUTH-BYPASS FLASH" did a plain flash; the default is now `brom_exploit` and a
+  bypass failure is fatal unless `MTK_SKIP_BYPASS=1` is set explicitly.
+  Nothing now reports unlock, FRP or ADB success without doing the work.
+  **Not hardware-verified — EXPERIMENTAL.**
 
 ### Rockchip — MaskROM / loader engine (new)
 - **RockUSB transport.** New `src/rockchip.rs` speaks the CBW/CSW protocol

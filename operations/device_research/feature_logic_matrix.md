@@ -72,14 +72,14 @@ BROM exploit, DA upload, scatter-driven flash, FRP, partition work.
 | `mtk-frp-brom` | FRP bypass via BROM exploit | wired |
 | `mtk-frp-gpt` | FRP bypass (GPT-based) | wired |
 | `mtk-adb-enable` | enable ADB via FRP bypass | wired |
-| `mtk-factory` | factory reset | wired |
+| `mtk-factory` | **removed** — invented DA `0xE0`/`0xE1` factory-mode commands; use `mtk-emergency-mode --list` | absent |
 | `mtk-reboot` / `mtk-reset` | reboot / reset device | wired |
 | `mtk-emergency` / `mtk-emergency-mode` | detect; full-access DA console (`--list`/`--read`/`--write`/`--erase`, gated; experimental, hardware-unverified) | wired |
-| `mtk-bypass` | BROM exploit (dump preloader) | wired |
+| `mtk-bypass` | `standard` (plain DA session, refuses a protected chip), `sla_bypass` (reports real auth state), `custom` (operator payload via `brom_run_payload`), `brom_exploit`, `da_auth_bypass`, `emergency`; `factory` is **rejected** (`NotSupported` — use `mtk-emergency-mode --list` or `--mode standard`) | wired |
 | `mtk-brom-exploit` | kamakiri2 / bypass_utility exploit | wired |
 | `mtk-exploit` | BROM exploit with a custom payload | partial — logging stub on some paths |
 | `mtk-crash-brom` | force a BROM crash | wired |
-| `mtk-dealer` | dealer/authorized mode | partial |
+| `mtk-dealer` | **removed** — invented DA `0xE2`–`0xE4` dealer/`0xE5`–`0xE8` unlock/FRP/secure-config commands; use `mtk-bypass standard` for a DA session, `mtk-emergency-mode --list` for capabilities | absent |
 | `mtk-mem-probe` | probe RAM read/write after exploit | wired |
 
 ## 3. Qualcomm engine
@@ -209,7 +209,7 @@ needed.
 
 | # | Change | Payoff | Effort |
 |---|---|---|---|
-| 1 | Wire `mtk-exploit`/`mtk-dealer` end-to-end (they still short-circuit to logging stubs) | removes the "looks supported, silently does nothing" class of bug | S |
+| 1 | Wire `mtk-exploit` end-to-end (it still short-circuits to a logging stub on some paths); `mtk-factory`/`mtk-dealer` are **removed**, not pending — there is no vendor command to wire | removes the "looks supported, silently does nothing" class of bug | S |
 | 2 | Add the watchdog disable before long dumps (see `mtk_gap_analysis.md` §4.3) | removes mid-dump resets on armed BROMs | S |
 | 3 | Extend the Qualcomm programmer index beyond the bundled set (per-model `~/.local/share/flashpilot/payloads/qcom/<soc>/`) | covers models whose programmer is not in the bundle | M |
 | 4 | Add more FRP bypass methods for MTK/QC/SPD | already covered per engine; more variants possible | M |

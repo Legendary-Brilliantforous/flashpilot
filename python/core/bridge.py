@@ -589,19 +589,9 @@ def mtk_exploit(target, exploit_type, payload=None, timeout=120):
     return _run(args, timeout=timeout)
 
 
-def mtk_factory(target, timeout=60):
-    """Enter factory/dealer mode on an MTK device."""
-    return _run(["mtk-factory", target], timeout=timeout)
-
-
 def mtk_emergency(timeout=60):
     """Detect MTK emergency/download mode devices."""
     return _run(["mtk-emergency"], timeout=timeout)
-
-
-def mtk_dealer(target, da_file, timeout=120):
-    """Dealer mode (auth, unlock, FRP erase, secure config)."""
-    return _run(["mtk-dealer", target, da_file], timeout=timeout)
 
 
 def mtk_emergency_mode(target, da_file, timeout=300):

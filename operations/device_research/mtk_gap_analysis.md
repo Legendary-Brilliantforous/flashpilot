@@ -685,3 +685,76 @@ primitives are exercised by other flows and the option parsing/target
 resolution is unit-tested, but this console has not been run on MTK hardware in
 this pass. Treat a reported success as "bytes written and verified on the bus",
 not as "the device is in a vendor emergency state" — there is no such state.
+
+---
+
+## 11. Addendum — invented factory/dealer command family removed
+
+`mtk-factory <t>` and `mtk-dealer <t> <da>` were the last two fabricated MTK
+paths, in the same family as the removed DA `SET_PROP` (`0xC8`, §9) and the fake
+emergency mode (§10). Both commands sent DA command bytes that do not exist,
+and because the BROM echoes the command byte back, the echo was read as a
+confirmation and turned into a success report.
+
+What the old code claimed versus what it sent:
+
+| DA command | Old fake report | Current behaviour |
+|---|---|---|
+| `0xE0 GET_FACTORY_MODE` | "Factory mode status: 0x…" | **deleted** — `mtk-factory` removed; the GPT/capability report is `mtk-emergency-mode --list` |
+| `0xE1 ENTER_FACTORY_MODE` | "Entered factory mode" | **deleted** — no replacement; no vendor command exists |
+| `0xE2 GET_DEALER_INFO` | "Dealer info: …" | **deleted** — `mtk-dealer` removed |
+| `0xE3 SET_DEALER_MODE` | "Dealer mode enabled" | **deleted** — no replacement |
+| `0xE4 DEALER_AUTH` | "Dealer mode enabled" | **deleted** — real auth state comes from `mtk-bypass <t> <da> sla_bypass` |
+| `0xE5 UNLOCK_BOOTLOADER` | "Bootloader unlock command sent" | **deleted** — bootloader unlock is a `fastboot`/Odin-side operation, not a DA command |
+| `0xE6 ERASE_FRP` | "FRP erase command sent" | **deleted** — real FRP erase is the GPT partition erase in `mtk-frp-gpt` / `mtk-frp-brom` |
+| `0xE7` / `0xE8 READ/WRITE_SECURE_CONFIG` | "Secure config written (ADB enabled)" | **deleted** — ADB enable is the boot-image patch in `mtk-adb-enable` (§9) |
+
+`mtk_dealer_mode` additionally uploaded the DA with `hw_code = 0`, so even the
+session it opened was addressed to no real SoC.
+
+**Evidence.** `bkerler/mtkclient`'s `mtk_da_handler.py` and `xflash_lib.py` were
+fetched and contain none of `0xE0`–`0xE8` as factory/dealer/secure-config
+commands. mtkclient is the authority for the DA command surface used everywhere
+else in this engine (§7), so the absence is decisive: there is no vendor command
+to wire up, only an invented one.
+
+**The `mtk-bypass` modes now do real work** instead of printing strings:
+
+| Mode | Behaviour |
+|---|---|
+| `standard` | Opens a DA session **without** the exploit. On a protected chip it refuses and names `brom_exploit` / `da_auth_bypass` instead of silently degrading. |
+| `sla_bypass` | Reports the real auth state (`sla_required`, `sbc`, `daa`, and `auth_path` as `brom_exploit` or `none`). It is a status report, not a separate bypass operation. |
+| `custom` | Runs the operator's payload through `brom_run_payload` (`mtk-exploit <t> custom <payload>`; the bypass mode `custom` carries the path through `MtkBypassConfig.payload_path`, and a bare `custom` without a path is refused). |
+| `brom_exploit` | kamakiri2 / bypass_utility exploit — already real. |
+| `da_auth_bypass` | carbonara DA2 patch — already real (§8). |
+| `emergency` | The DA console from §10. |
+| `factory` | **rejected** with a `NotSupported` explanation — use `mtk-emergency-mode --list` for GPT/capabilities, or `--mode standard` for a plain verified DA session. |
+
+`--skip-auth` is still accepted so existing invocations do not break, but it is
+reported as "not a DA command" and never as an action.
+
+**`mtk-auth-flash` fix.** The flow's default `MTK_BYPASS_MODE=auto` was not a
+valid mode, and the resulting bypass error was swallowed with "(continuing —
+some chips don't need it)". A flow labelled "AUTH-BYPASS FLASH" therefore did a
+plain flash on protected hardware and said nothing. The default is now
+`brom_exploit`, and a bypass failure is fatal unless the operator explicitly
+sets `MTK_SKIP_BYPASS=1`, which prints
+"BYPASS SKIPPED (MTK_SKIP_BYPASS=1) — plain flash, no auth bypass" before
+continuing.
+
+**Why removal, not "wire it up".** Every one of these paths was written against
+an imagined DA command rather than a documented or observed one; the only way to
+"implement" them would be to invent the protocol again, which is precisely what
+produced the stubs. Where a real operation existed it was pointed at instead
+(`mtk-emergency-mode --list`, `mtk-frp-gpt`, `mtk-adb-enable`,
+`mtk-bypass sla_bypass`). Where none existed — bootloader unlock, secure
+config — the capability is gone rather than faked.
+
+**Hardware status: hardware-unverified — and now deliberately so.** The removed
+factory/dealer/secure-config paths were never run against a physical device;
+their "success" was a BROM echo, not a state change. The replacement behaviour
+above reuses primitives exercised elsewhere (DA open, GPT read, FRP erase,
+boot-image patch) but the `mtk-bypass` mode matrix and the `mtk-auth-flash`
+default have not been exercised on MTK hardware in this pass. Treat
+`standard`/`sla_bypass` output as a report of the session that was actually
+opened, not as evidence of an unlock, an FRP erase or ADB being up.

@@ -66,9 +66,8 @@ fn main() {
         eprintln!(
             "  mtk-reboot <t> <da> <mode>  reboot device (0=normal,1=bl,2=rec,3=fastboot,4=brom)"
         );
-        eprintln!("  mtk-factory <t>        enter factory/dealer mode");
         eprintln!("  mtk-emergency <t>      detect emergency/download mode devices");
-        eprintln!("  mtk-bypass <t> <da> <mode> [scatter] [skip_auth]  unified bypass (standard|brom_exploit|da_auth_bypass|factory|emergency|sla_bypass)");
+        eprintln!("  mtk-bypass <t> <da> <mode> [scatter] [skip_auth]  unified bypass (standard|brom_exploit|da_auth_bypass|custom|emergency|sla_bypass)");
         eprintln!(
             "  mtk-payload-check      show which bypass_utility payloads are installed (no device)"
         );
@@ -92,7 +91,6 @@ fn main() {
         eprintln!("  rk-frp <t> <parameter.txt> <backup_dir> \"I UNDERSTAND\"  clear FRP (persist + userdata)");
         eprintln!("  rk-adb-enable <t> <parameter.txt> <out_dir>  dump boot.img for ADB patching");
         eprintln!("  rk-reset <t> <normal|maskrom|poweroff|msc|disconnect>  reset the device");
-        eprintln!("  mtk-dealer <t> <da>    dealer mode (auth, unlock, FRP erase, secure config)");
         eprintln!("  mtk-emergency-mode <t> <da> [--list] [--read <part=file>] [--write <part=file>] [--erase <part>] [--backup <dir>] [--no-backup] [--no-verify] [--dry-run] [--checkpoint <path>] [--i-understand] [--reboot]  verified DA console (read-only by default)");
         eprintln!("  mtk-exploit <t> <type> [payload]  BROM exploit (mtk_bypass|kamakiri2|dump_preloader|patch_da|custom)");
         eprintln!("  mtk-gpt <t> <da>       list device GPT partition table by name (no scatter)");
@@ -602,30 +600,16 @@ fn main() {
             let mode: u8 = args[4].parse().unwrap_or(0);
             mtk_da::mtk_reboot(&args[2], &args[3], mode)
         }
-        "mtk-factory" => {
-            if args.len() < 3 {
-                eprintln!("usage: flashpilot-bridge mtk-factory <target>");
-                exit(2);
-            }
-            mtk_da::mtk_enter_factory_mode(&args[2])
-        }
         "mtk-emergency" => mtk_da::mtk_detect_emergency_mode(),
         "mtk-bypass" => {
             if args.len() < 4 {
                 eprintln!("usage: flashpilot-bridge mtk-bypass <target> <da_file> <mode> [scatter_file] [skip_auth]");
-                eprintln!("  modes: standard, brom_exploit, da_auth_bypass, factory, emergency, sla_bypass");
+                eprintln!("  modes: standard, brom_exploit, da_auth_bypass, custom, emergency, sla_bypass");
                 exit(2);
             }
             let scatter = args.get(5).map(|s| s.as_str());
             let skip_auth = args.get(6).map(|s| s == "1").unwrap_or(false);
             mtk_da::mtk_bypass_cli(&args[2], &args[3], &args[4], scatter, skip_auth)
-        }
-        "mtk-dealer" => {
-            if args.len() < 4 {
-                eprintln!("usage: flashpilot-bridge mtk-dealer <target> <da_file>");
-                exit(2);
-            }
-            mtk_da::mtk_dealer_mode(&args[2], &args[3])
         }
         "mtk-emergency-mode" => {
             if args.len() < 4 {
@@ -2207,10 +2191,8 @@ fn device_arg(cmd: &str, arg2: Option<&String>) -> Option<String> {
             | "mtk-screen-lock"
             | "mtk-adb-enable"
             | "mtk-reboot"
-            | "mtk-factory"
             | "mtk-emergency"
             | "mtk-bypass"
-            | "mtk-dealer"
             | "mtk-emergency-mode"
             | "mtk-exploit"
             | "mtk-crash-brom"

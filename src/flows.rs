@@ -6595,6 +6595,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn auth_flash_mode_defaults_to_brom_exploit() {
+        // "auto" is not a real mtk-bypass mode; the flow must never pass it
+        // through and then swallow the "unknown mode" error.
+        assert_eq!(resolve_auth_flash_mode("").unwrap(), "brom_exploit");
+        assert_eq!(resolve_auth_flash_mode("auto").unwrap(), "brom_exploit");
+        assert_eq!(resolve_auth_flash_mode("AUTO").unwrap(), "brom_exploit");
+        assert_eq!(
+            resolve_auth_flash_mode("da_auth_bypass").unwrap(),
+            "da_auth_bypass"
+        );
+        assert_eq!(resolve_auth_flash_mode(" standard ").unwrap(), "standard");
+        // Fabricated modes and typos are fatal, not "some chips don't need it".
+        let err = resolve_auth_flash_mode("factory").unwrap_err();
+        assert!(err.contains("no vendor factory/dealer DA command"), "{err}");
+        assert!(resolve_auth_flash_mode("nonsense").is_err());
+    }
+
+    #[test]
     fn registry_has_phase1_flows() {
         let keys: Vec<&str> = flows().iter().map(|f| f.key).collect();
         for k in [
@@ -7644,8 +7662,27 @@ fn wait_mtk_brom(timeout: Duration, out: &mut Vec<String>) -> Option<(String, St
     None
 }
 
+/// Resolve `MTK_BYPASS_MODE` for the auth-flash flow.
+///
+/// The old default was `auto`, which `mtk_bypass_cli` rejects as an unknown
+/// mode — and the flow swallowed that error, so a "bypassed" flash could run
+/// with no bypass at all. The honest default for a signed device is the BROM
+/// exploit; `auto` is accepted as an alias for it (never silently skipped).
+fn resolve_auth_flash_mode(env: &str) -> std::result::Result<String, String> {
+    let mode = env.trim().to_ascii_lowercase();
+    if mode.is_empty() || mode == "auto" {
+        // There is no "auto" mode: the exploit engine is chosen from the
+        // detected SoC inside mtk_brom_exploit.
+        return Ok("brom_exploit".to_string());
+    }
+    crate::mtk_da::parse_bypass_mode(&mode).map_err(|e| e.to_string())?;
+    Ok(mode)
+}
+
 /// `mtk_auth_flash` — one-click signed-MTK flash with auth bypass.
 /// Env: MTK_DA, MTK_SCATTER, MTK_FW_DIR, MTK_BYPASS_MODE, MTK_FRP_ONLY.
+/// `MTK_SKIP_BYPASS=1` asserts the device is already unlocked and is the only
+/// way to flash without a bypass; it is stated loudly in the transcript.
 pub fn flow_mtk_auth_flash(out: &mut Vec<String>) -> Result<()> {
     out.push("MTK AUTH-BYPASS FLASH (signed Oppo/Vivo/Xiaomi/Redmi/Transsion)".to_string());
     let da = find_mtk_da().ok_or_else(|| {
@@ -7685,23 +7722,50 @@ pub fn flow_mtk_auth_flash(out: &mut Vec<String>) -> Result<()> {
         }
     };
     out.push(format!("  Caught device in '{stage}'."));
-    // Auth bypass
-    out.push("  Running auth bypass (mtk-bypass) ...".to_string());
-    let mode = env_str("MTK_BYPASS_MODE");
-    let mode = if mode.is_empty() {
-        "auto".to_string()
+    // Auth bypass. A bypass failure is fatal unless the operator explicitly
+    // asserts the device is already unlocked (MTK_SKIP_BYPASS=1): a "bypassed"
+    // flash transcript must never be produced by a bypass that did not run.
+    let skip_bypass = matches!(
+        env_str("MTK_SKIP_BYPASS").to_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    );
+    if skip_bypass {
+        out.push(
+            "  BYPASS SKIPPED (MTK_SKIP_BYPASS=1) — plain flash, no auth bypass".to_string(),
+        );
+        out.push(
+            "  The operator asserts the device is already unlocked; if it is not, the flash \
+             below will fail on the DA auth check."
+                .to_string(),
+        );
     } else {
-        mode
-    };
-    match crate::mtk_da::mtk_bypass_cli(&target, &da, &mode, None, false) {
-        Ok(text) => {
-            for line in text.lines().take(20) {
-                out.push(format!("  {line}"));
+        let raw_mode = env_str("MTK_BYPASS_MODE");
+        let mode = match resolve_auth_flash_mode(&raw_mode) {
+            Ok(m) => m,
+            Err(e) => {
+                out.push(format!("  bypass mode rejected: {e}"));
+                return Err(BridgeError::InvalidArgument(e));
+            }
+        };
+        out.push(format!("  Bypass mode: {mode}"));
+        out.push("  Running auth bypass (mtk-bypass) ...".to_string());
+        match crate::mtk_da::mtk_bypass_cli(&target, &da, &mode, None, false) {
+            Ok(text) => {
+                out.push(format!("  bypass result ({mode}): ok"));
+                for line in text.lines().take(20) {
+                    out.push(format!("  {line}"));
+                }
+            }
+            Err(e) => {
+                out.push(format!("  bypass FAILED ({mode}): {e}"));
+                out.push(
+                    "  Refusing to continue: set MTK_SKIP_BYPASS=1 only if the device is \
+                     already unlocked."
+                        .to_string(),
+                );
+                return Err(e);
             }
         }
-        Err(e) => out.push(format!(
-            "  bypass: {e} (continuing — some chips don't need it)"
-        )),
     }
     let mut operation_failed = false;
     // Flash or FRP

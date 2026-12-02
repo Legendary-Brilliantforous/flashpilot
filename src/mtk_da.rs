@@ -3680,10 +3680,30 @@ pub fn mtk_frp_bypass_gpt(target: &str, da_path: &str) -> Result<String> {
 }
 
 /// An open DA session plus the human-readable setup log (DA selection,
-/// exploit, loader sync).
+/// exploit, loader sync) and the identity facts the DA reported, so callers can
+/// report what actually happened instead of re-describing the request.
 struct OpenedDa {
     da: DaSession,
     log: Vec<String>,
+    hw_code: u32,
+    sbc: bool,
+    sla: bool,
+    daa: bool,
+    exploit_applied: bool,
+}
+
+/// A protected BROM (`sbc || sla || daa`) cannot be opened by a plain verified
+/// DA session: SEND_DA is refused by the auth check. Standard mode must refuse
+/// up front rather than report a session it never had.
+fn standard_mode_refuses_protected(protected: bool) -> std::result::Result<(), String> {
+    if protected {
+        return Err(
+            "BROM is protected (SBC/SLA/DAA): a plain DA session cannot pass the auth check. \
+             Use --mode brom_exploit (or da_auth_bypass), which runs the per-SoC exploit first."
+                .to_string(),
+        );
+    }
+    Ok(())
 }
 
 /// Open a BROM/Preloader target and bring up a DA session for `da_spec`:
@@ -3693,7 +3713,10 @@ struct OpenedDa {
 /// bundled DA isn't blocked by the auth check; the DA is then uploaded via the
 /// mtkclient `upload_da1` flow (SEND_DA -> JUMP_DA -> 0xC0 loader sync on the
 /// SAME connection).
-fn open_da_session(target: &str, da_spec: &str) -> Result<OpenedDa> {
+///
+/// `allow_exploit = false` is the "standard" mode: no exploit is run, and a
+/// protected chip is refused (see `standard_mode_refuses_protected`).
+fn open_da_session_with(target: &str, da_spec: &str, allow_exploit: bool) -> Result<OpenedDa> {
     let source = classify_da_spec(da_spec)?;
     let dev = find_mtk_dev(target)?;
     let (stage, _) = boot_stage_for(dev.pid);
@@ -3714,12 +3737,18 @@ fn open_da_session(target: &str, da_spec: &str) -> Result<OpenedDa> {
     // Protected BROM (SBC/SLA/DAA): kamakiri2 first so the unsigned DA isn't
     // blocked by the auth check (the exploit's send-pointer redirect jumps
     // straight to the payload, bypassing verification).
-    let protected = chip
-        .target_config
-        .as_ref()
-        .map(|tc| tc.sbc || tc.sla || tc.daa)
-        .unwrap_or(false);
-    if protected {
+    let tc = chip.target_config.as_ref();
+    let (sbc, sla, daa) = tc.map(|tc| (tc.sbc, tc.sla, tc.daa)).unwrap_or_default();
+    let protected = sbc || sla || daa;
+    let mut exploit_applied = false;
+    // Standard mode (no exploit): a protected chip has no DA-only path, so
+    // refuse before any exploit branch can run.
+    if !allow_exploit {
+        if let Err(reason) = standard_mode_refuses_protected(protected) {
+            return Err(BridgeError::NotSupported(reason));
+        }
+    }
+    if protected && allow_exploit {
         let cfg = crate::mtk_exploit::chip_config(hw).ok_or_else(|| {
             BridgeError::InvalidArgument(format!(
                 "BROM protected (SBC/SLA/DAA) and hw {hw:#06x} is not in the exploit table — cannot run a BROM exploit"
@@ -3735,6 +3764,7 @@ fn open_da_session(target: &str, da_spec: &str) -> Result<OpenedDa> {
                 k2.exploit(&payload.bytes, payload.addr)
                     .map_err(crate::error::BridgeError::InvalidArgument)?;
                 out.push("BROM protected (SBC/SLA/DAA) — kamakiri2 exploit applied".to_string());
+                exploit_applied = true;
             }
             crate::mtk_exploit::MtkExploitKind::BypassUtility => {
                 // Upload the small per-SoC BROM payload, not the DA. The DA
@@ -3760,6 +3790,7 @@ fn open_da_session(target: &str, da_spec: &str) -> Result<OpenedDa> {
                     "BROM protected (SBC/SLA/DAA) — bypass_utility payload {name} ({} bytes) uploaded to 0x{addr:x}",
                     bypass_payload.len()
                 ));
+                exploit_applied = true;
             }
         }
     }
@@ -3803,7 +3834,17 @@ fn open_da_session(target: &str, da_spec: &str) -> Result<OpenedDa> {
     Ok(OpenedDa {
         da: DaSession::new_with_hw_code(session, hw),
         log: out,
+        hw_code: hw,
+        sbc,
+        sla,
+        daa,
+        exploit_applied,
     })
+}
+
+/// Wrapper that keeps the historic behavior: the exploit is allowed.
+fn open_da_session(target: &str, da_spec: &str) -> Result<OpenedDa> {
+    open_da_session_with(target, da_spec, true)
 }
 
 /// `mtk-frp-brom <target> <da_dir>` — FRP bypass for ANY MediaTek device via
@@ -4222,11 +4263,15 @@ pub fn mtk_reboot(target: &str, da_path: &str, mode: u8) -> Result<String> {
 }
 
 // ============================================================================
-// MTK BYPASS / AUTH BYPASS / FACTORY / DEALER / EMERGENCY MODES
+// MTK BYPASS / AUTH BYPASS / EMERGENCY MODES
+//
+// There is no vendor/mtkclient DA command for factory mode, dealer mode,
+// bootloader unlock, FRP erase or secure-config writing. Nothing here may
+// report success for those: a command echo is not proof the device did it.
 // ============================================================================
 
 /// MTK Security bypass modes
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MtkBypassMode {
     /// Standard DA auth (default)
     Standard,
@@ -4234,8 +4279,6 @@ pub enum MtkBypassMode {
     BromExploit,
     /// DA auth bypass (patch DA in memory)
     DaAuthBypass,
-    /// Factory/Dealer mode (special key combo or DA cmd)
-    FactoryMode,
     /// Emergency/Download mode (EDL equivalent for MTK)
     EmergencyMode,
     /// SLA (Security Lock Authentication) bypass
@@ -4264,50 +4307,6 @@ impl Default for MtkBypassConfig {
             force_preloader: true,
         }
     }
-}
-
-/// Detect and enter Factory/Dealer mode
-pub fn mtk_enter_factory_mode(target: &str) -> Result<String> {
-    let devices = usb::collect_devices(None)?;
-    let dev = devices
-        .iter()
-        .find(|d| is_mtk_vid(d.vid) && format!("{}:{}", d.bus, d.address) == target)
-        .ok_or("MTK device not found")?;
-
-    // Factory mode often uses specific PID (0x0001, 0x0003, or 0x0004)
-    let (_stage, _) = boot_stage_for(dev.pid);
-
-    let (iface, in_ep, out_ep) = find_bulk(&dev).ok_or("no bulk endpoints")?;
-    let session = brom_handshake(&dev, iface, in_ep, out_ep).map_err(|e| e.to_string())?;
-
-    // Try factory mode commands
-    let mut results = Vec::new();
-
-    // CMD 0xE0: GET_FACTORY_MODE
-    if let Ok(resp) = session.send_cmd(0xE0, 4) {
-        let mode = u32::from_be_bytes([resp[0], resp[1], resp[2], resp[3]]);
-        results.push(format!("Factory mode status: 0x{:08X}", mode));
-    }
-
-    // CMD 0xE1: ENTER_FACTORY_MODE
-    if let Ok(_) = session.send_cmd(0xE1, 2) {
-        results.push("Entered factory mode".to_string());
-    }
-
-    // CMD 0xE2: GET_DEALER_INFO
-    if let Ok(resp) = session.send_cmd(0xE2, 64) {
-        let info = String::from_utf8_lossy(&resp)
-            .trim_end_matches('\0')
-            .to_string();
-        results.push(format!("Dealer info: {}", info));
-    }
-
-    // CMD 0xE3: SET_DEALER_MODE
-    if let Ok(_) = session.send_cmd(0xE3, 2) {
-        results.push("Dealer mode enabled".to_string());
-    }
-
-    Ok(serde_json::json!({"factory_mode": results}).to_string())
 }
 
 /// Detect Emergency/Download mode (MTK equivalent of EDL)
@@ -4550,55 +4549,6 @@ pub fn mtk_brom_exploit(
     .to_string())
 }
 
-/// Dealer/Factory mode with full access
-pub fn mtk_dealer_mode(target: &str, da_path: &str) -> Result<String> {
-    let devices = usb::collect_devices(None)?;
-    let dev = devices
-        .iter()
-        .find(|d| is_mtk_vid(d.vid) && format!("{}:{}", d.bus, d.address) == target)
-        .ok_or("MTK device not found")?;
-
-    let (iface, in_ep, out_ep) = find_bulk(&dev).ok_or("no bulk endpoints")?;
-    let session = brom_handshake(&dev, iface, in_ep, out_ep).map_err(|e| e.to_string())?;
-
-    let mut da_session = DaSession::new(session);
-    da_session.upload_da(da_path, 0)?; // hw_code unknown: this CLI has not queried the chip
-
-    let mut results = Vec::new();
-
-    // Dealer mode commands
-    // CMD 0xE4: DEALER_AUTH - authenticate as dealer
-    if let Ok(_) = da_session.send_cmd(0xE4, &[0x01, 0x00, 0x00, 0x00], 2) {
-        results.push("Dealer authentication successful".to_string());
-    }
-
-    // CMD 0xE5: UNLOCK_BOOTLOADER - dealer unlock
-    if let Ok(_) = da_session.send_cmd(0xE5, &[], 2) {
-        results.push("Bootloader unlock command sent".to_string());
-    }
-
-    // CMD 0xE6: ERASE_FRP - dealer FRP erase
-    if let Ok(_) = da_session.send_cmd(0xE6, &[], 2) {
-        results.push("FRP erase command sent".to_string());
-    }
-
-    // CMD 0xE7: READ_SECURE_CONFIG - read secure config
-    if let Ok(resp) = da_session.send_cmd(0xE7, &[], 64) {
-        let config = String::from_utf8_lossy(&resp)
-            .trim_end_matches('\0')
-            .to_string();
-        results.push(format!("Secure config: {}", config));
-    }
-
-    // CMD 0xE8: WRITE_SECURE_CONFIG - write secure config (enable ADB, etc.)
-    let adb_config = b"ro.secure=0\nro.debuggable=1\nro.adb.secure=0\npersist.sys.usb.config=adb\n";
-    if let Ok(_) = da_session.send_cmd(0xE8, adb_config, 2) {
-        results.push("Secure config written (ADB enabled)".to_string());
-    }
-
-    Ok(serde_json::json!({"dealer_mode": results}).to_string())
-}
-
 /// Emergency DA console with full partition access, read-only by default.
 ///
 /// No vendor "emergency" DA command exists (mtkclient has none); this opens a
@@ -4838,89 +4788,154 @@ pub fn mtk_da_auth_bypass(target: &str, da_spec: &str) -> Result<String> {
     .to_string())
 }
 
-/// Unified bypass entry point - wires mtk_brom_exploit + config timeouts as load-bearing
+/// Attach the `skip_auth` truth to a report. The flag is accepted for CLI
+/// compatibility only: there is no vendor "skip auth" DA command, so it is
+/// never an action and never a success line.
+fn bypass_report(mut report: serde_json::Value, skip_auth: bool) -> String {
+    if skip_auth {
+        if let Some(obj) = report.as_object_mut() {
+            obj.insert(
+                "skip_auth".to_string(),
+                serde_json::json!("not a DA command (ignored)"),
+            );
+        }
+    }
+    report.to_string()
+}
+
+/// Unified bypass entry point.
+///
+/// Every arm either performs the work it names (and reports the facts the
+/// device returned) or fails. No arm may report a success it did not observe;
+/// there is no vendor DA command for factory/dealer mode, unlock, FRP erase or
+/// secure-config writes, so those are refused instead of echoed.
 pub fn mtk_bypass_unified(
     target: &str,
     da_path: &str,
     scatter_path: Option<&str>,
     config: MtkBypassConfig,
 ) -> Result<String> {
-    let mut results = Vec::new();
-    let ctx = crate::config::app_config_for_operation(None);
-    let timeout = crate::config::mtk_da_timeout(&ctx.mtk);
-    results.push(format!("mtk timeout {:?}", timeout));
-
-    // Force preloader mode if requested
-    if config.force_preloader {
-        results.push("Forcing preloader mode...".to_string());
-    }
-
-    // Skip auth if requested
-    if config.skip_auth {
-        results.push("Auth skip requested".to_string());
-    }
-
-    // Store mode for JSON output before matching
-    let mode_str = format!("{:?}", config.mode);
+    // Accepted for CLI compatibility; a bypass does not consume a scatter —
+    // the flash operations that follow one do.
+    let _ = scatter_path;
+    let skip_auth = config.skip_auth;
+    let da_spec = if da_path.trim().is_empty() {
+        "auto"
+    } else {
+        da_path
+    };
 
     match &config.mode {
         MtkBypassMode::Standard => {
-            results.push("Standard DA auth mode".to_string());
+            // No exploit: proves a plain verified DA session really came up by
+            // reading the device GPT. A protected BROM is refused inside
+            // open_da_session_with (no DA command can pass its auth check).
+            let resolved = resolve_single_mtk_target(target)?;
+            let opened = open_da_session_with(&resolved, da_spec, false)?;
+            let parts = opened.da.list_gpt().map_err(|e| {
+                BridgeError::Protocol(crate::error::ProtocolError::UnexpectedResponse(format!(
+                    "read device GPT: {e}"
+                )))
+            })?;
+            let report = serde_json::json!({
+                "bypass": "standard",
+                "status": "ok",
+                "exploit_applied": opened.exploit_applied,
+                "hw_code": format!("0x{:x}", opened.hw_code),
+                "partitions": parts.len(),
+                "log": opened.log,
+            });
+            Ok(bypass_report(report, skip_auth))
         }
         MtkBypassMode::BromExploit => {
+            let resolved = resolve_single_mtk_target(target)?;
             let exploit = config.payload_path.as_deref().unwrap_or("mtk_bypass");
-            results.push(format!("BROM exploit: {}", exploit));
-            // Surface the real outcome (success payload or the actual error).
-            if target != "auto" && !target.is_empty() {
-                match mtk_brom_exploit(target, exploit, config.payload_path.as_deref()) {
-                    Ok(r) => results.push(format!("exploit result: {r}")),
-                    Err(e) => results.push(format!("exploit failed: {e}")),
-                }
-            } else {
-                results.push("exploit not attempted: no explicit target".to_string());
-            }
+            // Propagate the real error: a failed exploit is not a bypass.
+            let result = mtk_brom_exploit(&resolved, exploit, config.payload_path.as_deref())?;
+            let report = serde_json::json!({
+                "bypass": "brom_exploit",
+                "status": "ok",
+                "exploit": exploit,
+                "result": result,
+            });
+            Ok(bypass_report(report, skip_auth))
         }
         MtkBypassMode::DaAuthBypass => {
             let resolved = resolve_single_mtk_target(target)?;
-            let spec = if da_path.trim().is_empty() {
-                "auto"
-            } else {
-                da_path
-            };
-            return mtk_da_auth_bypass(&resolved, spec);
-        }
-        MtkBypassMode::FactoryMode => {
-            results.push("Factory/Dealer mode".to_string());
+            mtk_da_auth_bypass(&resolved, da_spec)
         }
         MtkBypassMode::EmergencyMode => {
             // Real console instead of a fabricated success string: resolve the
             // one MTK device, bring up the DA and report the read-only
             // capabilities. Never returns without touching the device.
             let resolved = resolve_single_mtk_target(target)?;
-            let spec = if da_path.trim().is_empty() {
-                "auto"
-            } else {
-                da_path
-            };
             let opts = EmergencyOptions {
                 list: true,
                 ..Default::default()
             };
-            return mtk_emergency_mode_opts(&resolved, spec, &opts);
+            mtk_emergency_mode_opts(&resolved, da_spec, &opts)
         }
         MtkBypassMode::SlaBypass => {
-            results.push("SLA bypass mode".to_string());
+            // Read-only: open the session (exploit allowed) and report the
+            // target config the BROM actually returned. There is no separate
+            // "SLA bypass" DA operation — only the BROM exploit path or an
+            // unprotected BROM.
+            let resolved = resolve_single_mtk_target(target)?;
+            let opened = open_da_session_with(&resolved, da_spec, true)?;
+            let protected = opened.sbc || opened.sla || opened.daa;
+            let report = serde_json::json!({
+                "bypass": "sla_bypass",
+                "status": "ok",
+                "hw_code": format!("0x{:x}", opened.hw_code),
+                "sla_required": protected,
+                "sbc": opened.sbc,
+                "sla": opened.sla,
+                "daa": opened.daa,
+                "auth_path": if opened.exploit_applied { "brom_exploit" } else { "none" },
+            });
+            Ok(bypass_report(report, skip_auth))
         }
         MtkBypassMode::CustomPayload(path) => {
-            results.push(format!("Custom payload: {}", path));
+            if path.trim().is_empty() {
+                return Err(BridgeError::InvalidArgument(
+                    "custom bypass payload path is empty".to_string(),
+                ));
+            }
+            let resolved = resolve_single_mtk_target(target)?;
+            let result = crate::mtk_exploit::brom_run_payload(&resolved, path)?;
+            let report = serde_json::json!({
+                "bypass": "custom_payload",
+                "status": "ok",
+                "payload": path,
+                "result": result,
+            });
+            Ok(bypass_report(report, skip_auth))
         }
     }
+}
 
-    if let Some(scatter) = scatter_path {
-        results.push(format!("Scatter: {}", scatter));
+/// Map a CLI mode string to its variant. `factory` is refused explicitly: no
+/// vendor factory/dealer DA command exists, so there is nothing to run.
+pub(crate) fn parse_bypass_mode(mode: &str) -> Result<MtkBypassMode> {
+    match mode {
+        "standard" => Ok(MtkBypassMode::Standard),
+        "brom_exploit" => Ok(MtkBypassMode::BromExploit),
+        "da_auth_bypass" => Ok(MtkBypassMode::DaAuthBypass),
+        "emergency" => Ok(MtkBypassMode::EmergencyMode),
+        "sla_bypass" => Ok(MtkBypassMode::SlaBypass),
+        "custom" => Ok(MtkBypassMode::CustomPayload(String::new())),
+        "factory" => Err(BridgeError::NotSupported(
+            "'factory' is not an MTK bypass mode: there is no vendor factory/dealer DA command \
+             (mtkclient has none), so nothing can be entered or read back. Use \
+             'mtk-emergency-mode <target> <da> --list' for GPT + capabilities, or \
+             '--mode standard' for a plain verified DA session."
+                .to_string(),
+        )),
+        other => Err(BridgeError::InvalidArgument(format!(
+            "unknown MTK bypass mode: '{other}' (expected \
+             standard|brom_exploit|da_auth_bypass|emergency|sla_bypass)"
+        ))),
     }
-
-    Ok(serde_json::json!({"bypass": mode_str, "results": results}).to_string())
 }
 
 /// CLI wrapper for mtk_bypass_unified
@@ -4931,19 +4946,7 @@ pub fn mtk_bypass_cli(
     scatter_path: Option<&str>,
     skip_auth: bool,
 ) -> Result<String> {
-    let bypass_mode = match mode {
-        "standard" => MtkBypassMode::Standard,
-        "brom_exploit" => MtkBypassMode::BromExploit,
-        "da_auth_bypass" => MtkBypassMode::DaAuthBypass,
-        "factory" => MtkBypassMode::FactoryMode,
-        "emergency" => MtkBypassMode::EmergencyMode,
-        "sla_bypass" => MtkBypassMode::SlaBypass,
-        _ => {
-            return Err(BridgeError::InvalidArgument(format!(
-                "unknown MTK bypass mode: '{mode}' (expected standard|brom_exploit|da_auth_bypass|factory|emergency|sla_bypass)"
-            )))
-        }
-    };
+    let bypass_mode = parse_bypass_mode(mode)?;
 
     let config = MtkBypassConfig {
         mode: bypass_mode,
@@ -5075,6 +5078,95 @@ mod tests {
         assert!(matches!(err, BridgeError::InvalidArgument(_)));
         // Unknown types remain rejected.
         let err = mtk_brom_exploit("1:1", "nonsense", None).unwrap_err();
+        assert!(matches!(err, BridgeError::InvalidArgument(_)));
+    }
+
+    #[test]
+    fn bypass_mode_parsing_rejects_factory_and_unknown() {
+        // No vendor factory/dealer DA command exists, so "factory" must be
+        // refused — never turned into a success-shaped report.
+        let err = parse_bypass_mode("factory").unwrap_err();
+        match err {
+            BridgeError::NotSupported(msg) => {
+                assert!(
+                    msg.contains("no vendor factory/dealer DA command"),
+                    "error must say the command does not exist: {msg}"
+                );
+                assert!(
+                    msg.contains("mtk-emergency-mode") && msg.contains("standard"),
+                    "error must point at the real alternatives: {msg}"
+                );
+            }
+            other => panic!("expected NotSupported for factory, got {other:?}"),
+        }
+
+        // Unknown modes stay InvalidArgument.
+        let err = parse_bypass_mode("bogus").unwrap_err();
+        assert!(matches!(err, BridgeError::InvalidArgument(_)));
+
+        // mtk_bypass_cli validates the mode before any USB access.
+        let err = mtk_bypass_cli("1:1", "/nonexistent/da.bin", "factory", None, false)
+            .unwrap_err();
+        assert!(matches!(err, BridgeError::NotSupported(_)));
+        let err =
+            mtk_bypass_cli("1:1", "/nonexistent/da.bin", "bogus", None, false).unwrap_err();
+        assert!(matches!(err, BridgeError::InvalidArgument(_)));
+    }
+
+    #[test]
+    fn bypass_mode_parsing_maps_every_documented_mode() {
+        for (text, want) in [
+            ("standard", MtkBypassMode::Standard),
+            ("brom_exploit", MtkBypassMode::BromExploit),
+            ("da_auth_bypass", MtkBypassMode::DaAuthBypass),
+            ("custom", MtkBypassMode::CustomPayload(String::new())),
+            ("emergency", MtkBypassMode::EmergencyMode),
+            ("sla_bypass", MtkBypassMode::SlaBypass),
+        ] {
+            assert_eq!(
+                parse_bypass_mode(text).unwrap(),
+                want,
+                "mode {text} must map to its variant"
+            );
+        }
+    }
+
+    #[test]
+    fn standard_mode_refuses_protected_brom() {
+        // An unprotected BROM can be opened by a plain verified DA session.
+        assert!(standard_mode_refuses_protected(false).is_ok());
+        // A protected one cannot: the refusal must name the modes that work.
+        let msg = standard_mode_refuses_protected(true).unwrap_err();
+        assert!(msg.contains("brom_exploit"), "{msg}");
+        assert!(msg.contains("da_auth_bypass"), "{msg}");
+        assert!(msg.contains("protected"), "{msg}");
+    }
+
+    #[test]
+    fn skip_auth_is_reported_as_ignored_not_as_an_action() {
+        // The flag is CLI-compatible only; it must never read as work done.
+        let report = bypass_report(
+            serde_json::json!({"bypass": "standard", "status": "ok"}),
+            true,
+        );
+        let parsed: serde_json::Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(parsed["skip_auth"], "not a DA command (ignored)");
+        // Without the flag the key is absent (nothing to report).
+        let report = bypass_report(
+            serde_json::json!({"bypass": "standard", "status": "ok"}),
+            false,
+        );
+        let parsed: serde_json::Value = serde_json::from_str(&report).unwrap();
+        assert!(parsed.get("skip_auth").is_none());
+    }
+
+    #[test]
+    fn custom_payload_with_empty_path_fails_before_usb() {
+        let config = MtkBypassConfig {
+            mode: MtkBypassMode::CustomPayload("  ".to_string()),
+            ..Default::default()
+        };
+        let err = mtk_bypass_unified("1:1", "auto", None, config).unwrap_err();
         assert!(matches!(err, BridgeError::InvalidArgument(_)));
     }
 
