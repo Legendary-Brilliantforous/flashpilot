@@ -155,6 +155,20 @@
   nothing has been verified on hardware yet — see
   `operations/device_research/rockchip_engine.md`.
 
+### Devices — Unisoc catalogue coverage
+- Every SPD row in `device_catalogue.json` (94 Unisoc devices) is now in
+  `supported_devices.json`: 46 rows were missing, mostly older iTel
+  A11–A56 / Vision 1 devices, plus Tecno Pop 5 Go / POP 5X and Symphony V141
+  (Symphony is a new brand here). The Unisoc catalogue grows from 59 to 105
+  models and iTel from 24 to 67.
+- Imported rows are `status: planned` with `frp`/`info` actions, `vid 1782`
+  and a note that FRP/backup still need that model's FDL1/FDL2 on the SPD tab
+  — the chipset is unconfirmed, so nothing is advertised as researched.
+- New `tests/test_device_catalogue.py` keeps the two tables from drifting:
+  every SPD catalogue row must resolve to a supported model, SPD rows must
+  use VID `1782` and declare at least one action, and model identity
+  (engine/status/vid/duplicate) is validated.
+
 ### Samsung / Odin — PIT repartition safety
 - `odin-send-pit` now dumps the device's **current PIT** and saves it as an
   undo image before writing anything (`--backup <dir>`, default

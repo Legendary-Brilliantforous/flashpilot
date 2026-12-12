@@ -2017,6 +2017,32 @@
           ],
           "notes": "FlashPilot MTK: FRP over authorized ADB; otherwise use the MTK workbench (DA + scatter required).",
           "codes": "AB7"
+        },
+        {
+          "model": "Tecno Pop 5 Go (BD1)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "BD1"
+        },
+        {
+          "model": "Tecno POP 5X (L6502S)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "L6502S"
         }
       ]
     },
@@ -3004,6 +3030,565 @@
           ],
           "notes": "FlashPilot Unisoc: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
           "codes": "P682LP"
+        },
+        {
+          "model": "iTel A11",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": ""
+        },
+        {
+          "model": "iTel A12",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": ""
+        },
+        {
+          "model": "iTel A13",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": ""
+        },
+        {
+          "model": "iTel A16",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": ""
+        },
+        {
+          "model": "iTel A16 Plus (A16Plus)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "A16Plus"
+        },
+        {
+          "model": "iTel A20",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": ""
+        },
+        {
+          "model": "iTel A21",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": ""
+        },
+        {
+          "model": "iTel A23 Pro (L5006)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "L5006"
+        },
+        {
+          "model": "iTel A24 (A507LS)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "A507LS"
+        },
+        {
+          "model": "iTel A24 v2 (L5007)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "L5007"
+        },
+        {
+          "model": "iTel A25 (L5002)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "L5002"
+        },
+        {
+          "model": "iTel A25 Pro (L5002P)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "L5002P"
+        },
+        {
+          "model": "iTel A26 (A571L)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "A571L"
+        },
+        {
+          "model": "iTel A33 (W5001P)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "W5001P"
+        },
+        {
+          "model": "iTel A36 (W5505)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "W5505"
+        },
+        {
+          "model": "iTel A37 (W571W)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "W571W"
+        },
+        {
+          "model": "iTel A41",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": ""
+        },
+        {
+          "model": "iTel A41 Plus (A41Plus)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "A41Plus"
+        },
+        {
+          "model": "iTel A42 Plus (A42Plus)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "A42Plus"
+        },
+        {
+          "model": "iTel A44 Air (L5502)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "L5502"
+        },
+        {
+          "model": "iTel A44 Power (A44Power)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "A44Power"
+        },
+        {
+          "model": "iTel A48 (L6006)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "L6006"
+        },
+        {
+          "model": "iTel A49 (A661L)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "A661L"
+        },
+        {
+          "model": "iTel A55 (L6003P)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "L6003P"
+        },
+        {
+          "model": "iTel A55 LTE (L6003P)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "L6003P"
+        },
+        {
+          "model": "iTel A56",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": ""
+        },
+        {
+          "model": "iTel A56 LTE (L6004)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "L6004"
+        },
+        {
+          "model": "iTel A56 Pro (W6004P)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "W6004P"
+        },
+        {
+          "model": "iTel AC13 (W4001)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "W4001"
+        },
+        {
+          "model": "ITel Alpha Lite (W5008)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "W5008"
+        },
+        {
+          "model": "iTel P11",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": ""
+        },
+        {
+          "model": "iTel P12",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": ""
+        },
+        {
+          "model": "iTel P15",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": ""
+        },
+        {
+          "model": "iTel P17 (P551W)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "P551W"
+        },
+        {
+          "model": "iTel P36 (P651W)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "P651W"
+        },
+        {
+          "model": "iTel P37 (P651W)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "P651W"
+        },
+        {
+          "model": "iTel P38 Pro (P682L)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "P682L"
+        },
+        {
+          "model": "iTel S15 (W6002)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "W6002"
+        },
+        {
+          "model": "iTel S17 (S661W)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "S661W"
+        },
+        {
+          "model": "iTel V41 (W4001S)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "W4001S"
+        },
+        {
+          "model": "iTel Vision 1 (A571W)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "A571W"
+        },
+        {
+          "model": "iTel Vision 1 Pro (L6502)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "L6502"
+        },
+        {
+          "model": "iTel Vision 1 Pro v2 (L6502)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "L6502"
         }
       ]
     },
@@ -10032,6 +10617,26 @@
           ],
           "notes": "FlashPilot MTK: FRP over authorized ADB; otherwise use the MTK workbench (DA + scatter required).",
           "codes": "Tommy3 Plus"
+        }
+      ]
+    },
+    {
+      "key": "symphony",
+      "label": "Symphony",
+      "icon": "🅢",
+      "models": [
+        {
+          "model": "Symphony V141",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": ""
         }
       ]
     },

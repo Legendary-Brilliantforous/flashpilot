@@ -70,13 +70,15 @@ Static analysis plus corpus review; no device was touched.
 ### 2.4 Device coverage
 
 Any Unisoc device that exposes download mode is reachable once FDL1/FDL2 and
-firmware are supplied. The database carries 59 SPD models, notably:
+firmware are supplied. The database carries 105 SPD models, and every SPD row
+in `device_catalogue.json` (94 devices) is now represented in
+`supported_devices.json` — `tests/test_device_catalogue.py` pins that. Notably:
 
 - Samsung A03/A03s/A03 Core (T606/SC9863A)
 - Tecno/Infinix T6xx models
 - Oppo/Realme budget models (SC9863A)
-- iTel (24 models, all SPD)
-- Nokia and Lava Unisoc models
+- iTel (67 models, all SPD)
+- Symphony, Nokia and Lava Unisoc models
 
 ---
 
@@ -122,14 +124,17 @@ firmware, never bundle a vendor EXE.
 | Gap | Impact | Effort |
 |---|---|---|
 | SPL patch hardware-unverified | Advertised operation may fail on secured devices | M |
-| 49 SPD catalogue rows unimported | iTel-heavy list understates coverage | S |
+| ~~49 SPD catalogue rows unimported~~ — all 94 catalogue rows imported (105 SPD models) | iTel-heavy list understated coverage | S |
 | No SPD-specific NV/IMEI writer | IMEI work depends on shared helpers | M |
 | Write-PIT safety | ~~One bad PIT can hard-brick~~ — undo image + typed confirmation added | S/M |
 | No SPD 5G (T7xx) validation | Newer Unisoc parts may need a different FDL stage | M |
 
 ## 7. Recommendations
 
-1. Import the remaining 49 SPD rows (mostly iTel A12–A60 / Vision / S-series).
+1. ~~Import the remaining 49 SPD rows (mostly iTel A12–A60 / Vision / S-series).~~
+   **Done:** 46 rows imported (43 iTel A11–Vision 1, Tecno Pop 5 Go / POP 5X,
+   and Symphony V141 with a new Symphony brand); the other 3 catalogue rows
+   were already covered under a different name/code. iTel now has 67 models.
 2. Validate SPL patch on a secured SC9863A device before promoting it from
    `partial`.
 3. ~~Add PIT backup + double confirmation around `odin-send-pit`.~~ **Done:**
