@@ -155,6 +155,22 @@
   nothing has been verified on hardware yet — see
   `operations/device_research/rockchip_engine.md`.
 
+### Samsung / Odin — PIT repartition safety
+- `odin-send-pit` now dumps the device's **current PIT** and saves it as an
+  undo image before writing anything (`--backup <dir>`, default
+  `~/.cache/flashpilot/pit-backups/`). Backups are never overwritten: a second
+  run writes `pit-before-repartition-<stamp>-2.pit` instead of clobbering the
+  first copy.
+- A real write now requires `--i-understand`. Without it the CLI and the
+  `odin_send_pit` flow refuse **before USB is opened**. `--dry-run` validates
+  the selected PIT and dumps the device PIT without writing.
+- The selected PIT is validated first (magic, size ceiling, entry table):
+  `fail` findings abort the write, `warn` findings are printed. The existing
+  read-back verification after the write is unchanged.
+- In the GUI, the Send-PIT action asks the user to type `REPARTITION` before
+  the confirm button enables; that typed ack is forwarded to the flow as
+  `--i-understand`. The other Odin flash actions keep their single confirm.
+
 ## 1.2.4 (Advisor: Markdown, auto-suggest, named sessions, expanded RAG)
 
 ### Device detection & battery/network diagnostics (read-only, ADB)

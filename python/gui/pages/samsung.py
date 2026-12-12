@@ -633,7 +633,8 @@ class SamsungPageMixin:
         pit_btn.clicked.connect(lambda: self._browse_slot(self.pit_file_edit, "pit"))
         pit_run = _adv_run(
             "odin_send_pit", "Send",
-            "Send the PIT to the device (repartition)"
+            "Repartition: write this PIT to the device. Saves the current PIT "
+            "first; you must type REPARTITION to confirm."
         )
         pit_run.setMinimumWidth(64)
         pit_row.addWidget(pit_run)

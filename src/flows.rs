@@ -6346,6 +6346,8 @@ struct FlowArgs {
     dpc: String,
     firmware_dir: String,
     allow_wipe: bool,
+    i_understand: bool,
+    dry_run: bool,
 }
 
 fn parse_flow_args(args: &[String]) -> FlowArgs {
@@ -6361,6 +6363,8 @@ fn parse_flow_args(args: &[String]) -> FlowArgs {
             "--dpc" => parsed.dpc = it.next().cloned().unwrap_or_default(),
             "--firmware-dir" => parsed.firmware_dir = it.next().cloned().unwrap_or_default(),
             "--allow-wipe" => parsed.allow_wipe = true,
+            "--i-understand" => parsed.i_understand = true,
+            "--dry-run" => parsed.dry_run = true,
             other if parsed.target.is_empty() && !other.starts_with("--") => {
                 parsed.target = other.to_string()
             }
@@ -6379,6 +6383,8 @@ pub fn flow_run_cli(key: &str, args: &[String]) -> Result<String> {
         dpc,
         firmware_dir,
         allow_wipe,
+        i_understand,
+        dry_run,
     } = parse_flow_args(args);
     let mut out: Vec<String> = Vec::new();
     let result = match key {
@@ -6483,7 +6489,7 @@ pub fn flow_run_cli(key: &str, args: &[String]) -> Result<String> {
         "odin_pit_tools" => flow_odin_pit_tools(&target, &file, &mut out),
         "odin_flash_partition" => flow_odin_flash_partition(&target, &file, &partition, &mut out),
         "odin_flash_multi" => flow_odin_flash_multi(&target, &file, &partition, &mut out),
-        "odin_send_pit" => flow_odin_send_pit(&target, &file, &mut out),
+        "odin_send_pit" => flow_odin_send_pit(&target, &file, i_understand, dry_run, &mut out),
         "mtk_auth_flash" => flow_mtk_auth_flash(&mut out),
         "mtk_brom_backup" => flow_mtk_brom_backup(&target, &file, &partition, &mut out),
         "edl_auto" => flow_edl("auto", &mut out),
@@ -7531,13 +7537,31 @@ pub fn flow_odin_flash_multi(
 
 /// `odin_send_pit` — send (repartition) a PIT file to the device
 /// (--file = the pit; ADVANCED - bricks when the PIT does not match).
-pub fn flow_odin_send_pit(target: &str, pit: &str, out: &mut Vec<String>) -> Result<()> {
+///
+/// The device's current PIT is dumped and saved before the write; a real
+/// write additionally requires `--i-understand` (`--dry-run` inspects only).
+pub fn flow_odin_send_pit(
+    target: &str,
+    pit: &str,
+    i_understand: bool,
+    dry_run: bool,
+    out: &mut Vec<String>,
+) -> Result<()> {
     out.push("ODIN SEND PIT (repartition - ADVANCED)".to_string());
     out.push("  WARNING: flashing a PIT that does not match the device BRICKS it.".to_string());
+    out.push("  The device's current PIT is dumped and saved before anything is written.".to_string());
     if pit.is_empty() {
         out.push("  Set --file <pit-file>.".to_string());
         return Err(BridgeError::InvalidArgument(
             "pit file required (--file <path>)".to_string(),
+        ));
+    }
+    if !i_understand && !dry_run {
+        out.push("  REFUSED: repartitioning needs explicit confirmation.".to_string());
+        out.push("  Re-run with --i-understand (in the GUI: type REPARTITION).".to_string());
+        out.push("  Use --dry-run to validate the PIT and dump the current one only.".to_string());
+        return Err(BridgeError::InvalidArgument(
+            "--i-understand required to repartition (or --dry-run to inspect only)".to_string(),
         ));
     }
     let target_owned = target.to_string();
@@ -7553,8 +7577,16 @@ pub fn flow_odin_send_pit(target: &str, pit: &str, out: &mut Vec<String>) -> Res
             }
         }
     };
-    out.push(format!("  Target: {target}  PIT: {pit}"));
-    match crate::sam_download::odin_send_pit(&target, pit) {
+    out.push(format!(
+        "  Target: {target}  PIT: {pit}{}",
+        if dry_run { "  (dry-run)" } else { "" }
+    ));
+    let opts = crate::sam_download::OdinPitOptions {
+        dry_run,
+        i_understand,
+        ..crate::sam_download::OdinPitOptions::default()
+    };
+    match crate::sam_download::odin_send_pit_opts(&target, pit, &opts) {
         Ok(text) => {
             for line in text.lines() {
                 out.push(format!("  {line}"));

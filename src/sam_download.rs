@@ -1597,21 +1597,196 @@ pub fn odin_agent(target: &str) -> Result<String> {
     Ok(json!({"status": "closed"}).to_string())
 }
 
+/// Options for the PIT write (repartition) path.
+#[derive(Debug, Clone, Default)]
+pub struct OdinPitOptions {
+    /// Validate the input PIT, dump the device's current PIT and save the undo
+    /// copy, but never write and never repartition.
+    pub dry_run: bool,
+    /// Explicit acknowledgement. Required for a real write: a PIT that does
+    /// not match the device bricks it, and the unit is often the only way back.
+    pub i_understand: bool,
+    /// Do not save the device's current PIT. Only honoured together with
+    /// `i_understand`, so an unconfirmed run can never skip the undo copy.
+    pub no_backup: bool,
+    /// Directory receiving the pre-repartition PIT dump. Defaults to
+    /// `~/.cache/flashpilot/pit-backups` (never the cached-PIT directory the
+    /// GUI auto-selects for preflight).
+    pub backup_dir: Option<String>,
+}
+
+impl OdinPitOptions {
+    fn backup_dir(&self) -> std::path::PathBuf {
+        if let Some(d) = self.backup_dir.as_deref().filter(|d| !d.is_empty()) {
+            return std::path::PathBuf::from(d);
+        }
+        // Keep undo PITs out of the GUI's cached-PIT directory
+        // (~/.cache/flashpilot/pit), which is auto-selected for preflight:
+        // a dump from another phone must never be reused by accident.
+        match std::env::var_os("HOME").filter(|h| !h.is_empty()) {
+            Some(home) => std::path::PathBuf::from(home).join(".cache/flashpilot/pit-backups"),
+            None => std::path::PathBuf::from("flashpilot-odin-pit"),
+        }
+    }
+}
+
+/// Reject a PIT write before USB is touched when it is unconfirmed or asks to
+/// skip the undo copy without acknowledging the risk.
+fn validate_odin_pit_options(opts: &OdinPitOptions) -> Result<()> {
+    if !opts.dry_run && !opts.i_understand {
+        return Err(BridgeError::InvalidArgument(
+            "refusing to repartition without --i-understand: a PIT that does not match the \
+             device bricks it. Re-run with --i-understand, or --dry-run to inspect only"
+                .to_string(),
+        ));
+    }
+    if opts.no_backup && !opts.i_understand {
+        return Err(BridgeError::InvalidArgument(
+            "--no-backup requires --i-understand (the device PIT is the only way back)"
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validate the PIT file before it is ever sent: correct magic, sane size, a
+/// parseable entry table. `fail` findings abort; `warn` findings are surfaced
+/// but allowed (real firmware PITs are not always pristine).
+fn validate_input_pit(pit: &[u8]) -> Result<crate::pit::Health> {
+    if pit.len() < crate::pit::HEADER_SIZE {
+        return Err(BridgeError::InvalidArgument(format!(
+            "PIT too small ({} bytes, need at least {})",
+            pit.len(),
+            crate::pit::HEADER_SIZE
+        )));
+    }
+    if pit.len() > PIT_MAX_BYTES {
+        return Err(BridgeError::InvalidArgument(format!(
+            "PIT implausibly large ({} bytes, max {PIT_MAX_BYTES}); refusing to send garbage",
+            pit.len()
+        )));
+    }
+    let health = crate::pit::health(pit);
+    if health.verdict == "fail" {
+        let failures: Vec<String> = health
+            .findings
+            .iter()
+            .filter(|f| f.severity == "fail")
+            .map(|f| format!("{}: {}", f.code, f.message))
+            .collect();
+        return Err(BridgeError::InvalidArgument(format!(
+            "PIT rejected ({} failure(s)): {}",
+            failures.len(),
+            failures.join("; ")
+        )));
+    }
+    Ok(health)
+}
+
 /// Send the PIT to the device in its own session, then CLOSE THE LOOP:
 /// re-dump the device's PIT and hash-compare it against what was written.
 /// Heimdall pads the outgoing buffer to a 4096-byte multiple; the re-dump is
 /// compared over the unpadded length so padding differences never cause
 /// false failures. No other tool performs this verification automatically.
-pub fn odin_send_pit(target: &str, pit_file: &str) -> Result<String> {
+///
+/// Repartitioning is destructive and irreversible without the old table, so
+/// this path also:
+/// 1. refuses to touch USB without `--i-understand` (or `--dry-run`),
+/// 2. rejects empty / oversized / invalid PIT files before opening the device,
+/// 3. dumps the device's current PIT and saves it as an undo image (never
+///    overwriting an earlier one) before any write, and
+/// 4. returns the backup path so the caller can surface it.
+pub fn odin_send_pit_opts(
+    target: &str,
+    pit_file: &str,
+    opts: &OdinPitOptions,
+) -> Result<String> {
+    validate_odin_pit_options(opts)?;
     let pit = std::fs::read(pit_file).map_err(|e| format!("read pit: {e}"))?;
+    let new_health = validate_input_pit(&pit)?;
+    eprintln!("[pit] input PIT: {}", new_health.summary);
+    for f in new_health.findings.iter().filter(|f| f.severity == "warn") {
+        eprintln!("[pit] warning {}: {}", f.code, f.message);
+    }
+
     let dev = open_and_handshake(target).map_err(|e| e.to_string())?;
     eprintln!("[pit] handshake ok");
     begin_session_v2(&dev).map_err(|e| e.to_string())?;
     eprintln!("[pit] session ok");
+
+    // 1. Dump the current PIT and save an undo copy BEFORE writing anything.
+    eprintln!("[pit] dumping the device's current PIT (undo backup)...");
+    let current = dev
+        .dump_pit()
+        .map_err(|e| format!("current PIT dump failed: {e}"))?;
+    if current.is_empty() {
+        let _ = end_session_v2(&dev);
+        return Err(BridgeError::Internal(
+            "device returned an empty PIT; refusing to repartition without a restorable backup"
+                .to_string(),
+        ));
+    }
+    let current_health = crate::pit::health(&current);
+    eprintln!("[pit] current PIT: {}", current_health.summary);
+    if current_health.verdict == "fail" {
+        eprintln!(
+            "[pit] warning: the current PIT does not validate; its raw bytes are still saved"
+        );
+    }
+
+    let mut backup_path: Option<String> = None;
+    if opts.no_backup {
+        eprintln!("[pit] --no-backup: the current PIT was NOT saved (--i-understand acknowledged)");
+    } else {
+        let dir = opts.backup_dir();
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let name = format!("pit-before-repartition-{stamp}.pit");
+        match crate::mtk_da::save_unique_image(&dir, &name, &current) {
+            Ok(path) => {
+                eprintln!("[pit] current PIT saved to {path}");
+                backup_path = Some(path);
+            }
+            Err(e) => {
+                let _ = end_session_v2(&dev);
+                return Err(BridgeError::Io(format!(
+                    "refusing to repartition: could not save the current PIT ({e})"
+                )));
+            }
+        }
+    }
+
+    if opts.dry_run {
+        if let Err(e) = end_session_v2(&dev) {
+            eprintln!("[pit] end_session warning (non-fatal): {e}");
+        }
+        eprintln!("[pit] dry-run: no PIT was written");
+        return Ok(json!({
+            "dry_run": true,
+            "written": false,
+            "input": {
+                "bytes": pit.len(),
+                "verdict": new_health.verdict,
+                "model": new_health.stats.model,
+                "entries": new_health.stats.parsed_count,
+            },
+            "current": {
+                "bytes": current.len(),
+                "verdict": current_health.verdict,
+                "model": current_health.stats.model,
+                "entries": current_health.stats.parsed_count,
+            },
+            "backup": backup_path,
+        })
+        .to_string());
+    }
+
+    // 2. Write, then verify by re-dumping.
     send_pit(&dev, &pit, 15).map_err(|e| e.to_string())?;
     eprintln!("[pit] pit send ok, {} bytes", pit.len());
 
-    // Post-write verification: re-dump from the device and compare.
     eprintln!("[pit] verifying: re-dumping device PIT...");
     let redump = dev.dump_pit().unwrap_or_default();
     let n = pit.len().min(redump.len());
@@ -1632,9 +1807,13 @@ pub fn odin_send_pit(target: &str, pit_file: &str) -> Result<String> {
         eprintln!("[pit] end_session warning (non-fatal): {e}");
     }
     Ok(json!({
+        "dry_run": false,
+        "written": true,
         "sent": pit.len(),
         "redump": redump.len(),
         "verified": verified,
+        "backup": backup_path,
+        "model": new_health.stats.model,
     })
     .to_string())
 }
@@ -2271,6 +2450,91 @@ mod tests {
     fn find_pit_entry_rejects_truncated_pit() {
         let pit = make_pit(2);
         assert!(find_pit_entry(&pit[..20], "partition0").is_err());
+    }
+
+    #[test]
+    fn pit_write_refuses_without_confirmation() {
+        // A real write must never start on a bare CLI call.
+        let err = validate_odin_pit_options(&OdinPitOptions::default()).unwrap_err();
+        assert!(err.to_string().contains("--i-understand"), "{err}");
+        // Dry-run is read-only, so it needs no confirmation.
+        assert!(validate_odin_pit_options(&OdinPitOptions {
+            dry_run: true,
+            ..OdinPitOptions::default()
+        })
+        .is_ok());
+        // A confirmed write is allowed.
+        assert!(validate_odin_pit_options(&OdinPitOptions {
+            i_understand: true,
+            ..OdinPitOptions::default()
+        })
+        .is_ok());
+    }
+
+    #[test]
+    fn pit_write_rejects_skipping_backup_without_confirmation() {
+        let err = validate_odin_pit_options(&OdinPitOptions {
+            dry_run: true,
+            no_backup: true,
+            ..OdinPitOptions::default()
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("--no-backup"), "{err}");
+    }
+
+    #[test]
+    fn pit_input_validation_rejects_garbage_before_usb() {
+        // Too short.
+        assert!(validate_input_pit(&[]).is_err());
+        assert!(validate_input_pit(&[0u8; 8]).is_err());
+        // Right size, wrong magic.
+        let mut bad = make_pit(2);
+        bad[0..4].copy_from_slice(&0xdead_beefu32.to_le_bytes());
+        assert!(validate_input_pit(&bad).is_err());
+        // Implausibly large (past the legal PIT ceiling).
+        let huge = vec![0u8; PIT_MAX_BYTES + 1];
+        assert!(validate_input_pit(&huge).is_err());
+        // A well-formed PIT passes.
+        let mut good = vec![0u8; 28];
+        good[0..4].copy_from_slice(&0x12349876u32.to_le_bytes());
+        good[4..8].copy_from_slice(&2u32.to_le_bytes());
+        for i in 0..2u32 {
+            let mut e = vec![0u8; 132];
+            e[0..4].copy_from_slice(&1u32.to_le_bytes());
+            e[4..8].copy_from_slice(&0x50u32.to_le_bytes());
+            e[8..12].copy_from_slice(&(i + 1).to_le_bytes()); // nonzero identifier
+            e[20..24].copy_from_slice(&(i * 8).to_le_bytes()); // start block
+            e[24..28].copy_from_slice(&8u32.to_le_bytes()); // 8 blocks, no overlap
+            let name = format!("partition{i}");
+            e[36..36 + name.len()].copy_from_slice(name.as_bytes());
+            good.extend_from_slice(&e);
+        }
+        let health = validate_input_pit(&good).unwrap();
+        assert_eq!(health.stats.parsed_count, 2);
+    }
+
+    #[test]
+    fn pit_backup_dir_defaults_to_cache_and_honours_override() {
+        let default = OdinPitOptions::default().backup_dir();
+        if std::env::var_os("HOME").is_some_and(|h| !h.is_empty()) {
+            assert!(
+                default.ends_with("flashpilot/pit-backups"),
+                "unexpected default: {}",
+                default.display()
+            );
+            // Never inside the cache dir the GUI auto-selects.
+            assert!(!default.ends_with("flashpilot/pit"));
+        } else {
+            assert_eq!(default, std::path::PathBuf::from("flashpilot-odin-pit"));
+        }
+        let opts = OdinPitOptions {
+            backup_dir: Some("/tmp/pit-backups".to_string()),
+            ..OdinPitOptions::default()
+        };
+        assert_eq!(
+            opts.backup_dir(),
+            std::path::PathBuf::from("/tmp/pit-backups")
+        );
     }
 
     #[test]

@@ -185,7 +185,7 @@ fn main() {
         eprintln!("  odin-info <t> <pit>    show partition info from PIT");
         eprintln!("  odin-model <t>         get device model string");
         eprintln!("  odin-flash <t> <pit> <partition> <image>  flash single partition");
-        eprintln!("  odin-send-pit <t> <pit>  send PIT to device");
+        eprintln!("  odin-send-pit <t> <pit> --i-understand [--dry-run] [--no-backup] [--backup <dir>]  repartition (backup first)");
         eprintln!(
             "  odin-flash-multi <t> <pit> <reboot> <part=file>...  flash multiple partitions"
         );
@@ -1944,10 +1944,38 @@ fn main() {
         }
         "odin-send-pit" => {
             if args.len() < 4 {
-                eprintln!("usage: flashpilot-bridge odin-send-pit <target> <pit_file>");
+                eprintln!(
+                    "usage: flashpilot-bridge odin-send-pit <target> <pit_file> \
+                     [--i-understand] [--dry-run] [--no-backup] [--backup <dir>]"
+                );
                 exit(2);
             }
-            sam_download::odin_send_pit(&args[2], &args[3])
+            let mut pit_opts = sam_download::OdinPitOptions::default();
+            let mut i = 4;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--i-understand" => pit_opts.i_understand = true,
+                    "--dry-run" => pit_opts.dry_run = true,
+                    "--no-backup" => pit_opts.no_backup = true,
+                    "--backup" => {
+                        i += 1;
+                        if i >= args.len() {
+                            eprintln!("error: --backup needs a directory");
+                            exit(2);
+                        }
+                        pit_opts.backup_dir = Some(args[i].clone());
+                    }
+                    other => {
+                        eprintln!(
+                            "error: unknown option '{other}' (expected --i-understand, --dry-run, \
+                             --no-backup, --backup <dir>)"
+                        );
+                        exit(2);
+                    }
+                }
+                i += 1;
+            }
+            sam_download::odin_send_pit_opts(&args[2], &args[3], &pit_opts)
         }
         "usb-claim-test" => {
             if args.len() < 3 {

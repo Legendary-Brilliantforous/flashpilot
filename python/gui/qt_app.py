@@ -6611,7 +6611,29 @@ class FlashPilotWindow(
 
     def _confirm_flash_action(self, label, method, extra):
         """Confirm any device-writing operation before it runs, then dispatch
-        through the Odin advanced-flow runner."""
+        through the Odin advanced-flow runner.
+
+        PIT repartitioning is irreversible without the old table, so it gets a
+        stronger gate: the user must type REPARTITION, and the confirmation is
+        passed to the Rust flow as --i-understand (which also saves the
+        device's current PIT before writing)."""
+        if method == "odin_send_pit":
+            self._confirm_overlay(
+                "Re-partition (PIT)",
+                "This REPLACES the device's partition table with the selected PIT "
+                "file.\n\nA PIT that does not match this exact model BRICKS the "
+                "device. FlashPilot saves the current PIT before writing, but "
+                "recovery still needs the right firmware.\n\nOnly continue if the "
+                "PIT came from THIS model's firmware.",
+                confirm_label="Re-partition",
+                on_confirm=lambda: self._run_ops_flow(
+                    "Flash Firmware", "Download mode", method, label,
+                    extra_ctx={"i_understand": True},
+                ),
+                chip="odin",
+                require_phrase="REPARTITION",
+            )
+            return
         self._confirm_overlay(
             label,
             f"{extra}\n\n"
@@ -6623,10 +6645,14 @@ class FlashPilotWindow(
             ),
         )
 
-    def _confirm_overlay(self, title, text, confirm_label, on_confirm, chip=None):
+    def _confirm_overlay(self, title, text, confirm_label, on_confirm, chip=None,
+                         require_phrase=None):
         """Big centered confirmation — same UX as beta/update dialogs (620px,
         draggable, high-contrast, X to close). Color is chip-based so flashing
-        vs high-risk operations are instantly distinguishable."""
+        vs high-risk operations are instantly distinguishable.
+
+        ``require_phrase`` asks the user to type that exact phrase before the
+        confirm button enables — used for irreversible repartitioning."""
         # Chip → pill + gradient (base on chip)
         chip_map = {
             "mtk": ("MTK", ("#f59e0b", "#ea580c")),
@@ -6743,6 +6769,17 @@ class FlashPilotWindow(
         m.setTextFormat(Qt.TextFormat.PlainText)
         v.addWidget(m)
 
+        type_edit = None
+        if require_phrase:
+            te = QLineEdit()
+            te.setPlaceholderText(self.tr("Type “{0}” to enable").format(require_phrase))
+            te.setStyleSheet(
+                f"QLineEdit {{ background:{C['inset']}; border:1px solid {C['border']}; "
+                "border-radius:8px; padding:6px 10px; color:#f8fafc; }}"
+            )
+            v.addWidget(te)
+            type_edit = te
+
         btns = QHBoxLayout()
         btns.setSpacing(12)
 
@@ -6757,10 +6794,21 @@ class FlashPilotWindow(
             f"QPushButton {{ color: #ffffff; background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 {grad[0]}, stop:1 {grad[1]});"
             " border: none; border-radius: 9px; padding: 10px 18px; font-weight: 900; font-size: 13px; }"
             f"QPushButton:hover {{ background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 {grad[1]}, stop:1 {grad[0]}); }}"
+            "QPushButton:disabled { background: #334155; color: #94a3b8; }"
         )
         ok.setCursor(Qt.CursorShape.PointingHandCursor)
         ok.setMinimumWidth(180)
         ok.setFocus()
+
+        if type_edit is not None:
+            ok.setEnabled(False)
+
+            def _recheck_phrase(*_):
+                ok.setEnabled(
+                    type_edit.text().strip().upper() == require_phrase.upper())
+
+            type_edit.textChanged.connect(_recheck_phrase)
+            type_edit.setFocus()
 
         def close():
             overlay.hide()
@@ -13702,14 +13750,21 @@ class FlashPilotWindow(
         return False
 
     def _run_ops_flow(self, job, mode, method, label, device_key=None,
-                      feature=None):
+                      feature=None, extra_ctx=None):
         """Run a Samsung Operations flow directly from its button - no
         job/mode/method dropdowns, each operation is its own button.
         ``device_key`` pins the run to one phone (None = ambient/legacy);
         other phones may run operations in parallel.
         ``feature`` is the experimental feature id when the caller came
         through the ownership overlay; only a matching per-run token sets
-           ctx['experimental_ack'] (no cross-feature bleed, no stale auth)."""
+           ctx['experimental_ack'] (no cross-feature bleed, no stale auth).
+        ``extra_ctx`` adds per-run keys (e.g. the typed PIT confirmation)."""
+        if method == "odin_send_pit" and not (extra_ctx or {}).get("i_understand"):
+            # Any entry path (generic flow browser, chip pages) must go through
+            # the same typed-phrase gate as the Samsung page button; the Rust
+            # flow would refuse anyway, but the user gets a clear prompt.
+            self._confirm_flash_action(label, method, "")
+            return
         if device_key is None:
             picked = self._pick_device(job, mode)
             if picked == "__cancelled__":
@@ -13824,7 +13879,7 @@ class FlashPilotWindow(
         self._ui.line.emit(f"\n>>> started: {label}")
 
         def work():
-            ctx = {}
+            ctx = dict(extra_ctx or {})
             dev_tag = f"[{device_key}] " if device_key else ""
             job_tag = f"[{flux.job_id}] " if flux else ""
             if device_key:

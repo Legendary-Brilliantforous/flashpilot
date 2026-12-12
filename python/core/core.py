@@ -137,6 +137,13 @@ class _RustFlow:
             dpc = (ctx.get("dpc") or "").strip()
             if dpc:
                 args += ["--dpc", dpc]
+            # Destructive PIT repartition: the confirmation phrase the user
+            # typed in the GUI travels as --i-understand so the Rust flow can
+            # refuse an unconfirmed write. Dry-run is read-only.
+            if ctx.get("i_understand"):
+                args.append("--i-understand")
+            if ctx.get("dry_run"):
+                args.append("--dry-run")
         proc = subprocess.Popen(
             [bridge.BRIDGE] + args,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,

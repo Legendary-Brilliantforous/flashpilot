@@ -1338,9 +1338,22 @@ def select_flash_engine(has_pit=False, is_samsung=True):
     return "odin4"       # Fallback to odin4 for complex tar multi-archive parsing
 
 
-def odin_send_pit(target, pit_file, timeout=120):
-    """Send a PIT to the device (repartition / re-map partitions)."""
-    return _run(["odin-send-pit", target, pit_file], timeout=timeout)
+def odin_send_pit(target, pit_file, timeout=120, i_understand=False,
+                  dry_run=False, backup_dir=None):
+    """Repartition with a PIT.
+
+    A real write requires ``i_understand=True`` (the Rust side refuses
+    otherwise) and always saves the device's current PIT first;
+    ``dry_run=True`` validates the PIT and dumps the current one without
+    writing. ``backup_dir`` overrides the undo-image directory."""
+    args = ["odin-send-pit", target, pit_file]
+    if dry_run:
+        args.append("--dry-run")
+    if i_understand:
+        args.append("--i-understand")
+    if backup_dir:
+        args += ["--backup", str(backup_dir)]
+    return _run(args, timeout=timeout)
 
 
 def has_adb():

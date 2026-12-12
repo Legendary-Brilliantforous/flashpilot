@@ -124,7 +124,7 @@ firmware, never bundle a vendor EXE.
 | SPL patch hardware-unverified | Advertised operation may fail on secured devices | M |
 | 49 SPD catalogue rows unimported | iTel-heavy list understates coverage | S |
 | No SPD-specific NV/IMEI writer | IMEI work depends on shared helpers | M |
-| Write-PIT safety | One bad PIT can hard-brick | S/M |
+| Write-PIT safety | ~~One bad PIT can hard-brick~~ — undo image + typed confirmation added | S/M |
 | No SPD 5G (T7xx) validation | Newer Unisoc parts may need a different FDL stage | M |
 
 ## 7. Recommendations
@@ -132,7 +132,11 @@ firmware, never bundle a vendor EXE.
 1. Import the remaining 49 SPD rows (mostly iTel A12–A60 / Vision / S-series).
 2. Validate SPL patch on a secured SC9863A device before promoting it from
    `partial`.
-3. Add PIT backup + double confirmation around `odin-send-pit`.
+3. ~~Add PIT backup + double confirmation around `odin-send-pit`.~~ **Done:**
+   the current PIT is dumped and saved (never overwriting an earlier copy)
+   before any write, `--i-understand` is required (typed `REPARTITION` in the
+   GUI), `--dry-run` inspects only, and the input PIT is validated against the
+   28-byte header / entry table before USB is opened.
 4. Add a SPD NV/IMEI writer behind the existing token gate and audit log.
 5. Add SPD 5G (T7xx) to the FDL matrix once a device is available.
 

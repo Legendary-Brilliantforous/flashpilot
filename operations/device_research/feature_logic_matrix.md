@@ -134,7 +134,7 @@ handshake, NVRAM backup via `SP_META_*` semantics.
 | `odin-connect` | connect in Odin download mode | wired |
 | `odin-info` | bootloader/PDA/CSC versions | wired |
 | `odin-pit` / `odin-pit-mtk` | read PIT (Qualcomm/Exynos and MTK) | wired |
-| `odin-send-pit` | write PIT | partial — destructive, confirmation-gated |
+| `odin-send-pit` | write PIT | implemented — `--i-understand` required, current PIT saved as an undo image first, `--dry-run`, input validated, read-back verified |
 | `odin-flash` | flash a tar | wired |
 | `odin-flash-tar` | flash an explicit tar | wired |
 | `odin-flash-multi` | multi-file flash (BL/AP/CP/CSC) | wired |
