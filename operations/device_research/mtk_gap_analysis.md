@@ -256,7 +256,7 @@ must not be mixed.
 | Exploit | kamakiri2 line-coding overflow → `brom_register_access` (0xDA) → arbitrary RAM RW | `src/mtk_exploit.rs:250-377`, `src/mtk.rs:501-560` |
 | Payload/DA | `SEND_DA` (0xD7) with checksum + optional SLA, `JUMP_DA` (0xD5) | `src/mtk.rs:478-495`, `src/mtk_da.rs:292-313` |
 | DA containers | native V5/V6 parse, 50 + 9 entries, `0xC0` loader sync | `src/mtk_daloader.rs:80-171`, `src/mtk_da.rs:1389-1503` |
-| SLA | RSA signing with 37 keys, triggered by `0x1D0D` in `send_da` | `src/mtk_sla.rs:16-61`, `src/mtk_sla_keys.rs:11`, `src/mtk.rs:433-495` |
+| SLA | RSA signing with 36 keys, triggered by `0x1D0D` in `send_da` | `src/mtk_sla.rs`, `src/mtk_sla_keys.rs`, `src/mtk.rs` (`handle_sla`) |
 
 ---
 
@@ -353,14 +353,14 @@ Two FlashPilot defects found while comparing:
 
 | | Pointer overwrite | FlashPilot |
 |---|---|---|
-| SLA handling in code | **none** — no `0xE3`, no keys, no `0x1D0D` handling | full: `0xE3` challenge/response, 37 RSA keys, `customized_sign`, word-swapped PKCS#1 v1.5 (`mtk_sla.rs:16-56`, `mtk_sla_keys.rs:11`) |
+| SLA handling in code | **none** — no `0xE3`, no keys, no `0x1D0D` handling | full: `0xE3` challenge/response, 36 RSA keys, `customized_sign`, word-swapped PKCS#1 v1.5 (`mtk_sla.rs`, `mtk_sla_keys.rs`) |
 | How it avoids SLA | the exploit bypasses the auth check entirely; `send_da` only inspects the 2-byte status | `send_da` intercepts status `0x1D0D` and runs `handle_sla` inline (`mtk.rs:485-490`) |
 | Robustness | n/a | challenge length capped at 4096 to stop a hostile BROM forcing a 4 GiB alloc (`mtk.rs:450-452`); `0x7017` treated as already-authenticated (`mtk.rs:438-441`) |
 
 **FlashPilot is clearly ahead here.** The pointer-overwrite path only works on
 chips its exploit covers; on any SoC outside its 33-entry table it cannot
 authenticate at all, whereas FlashPilot can fall back to a real SLA signature.
-Conversely, it never needs a leaked key — the 37 keys are a legal/ethical
+Conversely, it never needs a leaked key — the 36 keys are a legal/ethical
 liability FlashPilot carries and the other technique avoids.
 
 ### 4.6 Capabilities the pointer-overwrite path has that FlashPilot does not
@@ -387,7 +387,7 @@ liability FlashPilot carries and the other technique avoids.
 
 ### 4.7 What FlashPilot does better
 
-1. **Real SLA implementation** with 37 keys and a hardened challenge path
+1. **Real SLA implementation** with 36 keys and a hardened challenge path
    (§4.5).
 2. **Arbitrary RAM read/write** after the exploit (`ram_read`/`ram_write`,
    `mtk_exploit.rs:304-358`), enabling preloader dumping on protected devices.
@@ -446,7 +446,7 @@ Worth flagging because they make the engine look more complete than it is:
 FlashPilot: `src/mtk.rs:8-52,122-127,175-182,254-274,302-324,328-361,
 366-383,389-429,433-495,501-560,565-585,599-681,720-733,737-801,803-837` ·
 `src/mtk_exploit.rs:26-94,98-164,190-243,250-377,393-437,441-534,539-581,
-583-735,751-824` · `src/mtk_sla.rs:16-61` · `src/mtk_sla_keys.rs:11-48` ·
+583-735,751-824` · `src/mtk_sla.rs` · `src/mtk_sla_keys.rs` ·
 `src/mtk_daloader.rs:58-171,174-255` ·
 `src/mtk_da.rs:292-313,1355-1375,1389-1503,1660-1720,1798-1860,1863-1889,
 1963-1970` · `src/flows.rs:81-82,145,2035,2136-2171,4074-4081,4102-4140,

@@ -58,6 +58,7 @@ BROM exploit, DA upload, scatter-driven flash, FRP, partition work.
 | `mtk-detect` | list MTK devices (BROM/preloader/DA) | wired |
 | `mtk-detect-extended` | extended detection (mode + identity) | wired |
 | `mtk-payload-check` | verify bundled BROM payloads resolve | wired |
+| `mtk-sla-keys` | SLA key inventory (vendor, DA codes, provenance, fingerprint; `MTK_SLA_KEY_POLICY=sourced` gates the 32 codename-only keys) | wired |
 | `mtk-da-upload` | upload Download Agent | wired |
 | `mtk-scatter` | parse scatter file | wired |
 | `mtk-flash` | flash firmware from scatter | wired |

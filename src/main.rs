@@ -71,6 +71,7 @@ fn main() {
         eprintln!(
             "  mtk-payload-check      show which bypass_utility payloads are installed (no device)"
         );
+        eprintln!("  mtk-sla-keys           BROM SLA key inventory: vendor, DA codes, provenance, fingerprints (JSON)");
         eprintln!("  mtk-brom-dump <t> <out>  run the bypass and save the BootROM if the payload offers one");
         eprintln!(
             "  mtk-bypass-sweep <t> <payload> <var1_hex> <count> [watchdog] [payload_addr] [uart]  sweep var_1 for an unknown SoC"
@@ -233,6 +234,7 @@ fn main() {
         }
         "mtk-detect" => mtk::detect_mtk(),
         "mtk-payload-check" => Ok(mtk_exploit::payload_check()),
+        "mtk-sla-keys" => Ok(mtk_sla_keys::inventory_json()),
         "mtk-brom-dump" => {
             if args.len() < 4 {
                 eprintln!("usage: flashpilot-bridge mtk-brom-dump <target> <out_file>");

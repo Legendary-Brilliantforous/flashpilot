@@ -123,6 +123,23 @@
   Nothing now reports unlock, FRP or ADB success without doing the work.
   **Not hardware-verified — EXPERIMENTAL.**
 
+### MTK / BROM — SLA key provenance and policy
+- The 36 bundled SLA keys were audited against mtkclient's `sla_keys.py`:
+  **all 36 values match**, and upstream's per-key `vendor` / DA-code metadata
+  is restored (the previous copy dropped it). Each key now records
+  `artifact` provenance (4 keys traceable to a named vendor file/tool) or
+  `codename` (32 keys where only a vendor codename is known).
+- New `mtk-sla-keys` CLI prints the inventory as JSON: name, vendor, DA codes,
+  provenance, bit size, per-key SHA-256, corpus fingerprint and the active
+  policy — no device needed.
+- `MTK_SLA_KEY_POLICY=sourced` (aliases `artifact`, `strict`) restricts SLA to
+  the four artifact-sourced keys for operators who cannot accept the
+  codename-only keys. The default still tries every key, preserving device
+  support; the policy only ever narrows the set.
+- The corpus fingerprint is pinned in a test (`corpus_fingerprint_is_pinned`),
+  so key values cannot change silently without updating the audit.
+  Full analysis: `operations/device_research/mtk_sla_keys.md`.
+
 ### Rockchip — MaskROM / loader engine (new)
 - **RockUSB transport.** New `src/rockchip.rs` speaks the CBW/CSW protocol
   directly: `READ_FLASH_ID`, `READ_FLASH_INFO`, `READ_CHIP_INFO`,

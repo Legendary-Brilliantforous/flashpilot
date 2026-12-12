@@ -557,8 +557,11 @@ impl BromSession {
 
     /// Real BROM SLA (0xE3) challenge-response. Returns Ok(()) once a key
     /// produces an accepted signature (mtkclient `handle_sla`, isbrom=True).
+    ///
+    /// The key list follows `MTK_SLA_KEY_POLICY`: default = every bundled key;
+    /// `sourced` = only the four artifact-sourced keys.
     pub fn handle_sla(&self) -> std::result::Result<(), String> {
-        for key in crate::mtk_sla_keys::BROM_SLA_KEYS {
+        for key in crate::mtk_sla_keys::active_keys() {
             self.echo(0xE3)?;
             let status = self.read_exact(2, Duration::from_secs(2))?;
             let status = u16::from_be_bytes([status[0], status[1]]);
