@@ -13,6 +13,10 @@ is still missing. Read-only review of `src/usb/`; no device was touched.
 - Classification is **interface-aware**: VID/PID tables give the vendor and
   stage, and descriptor classes (ADB 255/66/1, MTP class 6, HID class 3)
   disambiguate the rest.
+- A device that is present but not openable is **reported, not dropped**: rows
+  carry `open_error: "permission-denied" | "busy"` (§3.1), so the GUI can say
+  "no access" and pull the fix from `setup-check` instead of a bare
+  "no device".
 - The remaining gaps are descriptor-level quirks (port reset before enumerate)
   and the fact that the PID table is only as good as the pairs actually
   observed.
@@ -107,6 +111,24 @@ Mode labels emitted by `mode_hint` / `classify_mode`:
 5. **Hotplug / re-enumeration** — the bridge is re-invoked after a reset or
    exploit; the caller re-scans rather than holding a stale handle.
 
+### 3.1 Access errors (`open_error`)
+
+`collect_devices` never drops a device it could not open — a failed `open()`
+maps through `open_error_reason` (`src/usb/mod.rs`) and the row carries the
+reason, with the string descriptors left empty:
+
+| `open_error` | libusb error | Meaning | Fix surfaced by the GUI |
+|---|---|---|---|
+| `permission-denied` | `Error::Access` | No udev rule for the VID, or the user is not in the rules' group | `setup-check` problems (udev / plugdev) in the no-device coach; "Access: permission denied" line in the descriptor dump |
+| `busy` | `Error::Busy` | Another driver (cdc_acm, ModemManager) holds the interface | "Access: held by another driver" line + `systemctl stop ModemManager` hint |
+| *(absent)* | anything else | Not an access problem — the row just looks like a normal scan entry | — |
+
+`setup-check` (`src/sam_setup.rs`, wrapped by `bridge.setup_check()`) diagnoses
+the standing causes — missing udev rules per VID, stale `plugdev` membership,
+ModemManager holding download mode, absent usbmuxd — and the no-device coach
+(`_coach_no_device`) prints its `udev-*` / `group-membership-*` problems with
+their fixes whenever a flow fails for lack of a device.
+
 ---
 
 ## 4. Gaps
@@ -116,15 +138,18 @@ Mode labels emitted by `mode_hint` / `classify_mode`:
 | No port-reset retry on enumeration failure | Some devices only appear after a `usb_reset` | S |
 | PID table only as good as observed pairs | Unknown PIDs fall to vendor-only labels | S (ongoing) |
 | No USB descriptor quirk database | Devices with malformed descriptors can misclassify | M |
-| No permission preflight in the GUI | A missing udev rule surfaces as "no device" rather than "no access" | S |
+| ~~No permission preflight in the GUI~~ | ~~A missing udev rule surfaces as "no device" rather than "no access"~~ — **done**: `open_error` in detection + setup-check surfaced | S |
 | Multi-device ambiguity | `find_mtk_dev("auto")` refuses an ambiguous bus (good) but the GUI has no picker | M |
 
 ## 5. Recommendations
 
 1. **Fall back to a port reset and re-enumerate** when a scan finds nothing and
    a device was previously present.
-2. **Surface permission errors** distinctly from "no device" — check the udev
-   rule for the VID before reporting absence.
+2. ~~**Surface permission errors** distinctly from "no device" — check the udev
+   rule for the VID before reporting absence.~~ **Done.** Detection rows carry
+   `open_error` (§3.1), `setup-check` is reachable from Python
+   (`bridge.setup_check()`), and the no-device coach prints the udev/plugdev
+   fixes instead of leaving "no device" unexplained.
 3. **Add a device picker** for the ambiguous-bus case instead of refusing.
 4. **Keep collecting observed VID/PID pairs** into the table; every pair should
    carry a comment naming the device it was observed on.
@@ -134,5 +159,5 @@ Mode labels emitted by `mode_hint` / `classify_mode`:
 ## 6. Conclusion
 
 Detection is comprehensive for the transports FlashPilot implements. The
-remaining work is error-path polish (permissions, reset-and-retry, ambiguous
-bus), not new protocol coverage.
+remaining work is error-path polish (reset-and-retry, ambiguous bus), not new
+protocol coverage; the permission path is closed end to end.

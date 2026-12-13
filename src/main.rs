@@ -700,13 +700,16 @@ fn main() {
         }
         "mtk-exploit" => {
             if args.len() < 4 {
-                eprintln!("usage: flashpilot-bridge mtk-exploit <target> <type> [payload_file]");
+                eprintln!("usage: flashpilot-bridge mtk-exploit <target> <type> [arg]");
                 eprintln!("  types:");
                 eprintln!(
                     "    mtk_bypass     handshake + kamakiri2 + dump+patch preloader (recommended)"
                 );
                 eprintln!("    kamakiri2      run the CVE-2020-11152 linecoding exploit only");
-                eprintln!("    dump_preloader handshake + dump preloader from RAM");
+                eprintln!(
+                    "    dump_preloader handshake + dump preloader from RAM (optional output"
+                );
+                eprintln!("                   file, default preloader.bin)");
                 eprintln!("    patch_da       patch a DA/preloader file in place (payload_file)");
                 eprintln!("                   optional 3rd arg: da1 (default) | da2 | parse");
                 eprintln!(
@@ -764,7 +767,18 @@ fn main() {
                         "kamakiri2/custom requires a payload_file".to_string(),
                     )),
                 },
-                _ => mtk_exploit::brom_bypass(&args[2]),
+                "dump_preloader" => {
+                    let res = mtk_exploit::brom_dump_preloader(
+                        &args[2],
+                        payload, // optional output file
+                    );
+                    if let Ok(report) = &res {
+                        println!("{report}");
+                    }
+                    res
+                }
+                "mtk_bypass" => mtk_exploit::brom_bypass(&args[2]),
+                _ => Err(mtk_exploit::unknown_type_error(&args[3])),
             }
         }
         "qcom-detect" => {

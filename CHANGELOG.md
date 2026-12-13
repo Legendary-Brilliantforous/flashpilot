@@ -222,6 +222,29 @@
 
 ## 1.2.4 (Advisor: Markdown, auto-suggest, named sessions, expanded RAG)
 
+### Device detection — "no access" is no longer "no device"
+- Devices that are on the bus but cannot be opened now say so: detection rows
+  carry `open_error` (`permission-denied` for a missing udev rule or plugdev
+  membership, `busy` when another driver such as ModemManager holds the
+  interface). The USB descriptor dump annotates these rows with the actual
+  access problem instead of showing silent empty strings.
+- The no-device coach runs the Rust `setup-check` diagnostic and prints the
+  udev-rule and plugdev problems (with their fixes) whenever an operation fails
+  for lack of a device, so a permissions issue no longer reads as "nothing
+  connected".
+- `bridge.setup_check()` exposes the `setup-check` report to the Python layer.
+
+### MTK / BROM — mtk-exploit dispatch honesty
+- `mtk-exploit <target> dump_preloader` is now the preloader RAM dump the help
+  text always advertised: it handshakes, reads the preloader at `0x200000` and
+  writes it to a file (`preloader.bin` by default). It previously fell through
+  to the full bypass+patch path, i.e. the documented dump never ran.
+- Unknown exploit types are rejected with an error naming the valid types
+  (`mtk_bypass | kamakiri2 | custom | dump_preloader | patch_da`) instead of
+  silently running `mtk_bypass`.
+- A dump on a protected chip reports that the BROM refused the reads and points
+  at `mtk-exploit <target> mtk_bypass` first — no silent no-op.
+
 ### Device detection & battery/network diagnostics (read-only, ADB)
 - Apple (VID 0x05ac) devices are kept out of the generic-Android bucket, so the
   USB mode badge no longer mislabels an iPhone as "ANDROID DEVICE - …".

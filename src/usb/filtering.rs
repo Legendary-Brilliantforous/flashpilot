@@ -637,6 +637,7 @@ mod tests {
             product: product.map(|s| s.to_string()),
             manufacturer: None,
             serial: None,
+            open_error: None,
             interfaces,
             is_samsung: vid == 0x04E8,
             configs: 1,

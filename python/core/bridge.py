@@ -391,6 +391,20 @@ def detect_all():
     return json.loads(_run(["detect-all"]))
 
 
+def setup_check(with_apple=False):
+    """Diagnose the USB access setup: udev rules, plugdev membership,
+    ModemManager and (with ``with_apple``) usbmuxd for Apple work.
+
+    Returns the Rust ``setup-check`` report:
+    ``{"ok": bool, "problems": [{"issue", "detail", "fix"}]}``. A device that
+    detection lists with ``open_error`` set is exactly what this diagnoses:
+    present on the bus, but not openable by this user. Raises when the bridge
+    itself fails.
+    """
+    args = ["setup-check", "--apple"] if with_apple else ["setup-check"]
+    return json.loads(_run(args))
+
+
 def flow_list():
     """The Rust flow registry — every flow (key, label, job, mode) the app
     supports. The engine's source of truth under the "everything except the

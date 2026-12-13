@@ -2055,6 +2055,7 @@ mod tests {
             product: None,
             manufacturer: None,
             serial: None,
+            open_error: None,
             interfaces: vec![],
             is_samsung: false,
             configs: 1,

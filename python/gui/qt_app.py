@@ -1047,6 +1047,20 @@ def _fmt_usb_full(d):
         extras.append(f"bcdDev={v>>8}.{v&0xFF:x}")
     if extras:
         lines.append(f"  Detection    : {'  '.join(extras)}")
+    # An unopenable device is a real device, not a missing one: say what
+    # blocks the open so "no access" never reads as "no device".
+    open_error = d.get("open_error")
+    if open_error == "permission-denied":
+        lines.append(
+            "  Access       : permission denied — no udev rule or plugdev"
+            " membership for this user (reinstall the .deb or run"
+            " setup-check, then replug)"
+        )
+    elif open_error == "busy":
+        lines.append(
+            "  Access       : held by another driver (cdc_acm /"
+            " ModemManager) — try `sudo systemctl stop ModemManager`"
+        )
     for i in d.get("interfaces", []):
         eps = i.get("endpoints", [])
         ep_str = " ".join(
@@ -14032,6 +14046,27 @@ class FlashPilotWindow(
         self._ui.line.emit(
             "  If it is already in the right mode, press F5 to re-scan USB."
         )
+        # A phone can be on the bus yet invisible to operations: a missing
+        # udev rule or a stale plugdev membership makes every open fail. The
+        # Rust setup-check diagnoses exactly that; surface it here so the fix
+        # lands in the same transcript as the "no device" report.
+        try:
+            report = bridge.setup_check()
+        except Exception as e:  # noqa: BLE001 - diagnostic only, never fatal
+            self._ui.line.emit(f"  [setup] access preflight skipped: {e}")
+            report = None
+        problems = (report or {}).get("problems") or []
+        access = [
+            p for p in problems
+            if str(p.get("issue", "")).startswith(("udev-", "group-membership"))
+        ]
+        if access:
+            self._ui.line.emit(
+                "  [setup] a device may be connected but not accessible to this user:"
+            )
+            for p in access:
+                self._ui.line.emit(f"    - {p.get('detail', '')}")
+                self._ui.line.emit(f"      fix: {p.get('fix', '')}")
 
     def _emit_flow_error(self, label, e, mode=None):
         """Render a failed flow so the real error is unmissable: a FAILED status,

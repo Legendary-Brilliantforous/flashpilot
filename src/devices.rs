@@ -256,6 +256,7 @@ mod tests {
             product: Some("TECNO Mobile".into()),
             manufacturer: Some("TECNO".into()),
             serial: None,
+            open_error: None,
             interfaces: Vec::new(),
             is_samsung: false,
             configs: 1,

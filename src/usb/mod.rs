@@ -208,6 +208,7 @@ impl UsbDevice {
                 product,
                 manufacturer,
                 serial,
+                open_error: None,
                 is_samsung: vid == 0x04e8,
                 configs: device_desc.num_configurations() as u32,
                 active_config: device
@@ -537,25 +538,33 @@ pub fn collect_devices(vid_filter: Option<u16>) -> Result<Vec<DeviceInfo>> {
         let mut product = None;
         let mut manufacturer = None;
         let mut serial = None;
-        if let Ok(handle) = device.open() {
-            if desc.manufacturer_string_index().is_some() {
-                manufacturer = handle
-                    .read_manufacturer_string_ascii(&desc)
-                    .ok()
-                    .filter(|s| !s.is_empty());
+        // Reading the string descriptors needs an open handle. A failed open
+        // does not drop the device from the scan: an access or busy error is
+        // carried in `open_error` so the caller can say "no access" instead
+        // of pretending the device is absent.
+        let mut open_error = None;
+        match device.open() {
+            Ok(handle) => {
+                if desc.manufacturer_string_index().is_some() {
+                    manufacturer = handle
+                        .read_manufacturer_string_ascii(&desc)
+                        .ok()
+                        .filter(|s| !s.is_empty());
+                }
+                if desc.product_string_index().is_some() {
+                    product = handle
+                        .read_product_string_ascii(&desc)
+                        .ok()
+                        .filter(|s| !s.is_empty());
+                }
+                if desc.serial_number_string_index().is_some() {
+                    serial = handle
+                        .read_serial_number_string_ascii(&desc)
+                        .ok()
+                        .filter(|s| !s.is_empty());
+                }
             }
-            if desc.product_string_index().is_some() {
-                product = handle
-                    .read_product_string_ascii(&desc)
-                    .ok()
-                    .filter(|s| !s.is_empty());
-            }
-            if desc.serial_number_string_index().is_some() {
-                serial = handle
-                    .read_serial_number_string_ascii(&desc)
-                    .ok()
-                    .filter(|s| !s.is_empty());
-            }
+            Err(e) => open_error = open_error_reason(&e),
         }
 
         let vid = desc.vendor_id();
@@ -568,6 +577,7 @@ pub fn collect_devices(vid_filter: Option<u16>) -> Result<Vec<DeviceInfo>> {
             product,
             manufacturer,
             serial,
+            open_error,
             is_samsung: vid == 0x04e8,
             configs: desc.num_configurations() as u32,
             active_config: device
@@ -595,9 +605,20 @@ pub fn collect_devices(vid_filter: Option<u16>) -> Result<Vec<DeviceInfo>> {
     Ok(devices)
 }
 
+/// Map a libusb `open` failure to the machine-readable reason carried in
+/// `DeviceInfo::open_error`. Only access and busy change what the user has to
+/// do; every other error ( NotFound, hub churn, ...) is reported as `None` so
+/// the device just looks like a normal scan entry.
+fn open_error_reason(e: &rusb::Error) -> Option<String> {
+    match e {
+        rusb::Error::Access => Some("permission-denied".into()),
+        rusb::Error::Busy => Some("busy".into()),
+        _ => None,
+    }
+}
+
 /// Find bulk endpoints for a device
-pub fn find_bulk_endpoints(device: &DeviceInfo, interface_num: u8) -> Option<(u8, u8)> {
-    for iface in &device.interfaces {
+pub fn find_bulk_endpoints(device: &DeviceInfo, interface_num: u8) -> Option<(u8, u8)> {    for iface in &device.interfaces {
         if iface.number == interface_num {
             let mut in_ep = None;
             let mut out_ep = None;
@@ -907,6 +928,7 @@ mod tests {
             product: Some("SAMSUNG USB".into()),
             manufacturer: Some("SAMSUNG".into()),
             serial: None,
+            open_error: None,
             interfaces: Vec::new(),
             is_samsung: true,
             configs: 1,
@@ -935,6 +957,25 @@ mod tests {
         assert_eq!(parsed.device_speed, 3);
         assert_eq!(parsed.port_numbers, "1-2");
         assert_eq!(parsed.mode, "samsung-odin");
+        // An absent open error is omitted from the JSON (not serialized as
+        // null) and round-trips to None.
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(value.get("open_error").is_none());
+        assert_eq!(parsed.open_error, None);
+    }
+
+    /// A failed open must map to a machine-readable reason so the Python/GUI
+    /// layer can report "no access" instead of "no device".
+    #[test]
+    fn open_error_reason_maps_access_and_busy() {
+        assert_eq!(
+            open_error_reason(&rusb::Error::Access).as_deref(),
+            Some("permission-denied")
+        );
+        assert_eq!(open_error_reason(&rusb::Error::Busy).as_deref(), Some("busy"));
+        // Errors that say nothing about access stay unlabelled.
+        assert_eq!(open_error_reason(&rusb::Error::NotFound), None);
+        assert_eq!(open_error_reason(&rusb::Error::NoDevice), None);
     }
 
     /// mode_hint must classify the common flashing stages so the GUI can
