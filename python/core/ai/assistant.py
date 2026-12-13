@@ -58,6 +58,10 @@ _CONTEXT_TOKENS = (
     "permission",
     "usb",
     "fastboot",
+    "udev",
+    "plugdev",
+    "modemmanager",
+    "usbmuxd",
     "lock",
 )
 

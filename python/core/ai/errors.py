@@ -53,14 +53,17 @@ CAUSES: tuple[Cause, ...] = (
     ),
     Cause(
         r"claim interface failed|kernel driver active|LIBUSB_ERROR_ACCESS|"
-        r"resource busy|LIBUSB_ERROR_BUSY",
+        r"resource busy|LIBUSB_ERROR_BUSY|\bbusy\b|modemmanager|cdc_acm|"
+        r"held by another driver",
         "Another process (or the kernel driver) holds the USB interface",
         "libusb cannot claim an interface that adb, ModemManager, a mounted "
-        "MTP session or a kernel driver already owns. FlashPilot delegates to "
-        "the ADB server or retries, but a foreign holder blocks both.",
-        "Close other flashing tools, stop ModemManager if the device is a "
-        "modem, unmount any MTP mount, then retry. ADB-only operations can "
-        "run through the ADB server without claiming the interface.",
+        "MTP session or a kernel driver already owns. Detection reports this "
+        "as `open_error: busy`; the descriptor dump prints the holder.",
+        "Close other flashing tools, unmount any MTP mount, then retry. If "
+        "ModemManager holds the port, `sudo systemctl stop ModemManager` (or "
+        "install the .deb so its udev rule sets ID_MM_DEVICE_IGNORE), then "
+        "replug. ADB-only operations can run through the ADB server without "
+        "claiming the interface.",
     ),
     Cause(
         r"LIBUSB_ERROR_NO_DEVICE|device disconnected|no such device",
@@ -182,14 +185,53 @@ CAUSES: tuple[Cause, ...] = (
         "bootloaders. Do not retry a method whose prerequisites are unmet.",
     ),
     Cause(
-        r"permission denied|operation not permitted|access is denied|denied by|usb "
-        r"(permission|access|driver)|udev",
+        r"permission[ -]denied|operation not permitted|access is denied|denied by|usb "
+        r"(permission|access|driver)|udev|plugdev|group-membership",
         "The USB device is not accessible (permissions / udev)",
-        "The user or the adb server could not claim the interface — on Linux this is "
-        "usually the missing FlashPilot root udev rules.",
-        "Install the FlashPilot udev rules and re-run Detect; ADB-only operations can "
-        "run through the ADB server without claiming the interface.",
+        "The device is on the bus but this process cannot open it (detection "
+        "reports `open_error: permission-denied`). On Linux this is usually "
+        "the missing FlashPilot udev rules — or rules that were installed "
+        "after your session started, so the plugdev membership has not "
+        "applied yet.",
+        "Run setup-check (or `flashpilot-bridge setup-check`) to see exactly "
+        "which rule or membership is missing: install the latest .deb (rules "
+        "ship in /usr/lib/udev/rules.d/), then replug. If the user was added "
+        "to plugdev recently, log out and back in — group changes never apply "
+        "to already-running sessions. ADB-only operations can run through the "
+        "ADB server without claiming the interface.",
         "",
+    ),
+    Cause(
+        r"usbmuxd[- ]absent|usbmuxd is not running|no usbmuxd|/var/run/usbmuxd",
+        "usbmuxd is not running (Apple device support)",
+        "Apple detection and lockdown info talk to the usbmuxd socket; with "
+        "the daemon absent, iPhone/iPad devices cannot be enumerated beyond "
+        "the raw USB descriptor.",
+        "Install and start it: `sudo apt install usbmuxd` (plus "
+        "libimobiledevice-utils for the external fallback tools), replug the "
+        "device, then re-run Detect.",
+    ),
+    Cause(
+        r"unknown exploit type|expected mtk_bypass|mtk[-_ ]exploit.*type",
+        "The mtk-exploit type name is not one FlashPilot implements",
+        "mtk-exploit dispatches on an exact type name. An unknown name is "
+        "rejected before any USB traffic happens — it is never silently run "
+        "as a different exploit.",
+        "Use exactly one of: mtk_bypass (handshake + per-chip exploit + "
+        "dump/patch preloader), kamakiri2, custom <payload>, dump_preloader "
+        "[outfile], patch_da <file> [da1|da2|parse]. The command's usage "
+        "output lists the same set.",
+    ),
+    Cause(
+        r"no preloader signature found in RAM|protected BROM refuses|"
+        r"preloader has already handed off",
+        "The preloader dump found nothing in RAM",
+        "A plain BROM dump reads the preloader at 0x200000 without bypassing "
+        "security. On a protected chip the BROM refuses those reads; on an "
+        "already-booted chain the preloader is simply gone from that address.",
+        "Run `mtk-exploit <target> mtk_bypass` first (it lowers the security "
+        "barrier), then repeat `mtk-exploit <target> dump_preloader`. Re-enter "
+        "BROM mode before retrying so the preloader is resident again.",
     ),
     Cause(
         r"battery|low voltage|power level|power (draw|fail|drop)",

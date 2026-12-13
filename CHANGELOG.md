@@ -14,6 +14,17 @@
   talk / meta turns are answered by the **local assistant** even when a provider
   backend is configured — deterministic, read-only, no provider round-trip.
 
+### AI — assistant knows the new failure modes
+- The known-cause catalogue now grounds the errors this release introduced:
+  detection's `open_error: permission-denied` / `open_error: busy`, the
+  descriptor dump's "Access:" lines, the setup-check report's udev / plugdev
+  problems, the `usbmuxd-absent` report, unknown `mtk-exploit` types, and the
+  protected-BROM "no preloader signature in RAM" dump failure (fix: run
+  `mtk-exploit <target> mtk_bypass` first).
+- udev / plugdev / ModemManager / usbmuxd tokens now route questions into
+  device-context mode, so "why is my phone not accessible?" gets the
+  setup-check answer with live device context.
+
 ### AI — developer knowledge contribution
 - New developer guide: `docs/ai/training.md` (where AI knowledge lives, how to
   add flows / notes / failure causes, how to rebuild the local index, PR checklist).
