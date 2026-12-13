@@ -43,7 +43,7 @@ the mode when classifying: `0x2207 => "rockchip"` (`src/usb/mod.rs`,
 4. **Readback:** dump a partition and re-flash a byte-identical image.
 5. **Loader mode:** check the device also enumerates in BootROM loader mode
    (RKTools variants — note any detection gaps).
-6. **Safety** (`.opencode/skills/flashpilot-safety/`): research phase only —
+6. **Safety** (`AGENTS.md`): research phase only —
    back up flashable partitions (`fastboot read`) before flashing; a wrong
    image write for a Rockchip board is the highest-risk flash in FlashPilot.
    Only flash devices the requester owns or that are authorized.

@@ -103,7 +103,7 @@ an affected SoC either gets a signature from one of these keys or fails.
 - **Use.** Possessing/using the keys to service a device you own or are
   authorised to service is the intended case. Using them to bypass security on
   a device you do not own may be illegal in your jurisdiction. The project's
-  safety policy (`.opencode/skills/flashpilot-safety`) applies.
+  safety policy (`AGENTS.md` / payload READMEs) applies.
 - **No warranty.** No key is guaranteed to work on any specific unit; success
   depends on the BROM accepting the signature.
 

@@ -471,10 +471,18 @@ Ordered by value per unit of work:
 2. **Use the catalogue's per-row `Platform` as the chip field** for
    Tecno/Infinix/iTel/Oppo/Realme. This is the single most useful column in the
    corpus: nearly every device row carries a concrete SoC string (only a handful
-   are blank), versus 824 hand-written database `chip` values.
-3. **Adopt the `opporeserve*` / `oplusreserve*` partition sets** into the MTK
-   flow's partition-resolver tests. These are real Oppo/Realme layouts, and the
-   A/B + `super` layouts cover the Android 10+ case.
+   are blank), versus 824 hand-written database `chip` values. **Blocked:** the
+   raw export files that carried the `Platform` column are no longer on disk —
+   `device_catalogue.json` keeps only the derived `engine`. Re-acquire the 16
+   brand exports before attempting this.
+3. ~~**Adopt the `opporeserve*` / `oplusreserve*` partition sets** into the MTK
+   flow's partition-resolver tests.~~ **Done.** `is_vendor_reserve_partition`
+   (`src/mtk_da.rs`) excludes `opporeserve1/2/3`, `oplusreserve1/2/3`,
+   `oppo_custom` and `oplus_custom` from bulk-erase targets, and both wipe
+   lists (FRP, screen-lock) are pinned by tests against those names. The
+   regression fixtures are rebuilt from the §4.3 layout sets — the raw
+   scatters themselves are no longer on disk, so re-run the assertions
+   against real Oppo/Realme GPT dumps when a device is available.
 4. **Do not trust `Storage`.** It contains `FRP`, `TP`, `Test`, `factory`,
    `MIUI 12`. Storage must come from the scatter, not from the export.
 5. **Treat the two stub scatters as templates only** — a single `preloader` row

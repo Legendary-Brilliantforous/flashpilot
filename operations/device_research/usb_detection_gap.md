@@ -139,7 +139,7 @@ their fixes whenever a flow fails for lack of a device.
 | PID table only as good as observed pairs | Unknown PIDs fall to vendor-only labels | S (ongoing) |
 | No USB descriptor quirk database | Devices with malformed descriptors can misclassify | M |
 | ~~No permission preflight in the GUI~~ | ~~A missing udev rule surfaces as "no device" rather than "no access"~~ — **done**: `open_error` in detection + setup-check surfaced | S |
-| Multi-device ambiguity | `find_mtk_dev("auto")` refuses an ambiguous bus (good) but the GUI has no picker | M |
+| ~~Multi-device ambiguity~~ | ~~`find_mtk_dev("auto")` refuses an ambiguous bus (good) but the GUI has no picker~~ — **stale**: the GUI picker exists (`_choose_device`, radio-button dialog when >1 candidate) | M |
 
 ## 5. Recommendations
 
@@ -150,7 +150,10 @@ their fixes whenever a flow fails for lack of a device.
    `open_error` (§3.1), `setup-check` is reachable from Python
    (`bridge.setup_check()`), and the no-device coach prints the udev/plugdev
    fixes instead of leaving "no device" unexplained.
-3. **Add a device picker** for the ambiguous-bus case instead of refusing.
+3. ~~**Add a device picker** for the ambiguous-bus case instead of refusing.~~
+   **Done** — `_choose_device` shows a chooser dialog whenever more than one
+   device matches the operation's transports; `find_mtk_dev("auto")` still
+   refuses an ambiguous bus at the engine layer.
 4. **Keep collecting observed VID/PID pairs** into the table; every pair should
    carry a comment naming the device it was observed on.
 5. **Add a descriptor-quirk table** only when a real device demands it — not

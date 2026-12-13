@@ -385,6 +385,41 @@ pub(crate) fn screen_lock_partitions(wipe_userdata: bool) -> Vec<&'static str> {
     parts
 }
 
+/// Vendor-reserve partitions: factory/identity data that a bulk erase must
+/// never touch. Oppo/Realme keep device identity, Widevine/attestation and
+/// sensor-calibration state in `opporeserve1/2/3` / `oplusreserve1/2/3`
+/// (plus the small `oppo_custom` / `oplus_custom` slots); wiping them on a
+/// working device is unrecoverable and is never needed for an FRP or lock
+/// wipe. Distilled from the analysed Oppo/Realme scatter layouts (see
+/// `operations/device_research/device_coverage.md` §4.3).
+pub(crate) fn is_vendor_reserve_partition(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.starts_with("opporeserve")
+        || n.starts_with("oplusreserve")
+        || n == "oppo_custom"
+        || n == "oplus_custom"
+}
+
+/// Erase list for `mtk-frp-*`: everything that holds the Factory Reset
+/// Protection state plus the data stores behind a lock screen. Vendor-reserve
+/// partitions are deliberately absent — they are factory data, not lock
+/// state (see [`is_vendor_reserve_partition`]).
+pub(crate) fn frp_lock_partitions() -> Vec<&'static str> {
+    vec![
+        "frp",
+        "frp_a",
+        "frp_b",
+        "nvdata",
+        "persistent",
+        "metadata",
+        "protect1",
+        "protect2",
+        "protect_s",
+        "keystore",
+        "oemkeystore",
+    ]
+}
+
 /// Filter a device partition table for backup. Refuses an empty table and
 /// skips zero-size entries (they cannot be dumped meaningfully).
 pub(crate) fn plan_backup(parts: &[(String, u64, u64)]) -> Result<Vec<(String, u64, u64)>> {
@@ -652,6 +687,9 @@ pub(crate) fn format_all_targets(
     for e in entries {
         if scatter_region_is_boot(e.region) {
             continue; // boot areas are firmware containers, not data
+        }
+        if is_vendor_reserve_partition(&e.partition_name) {
+            continue; // factory/identity data: never a bulk-erase target
         }
         if let Some(name) = resolve_partition_name(&e.partition_name, gpt) {
             if !out.contains(&name) {
@@ -2635,19 +2673,7 @@ impl DaSession {
         scatter: Option<&ScatterFile>,
         use_gpt: bool,
     ) -> std::result::Result<(), String> {
-        let lock_parts = [
-            "frp",
-            "frp_a",
-            "frp_b",
-            "nvdata",
-            "persistent",
-            "metadata",
-            "protect1",
-            "protect2",
-            "protect_s",
-            "keystore",
-            "oemkeystore",
-        ];
+        let lock_parts = frp_lock_partitions();
         let mut wiped = Vec::new();
         let mut failed = Vec::new();
         let mut zeroed = Vec::new();
@@ -2667,7 +2693,7 @@ impl DaSession {
             Vec::new()
         };
 
-        for name in lock_parts {
+        for &name in &lock_parts {
             let present = scatter.and_then(|s| s.get_partition(name)).is_some()
                 || gpt_names.iter().any(|n| n == name);
             if !present {
@@ -5928,6 +5954,116 @@ is_download: true
         }
         // FRP belongs to mtk-frp-*, never to the screen-lock command.
         assert!(!wipe.contains(&"frp"));
+    }
+
+    /// Oppo/Realme keep factory/identity state in `opporeserve*` /
+    /// `oplusreserve*`. Neither the FRP wipe nor the screen-lock wipe nor a
+    /// bulk format may ever target them — wiping those on a working device is
+    /// unrecoverable. Layouts distilled from the analysed scatters
+    /// (device_coverage.md §4.3): `opporeserve1/2/3` + `oppo_custom` on the
+    /// Oppo set, `oplusreserve1/2/3` + `oplus_custom` on the oplus set.
+    #[test]
+    fn vendor_reserve_partitions_are_never_erase_targets() {
+        for reserve in [
+            "opporeserve1",
+            "opporeserve2",
+            "opporeserve3",
+            "oplusreserve1",
+            "oplusreserve2",
+            "oplusreserve3",
+            "oppo_custom",
+            "oplus_custom",
+            // A/B suffixes must not sneak past the prefix check either.
+            "opporeserve1_a",
+            "oplusreserve2_b",
+        ] {
+            assert!(
+                is_vendor_reserve_partition(reserve),
+                "{reserve} must be recognised as vendor reserve"
+            );
+        }
+        for normal in ["frp", "frp_a", "metadata", "persistent", "userdata", "super"] {
+            assert!(
+                !is_vendor_reserve_partition(normal),
+                "{normal} is not a vendor reserve"
+            );
+        }
+
+        let frp_parts = frp_lock_partitions();
+        let lock_parts = screen_lock_partitions(true);
+        for reserve in ["opporeserve1", "oplusreserve1", "oppo_custom", "oplus_custom"] {
+            assert!(
+                !frp_parts.contains(&reserve),
+                "{reserve} must not be in the FRP wipe list"
+            );
+            assert!(
+                !lock_parts.contains(&reserve),
+                "{reserve} must not be in the screen-lock wipe list"
+            );
+        }
+    }
+
+    /// A format-all on an Oppo/Realme layout resolves `frp` and the Android 10+
+    /// `super` case but must exclude the vendor-reserve partitions even when
+    /// the scatter lists them and they resolve in the device GPT.
+    #[test]
+    fn format_all_targets_skip_oppo_and_oplus_vendor_reserves() {
+        // Oppo A/B + super layout (oppo scatter family: due/empat/engkah/
+        // lime/pipit/seke/tri).
+        let oppo_entries = vec![
+            scatter_entry("frp", 0),
+            scatter_entry("super", 0),
+            scatter_entry("opporeserve1", 0),
+            scatter_entry("opporeserve2", 0),
+            scatter_entry("opporeserve3", 0),
+            scatter_entry("oppo_custom", 0),
+        ];
+        let oppo_gpt = vec![
+            "frp".to_string(),
+            "super".to_string(),
+            "opporeserve1".to_string(),
+            "opporeserve2".to_string(),
+            "opporeserve3".to_string(),
+            "oppo_custom".to_string(),
+        ];
+        let targets = format_all_targets(&oppo_entries, &oppo_gpt, false);
+        assert!(targets.contains(&"frp".to_string()), "{targets:?}");
+        assert!(targets.contains(&"super".to_string()), "{targets:?}");
+        for reserve in ["opporeserve1", "opporeserve2", "opporeserve3", "oppo_custom"] {
+            assert!(
+                !targets.iter().any(|t| t == reserve),
+                "{reserve} must never be a format-all target: {targets:?}"
+            );
+        }
+
+        // oplus layout (ambio/aqibong/crew — A/B-slotted, 14 `_a` pairs each).
+        let oplus_entries = vec![
+            scatter_entry("frp", 0),
+            scatter_entry("oplusreserve1", 0),
+            scatter_entry("oplusreserve2", 0),
+            scatter_entry("oplusreserve3", 0),
+            scatter_entry("oplus_custom", 0),
+            scatter_entry("boot", 0),
+        ];
+        let oplus_gpt = vec![
+            "frp".to_string(),
+            "oplusreserve1".to_string(),
+            "oplusreserve2".to_string(),
+            "oplusreserve3".to_string(),
+            "oplus_custom".to_string(),
+            "boot_a".to_string(),
+            "boot_b".to_string(),
+        ];
+        let targets = format_all_targets(&oplus_entries, &oplus_gpt, false);
+        assert!(targets.contains(&"frp".to_string()), "{targets:?}");
+        // A/B resolution still applies to non-reserve partitions.
+        assert!(targets.contains(&"boot_a".to_string()), "{targets:?}");
+        for reserve in ["oplusreserve1", "oplusreserve2", "oplusreserve3", "oplus_custom"] {
+            assert!(
+                !targets.iter().any(|t| t == reserve),
+                "{reserve} must never be a format-all target: {targets:?}"
+            );
+        }
     }
 
     #[test]

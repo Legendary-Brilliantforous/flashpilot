@@ -216,7 +216,7 @@ def test_ai_transcribe_returns_stdout_and_runs_bridge(monkeypatch):
 
     monkeypatch.setattr(bridge, "_run", fake_run)
     text = bridge.ai_transcribe(
-        "/tmp/opencode/clip.wav",
+        "/tmp/flashpilot-test/clip.wav",
         "https://api.example.test/v1",
         "sk-test-key",
         "whisper-1",
@@ -226,7 +226,7 @@ def test_ai_transcribe_returns_stdout_and_runs_bridge(monkeypatch):
     assert text == "transcribed text"
     assert captured["args"] == [
         "ai-transcribe",
-        "--file", "/tmp/opencode/clip.wav",
+        "--file", "/tmp/flashpilot-test/clip.wav",
         "--base-url", "https://api.example.test/v1",
         "--model", "whisper-1",
         "--language", "en",
@@ -247,7 +247,7 @@ def test_ai_transcribe_env_is_full_environment(monkeypatch):
 
     monkeypatch.setattr(bridge, "_run", fake_run)
     bridge.ai_transcribe(
-        "/tmp/opencode/clip.wav", "https://api.example.test/v1", "sk-x", "whisper-1"
+        "/tmp/flashpilot-test/clip.wav", "https://api.example.test/v1", "sk-x", "whisper-1"
     )
     env = captured["env"]
     assert env is not None
@@ -266,7 +266,7 @@ def test_ai_transcribe_propagates_bridge_errors(monkeypatch):
     monkeypatch.setattr(bridge, "_run", fake_run)
     with pytest.raises(bridge.BridgeError):
         bridge.ai_transcribe(
-            "/tmp/opencode/clip.wav", "https://api.example.test/v1", "sk-x", "whisper-1"
+            "/tmp/flashpilot-test/clip.wav", "https://api.example.test/v1", "sk-x", "whisper-1"
         )
 
 

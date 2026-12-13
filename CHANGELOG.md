@@ -234,6 +234,17 @@
   connected".
 - `bridge.setup_check()` exposes the `setup-check` report to the Python layer.
 
+### MTK / BROM — Oppo/Realme vendor-reserve partitions are never erased
+- Bulk `format all + download` on an Oppo/Realme device no longer resolves
+  `opporeserve1/2/3`, `oplusreserve1/2/3`, `oppo_custom` or `oplus_custom` as
+  erase targets, even when the scatter lists them and they resolve in the
+  device GPT. These partitions hold factory/identity data (Widevine,
+  attestation, sensor calibration) and wiping them on a working device is
+  unrecoverable — and never needed for an FRP or lock wipe.
+- The FRP and screen-lock wipe lists are pinned by regression tests built from
+  the analysed Oppo/Realme scatter layouts (A/B + `super`), and the
+  `frp_lock_partitions` list is now a named, testable function.
+
 ### MTK / BROM — mtk-exploit dispatch honesty
 - `mtk-exploit <target> dump_preloader` is now the preloader RAM dump the help
   text always advertised: it handshakes, reads the preloader at `0x200000` and
