@@ -19,17 +19,18 @@ output.
 | Catalogue rows | **1,396** |
 | Distinct brands | **35** |
 | Engine split | MTK 739 (53%), QCOM 280 (20%), SPD/UNISOC 94 (7%), Odin 71 (5%), unknown 212 (15%) |
-| FlashPilot device database | **719 models / 21 brand buckets** (650 researched, 69 planned) |
-| Catalogue rows represented in the database | **745 (53%)** |
-| Catalogue rows not yet imported | **651 (47%)** |
+| FlashPilot device database | **824 models / 30 brand buckets** (650 researched, 174 planned) |
+| Catalogue rows represented in the database | **944 (68%)** |
+| Catalogue rows not yet imported | **452 (32%)** |
 | MTK scatter layouts analysed | 28 real scatters → 33 storage layouts, 7 SoCs, 166 distinct partition names |
 
 The catalogue is a 2016–2022 mass-market device map (Samsung A-series up to
 A71, Redmi Note up to 11, Tecno Spark up to 8, Oppo A up to A96). FlashPilot's
-database is 719 entries biased toward 2023–2025 hardware. They are not
-supersets of each other: roughly half the catalogue has been folded into the
-database, and the residual gap is concentrated in pre-2020 Samsung, legacy
-MediaTek budget parts, Kirin-era Huawei, and 12 brands with no bucket at all.
+database is 824 entries biased toward 2023–2025 hardware. They are not
+supersets of each other: roughly two-thirds of the catalogue has been folded
+into the database, and the residual gap is concentrated in pre-2020 Samsung,
+legacy MediaTek budget parts, Kirin-era Huawei, and the deliberately excluded
+LG/HTC rows.
 
 ## 1. How the catalogue was assembled
 
@@ -110,53 +111,60 @@ rows carrying that transport. `In DB` = catalogue rows that resolve to a model i
 
 | Brand | Catalogue rows | MTK | QCOM | SPD | Odin | Unknown | In DB | Gap |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Xiaomi | 210 | 44 | 111 | 0 | 0 | 55 | 132 | 78 |
-| Oppo | 157 | 81 | 66 | 0 | 0 | 10 | 93 | 64 |
-| Huawei | 135 | 47 | 13 | 0 | 19 | 56 | 30 | 105 |
-| Samsung | 131 | 26 | 36 | 5 | 52 | 12 | 88 | 43 |
-| Vivo | 116 | 55 | 39 | 0 | 0 | 22 | 69 | 47 |
-| itel | 107 | 0 | 0 | 65 | 0 | 42 | 29 | 78 |
-| Tecno | 85 | 79 | 0 | 6 | 0 | 0 | 63 | 22 |
-| Realme | 71 | 49 | 9 | 9 | 0 | 4 | 67 | 4 |
-| Infinix | 56 | 52 | 0 | 4 | 0 | 0 | 47 | 9 |
+| Xiaomi | 210 | 44 | 111 | 0 | 0 | 55 | 150 | 60 |
+| Oppo | 157 | 81 | 66 | 0 | 0 | 10 | 100 | 57 |
+| Huawei | 135 | 47 | 13 | 0 | 19 | 56 | 33 | 102 |
+| Samsung | 131 | 26 | 36 | 5 | 52 | 12 | 96 | 35 |
+| Vivo | 116 | 55 | 39 | 0 | 0 | 22 | 73 | 43 |
+| itel | 107 | 0 | 0 | 65 | 0 | 42 | 103 | 4 |
+| Tecno | 85 | 79 | 0 | 6 | 0 | 0 | 67 | 18 |
+| Realme | 71 | 49 | 9 | 9 | 0 | 4 | 69 | 2 |
+| Infinix | 56 | 52 | 0 | 4 | 0 | 0 | 49 | 7 |
 | LG | 38 | 35 | 0 | 0 | 0 | 3 | 0 | 38 |
 | Honor | 35 | 29 | 6 | 0 | 0 | 0 | 28 | 7 |
-| Lenovo | 33 | 31 | 0 | 0 | 0 | 2 | 17 | 16 |
-| Alcatel | 31 | 31 | 0 | 0 | 0 | 0 | 0 | 31 |
-| Meizu | 20 | 20 | 0 | 0 | 0 | 0 | 4 | 16 |
-| TCL | 17 | 17 | 0 | 0 | 0 | 0 | 10 | 7 |
+| Lenovo | 33 | 31 | 0 | 0 | 0 | 2 | 18 | 15 |
+| Alcatel | 31 | 31 | 0 | 0 | 0 | 0 | 23 | 8 |
+| Meizu | 20 | 20 | 0 | 0 | 0 | 0 | 6 | 14 |
+| TCL | 17 | 17 | 0 | 0 | 0 | 0 | 11 | 6 |
 | Lava | 16 | 14 | 0 | 2 | 0 | 0 | 15 | 1 |
-| Nokia | 16 | 12 | 0 | 2 | 0 | 2 | 10 | 6 |
+| Nokia | 16 | 12 | 0 | 2 | 0 | 2 | 13 | 3 |
 | BLU | 13 | 13 | 0 | 0 | 0 | 0 | 10 | 3 |
 | HTC | 13 | 13 | 0 | 0 | 0 | 0 | 0 | 13 |
 | Motorola | 11 | 11 | 0 | 0 | 0 | 0 | 10 | 1 |
-| Allview | 10 | 10 | 0 | 0 | 0 | 0 | 0 | 10 |
-| Coolpad | 9 | 9 | 0 | 0 | 0 | 0 | 0 | 9 |
-| Micromax | 9 | 9 | 0 | 0 | 0 | 0 | 0 | 9 |
-| Vsmart | 9 | 5 | 0 | 0 | 0 | 4 | 0 | 9 |
+| Allview | 10 | 10 | 0 | 0 | 0 | 0 | 10 | 0 |
+| Coolpad | 9 | 9 | 0 | 0 | 0 | 0 | 9 | 0 |
+| Micromax | 9 | 9 | 0 | 0 | 0 | 0 | 9 | 0 |
+| Vsmart | 9 | 5 | 0 | 0 | 0 | 4 | 5 | 4 |
 | Wiko | 8 | 8 | 0 | 0 | 0 | 0 | 7 | 1 |
 | Ulefone | 7 | 7 | 0 | 0 | 0 | 0 | 7 | 0 |
-| Yezz | 6 | 6 | 0 | 0 | 0 | 0 | 0 | 6 |
+| Yezz | 6 | 6 | 0 | 0 | 0 | 0 | 6 | 0 |
 | Asus | 5 | 5 | 0 | 0 | 0 | 0 | 0 | 5 |
 | Blackview | 5 | 5 | 0 | 0 | 0 | 0 | 1 | 4 |
 | ZTE | 5 | 5 | 0 | 0 | 0 | 0 | 4 | 1 |
-| Amazon | 4 | 4 | 0 | 0 | 0 | 0 | 0 | 4 |
-| Archos | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 3 |
+| Amazon | 4 | 4 | 0 | 0 | 0 | 0 | 4 | 0 |
+| Archos | 3 | 3 | 0 | 0 | 0 | 0 | 3 | 0 |
 | OnePlus | 2 | 2 | 0 | 0 | 0 | 0 | 2 | 0 |
 | T-Mobile | 2 | 2 | 0 | 0 | 0 | 0 | 2 | 0 |
-| Symphony | 1 | 0 | 0 | 1 | 0 | 0 | 0 | 1 |
-| **Total** | **1,396** | **739** | **280** | **94** | **71** | **212** | **745** | **651** |
+| Symphony | 1 | 0 | 0 | 1 | 0 | 0 | 1 | 0 |
+| **Total** | **1,396** | **739** | **280** | **94** | **71** | **212** | **944** | **452** |
+
+These counts were regenerated against the current database after both the SPD
+batch and the legacy-brand import. The first pass of this document reported
+745 / 651 using a stricter matcher; this pass uses the token-prefix matcher
+described in §7.1 and the corrected Honor/Ulefone/Blackview/T-Mobile alias
+mapping, so the two are not directly comparable.
 
 Note that `In DB` counts *catalogue rows*, so a single database entry can absorb
 several SKU rows (e.g. one `itel A14` entry covers `A14`, `A14 Max` and
 `A14 Plus`).
 
-Twelve brands have **no FlashPilot bucket at all** (148 rows): LG 38, Alcatel 31,
-HTC 13, Allview 10, Coolpad 9, Micromax 9, Vsmart 9, Yezz 6, Asus 5, Amazon 4,
-Archos 3, Symphony 1. LG is deliberately excluded — the brand exited the phone
-business — and the rest are cheap additions because they are almost all
-single-transport MediaTek rows. A further 18 rows are partial gaps in brands that
-*do* have a bucket (Meizu 16, Blackview 4, BLU 3, …).
+Every non-excluded catalogue brand now has a bucket. The seven cheap legacy
+brands are imported as `planned` — Allview 10, Coolpad 9, Micromax 9,
+Vsmart 5, Yezz 6, Amazon 4, Archos 3 (46 rows) — and Symphony (1 row) came in
+with the SPD batch.
+LG (38) and HTC (13) remain deliberately excluded, so the remaining **401** gap
+rows all sit inside brands that *do* have a bucket, led by Huawei 102, Xiaomi
+60, Oppo 57, Vivo 43 and Samsung 35.
 
 ## 4. MediaTek scatter research
 
@@ -292,8 +300,8 @@ The text lists are complementary, not redundant, and are included in
 
 ## 6. FlashPilot's device database
 
-`python/gui/supported_devices.json` — 21 brand buckets, **719 models** (650
-`researched`, 69 `planned`):
+`python/gui/supported_devices.json` — 30 brand buckets, **824 models** (650
+`researched`, 174 `planned`):
 
 | Bucket | Models | Engines |
 |---|---:|---|
@@ -302,25 +310,34 @@ The text lists are complementary, not redundant, and are included in
 | samsung | 71 | qcom 31, mtk 30, odin 6, spd 4 |
 | vivo | 70 | mtk 49, qcom 21 |
 | realme | 68 | mtk 49, spd 10, qcom 9 |
-| tecno | 66 | mtk 59, spd 7 |
+| tecno | 68 | mtk 59, spd 9 |
+| itel | 67 | spd 67 |
 | infinix | 47 | mtk 42, spd 5 |
 | huawei | 40 | mtk 33, qcom 7 |
 | tcl_zte | 34 | mtk 32, spd 2 |
-| itel | 24 | spd 24 |
 | motorola | 17 | mtk 12, qcom 3, motorola 1, spd 1 |
-| nokia | 15 | mtk 9, spd 4, qcom 2 |
 | lava | 15 | mtk 13, spd 2 |
+| nokia | 15 | mtk 9, spd 4, qcom 2 |
 | lenovo | 13 | mtk 13 |
+| rockchip | 13 | rockchip 13 |
+| allview | 10 | mtk 10 |
 | blu | 10 | mtk 10 |
 | others | 10 | mtk 10 (Blackview, T-Mobile, Ulefone) |
+| coolpad | 9 | mtk 9 |
+| micromax | 9 | mtk 9 |
 | oneplus | 7 | qcom 5, mtk 2 |
 | wiko | 7 | mtk 7 |
 | apple | 6 | apple 6 |
+| yezz | 6 | mtk 6 |
+| vsmart | 5 | mtk 5 |
+| amazon | 4 | mtk 4 |
 | meizu | 4 | mtk 4 |
+| archos | 3 | mtk 3 |
 | asus_sharp | 3 | qcom 3 |
+| symphony | 1 | spd 1 |
 
-Engine split of the database: **mtk 512, qcom 135, spd 59, odin 6, apple 6,
-motorola 1**.
+Engine split of the database: **mtk 558, qcom 135, spd 105, odin 6, apple 6,
+rockchip 13, motorola 1**.
 
 ## 7. Coverage comparison
 
@@ -331,14 +348,17 @@ Matching was deliberately conservative, in this order:
 1. **Model code** — normalize `SM-A155F`, `CPH2219`, `RMX3081`, `TA-1277`,
    `LM-K520`, `PD1901` (strip punctuation/case) and require an exact
    intersection. Strongest signal.
-2. **Exact product name** — brand prefix, model code and noise words
-   (`dual`, `sim`, `5G`, `Pro`) removed, then exact match on the remainder.
+2. **Exact product name** — brand prefix and brand-family words (`Galaxy`,
+   `Redmi`, `iQOO`, …) plus noise words (`dual`, `sim`, `5G`) removed, then
+   exact match on the remaining token list.
 3. **Token-prefix** — one name is a complete token-prefix of the other, with no
-   unmatched *number* between them (so `A14` ≠ `A14 Plus` is rejected, but
-   `Y5p` = `Y5P (DRA-LXX)` is accepted).
+   unmatched *number* between them (so `A14 2019` does not match `A14`, but
+   `Y5p` = `Y5P (DRA-LXX)` is accepted, and `A14 Plus` is absorbed by `A14`
+   under the one-entry-per-generation policy in §3).
 
 Brand keys are mapped explicitly (Honor→`huawei`, Lenovo/Motorola→`motorola` and
-`lenovo`, TCL/ZTE→`tcl_zte`, Asus→`asus_sharp`, dead brands→`others`).
+`lenovo`, TCL/Alcatel/ZTE→`tcl_zte`, Asus→`asus_sharp`, Ulefone/Blackview/
+T-Mobile→`others`, LG and HTC treated as excluded).
 
 Limits, stated plainly:
 
@@ -353,9 +373,9 @@ Limits, stated plainly:
 - 19 HiSilicon pseudo-rows and 2 stub scatters are not devices. Huawei's 135
   catalogue rows are therefore ~116 phones + 19 SoC rows.
 
-Result: **745 of 1,396 catalogue rows (53%) resolve to a database model**, via
-719 database entries. Of the 651 remaining rows: MTK 276, unknown-platform 181,
-QCOM 101, SPD 49, Odin 44. The 181 unknown-platform rows are almost entirely
+Result: **944 of 1,396 catalogue rows (68%) resolve to a database model**, via
+824 database entries. Of the 452 remaining rows: MTK 190, unknown-platform 125,
+QCOM 92, Odin 44, SPD 1. The 125 unknown-platform rows are almost entirely
 text-list entries (§5) that were never given a chip.
 
 ### 7.2 Structurally interesting remaining gaps
@@ -365,16 +385,16 @@ Not just "more of the same":
 | Gap | Catalogue evidence | Why it matters for FlashPilot |
 |---|---|---|
 | **Pre-2020 Samsung A/M/C/J series** | 131 Samsung rows; modern end stops at A71/A52, huge A3/A5/A7/A9 2016–2018 and C5/C7/C9 coverage | FlashPilot's Samsung bucket is 2023–2025 heavy. These are the devices a repair shop actually sees. |
-| **Tecno/Infinix MTK volume** | Tecno 85 (79 MTK), Infinix 56 (52 MTK) — Camon 11–18, Spark 2–8, Hot 6–12, Note 3–11 | 22 + 9 rows still unimported despite per-row SoC strings. |
+| **Tecno/Infinix MTK volume** | Tecno 85 (79 MTK), Infinix 56 (52 MTK) — Camon 11–18, Spark 2–8, Hot 6–12, Note 3–11 | 18 + 7 rows still unimported despite per-row SoC strings. |
 | **Oppo/Realme MTK layouts** | Oppo 157 (81 MTK), Realme 71 (49 MTK) with `opporeserve*` partition sets | Directly informs the MTK flow's partition resolver on Oppo/Realme FRP (which partitions to avoid). |
-| **iTel SPD breadth** | 107 iTel rows, 65 SPD (SC7731/SC7731E/SC9832E/SC9863A), 42 unknown-platform text rows | The full A12–A60 / Vision / S-series map; 78 rows still missing. |
+| **iTel SPD breadth** | 107 iTel rows, 65 SPD (SC7731/SC7731E/SC9832E/SC9863A), 42 unknown-platform text rows | The SPD import closed almost all of it — only 4 rows remain, all unknown-platform text entries. |
 | **Huawei/Honor Kirin FRP** | 19 HiSilicon chip-level rows (kirin 620–970) + 116 Huawei/Honor phones | FlashPilot's Huawei bucket is MediaTek/Qualcomm only. The Kirin TP/FRP path is uncovered. |
-| **12 brands with no bucket** | 148 rows across LG, Alcatel, HTC, Allview, Coolpad, Micromax, Vsmart, Yezz, Asus (legacy), Amazon, Archos, Symphony | Almost all MediaTek with the platform already given — lowest-risk imports. |
-| **Qualcomm EDL breadth** | 280 rows with an `Edl` flag, 215 explicit `Edl:Edl` | 101 QCOM rows not yet in the database form a ready-made EDL candidate set. |
+| **Legacy brands with no bucket** | 148 rows across LG, Alcatel, HTC, Allview, Coolpad, Micromax, Vsmart, Yezz, Asus (legacy), Amazon, Archos, Symphony | All the non-excluded brands are now imported as `planned` — Allview, Coolpad, Micromax, Vsmart, Yezz, Amazon and Archos (46 rows) as new buckets, Symphony (1 row) with the SPD batch. LG and HTC remain deliberately excluded. |
+| **Qualcomm EDL breadth** | 280 rows with an `Edl` flag, 215 explicit `Edl:Edl` | 92 QCOM rows not yet in the database form a ready-made EDL candidate set. |
 
 ### 7.3 What FlashPilot covers that the catalogue does not
 
-Grouped, for the 69 `planned` models plus the curated core:
+Grouped, for the 174 `planned` models plus the curated core:
 
 | Category | Count | Examples |
 |---|---:|---|
@@ -432,8 +452,9 @@ old the data is:
 - **Excluded on import**: dead-brand rows (LG/HTC/BlackBerry/…), 2016–2017-era
   SoCs (MT65xx/MT6735/6737/MT6750/53/55/679x, SD410/425/430/450/615/625,
   SC7731x), Exynos/Odin rows, and UI placeholder lines (`* : Auto`).
-- **Status**: imported rows are `researched` because the engine-level flows are
-  wired; per-model `actions` still ride the row for the model-page tooltip.
+- **Status**: engine-verified imports are `researched`; the legacy-brand batch
+  is `planned` because its chipset is not confirmed. Per-model `actions` still
+  ride the row for the model-page tooltip.
 - **No `source` field.** The database deliberately carries no per-row
   provenance; the catalogue is the research input, the database is the product.
 
@@ -441,14 +462,16 @@ old the data is:
 
 Ordered by value per unit of work:
 
-1. **Import the remaining 148 rows from the 12 unbucketed brands** as
-   `status: "planned"`. They are almost all MediaTek, the platform is given per
-   row, and there is no naming-collision risk. Lowest risk, largest brand-count
-   gain.
+1. ~~Import the remaining 148 rows from the 12 unbucketed brands as
+   `status: "planned"`.~~ **Done.** 46 rows across 7 new buckets (Allview 10,
+   Coolpad 9, Micromax 9, Vsmart 5, Yezz 6, Amazon 4, Archos 3) at
+   `status: "planned"`, MediaTek/`0e8d`; Symphony (1 row) came in with the SPD
+   batch. LG (38) and HTC (13) are deliberately excluded, and 7 rows in this
+   scope (Vsmart 4, LG 3) still carry `engine: "unknown"` and stay unassigned.
 2. **Use the catalogue's per-row `Platform` as the chip field** for
    Tecno/Infinix/iTel/Oppo/Realme. This is the single most useful column in the
    corpus: nearly every device row carries a concrete SoC string (only a handful
-   are blank), versus 719 hand-written database `chip` values.
+   are blank), versus 824 hand-written database `chip` values.
 3. **Adopt the `opporeserve*` / `oplusreserve*` partition sets** into the MTK
    flow's partition-resolver tests. These are real Oppo/Realme layouts, and the
    A/B + `super` layouts cover the Android 10+ case.
@@ -465,7 +488,10 @@ Ordered by value per unit of work:
 
 ```bash
 python3 -c "import json;json.load(open('operations/device_research/device_catalogue.json'))"
+.venv/bin/python operations/device_research/coverage.py
 ```
 
-Counts in this document were regenerated against the catalogue at the time of
-writing: 1,396 catalogue rows, 35 brands, 719 database models, 745 matched rows.
+`coverage.py` applies the §7.1 matcher and prints the totals, per-brand table
+and engine split; it needs no device or network. Counts in this document were
+regenerated against the current database: 1,396 catalogue rows, 35 brands,
+824 database models across 30 buckets, 944 matched rows.

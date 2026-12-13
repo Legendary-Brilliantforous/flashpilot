@@ -10641,6 +10641,653 @@
       ]
     },
     {
+      "key": "allview",
+      "label": "Allview",
+      "icon": "🅐",
+      "models": [
+        {
+          "model": "Allview P10 Life",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Allview P10 Max",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Allview P10 Pro",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Allview Soul X6 Mini",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Allview Soul X6 Xtreme",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Allview V4 Viper",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Allview V4 Viper Pro",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Allview Viva 1003G",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Allview Viva 803G",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Allview Viva Home",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        }
+      ]
+    },
+    {
+      "key": "coolpad",
+      "label": "Coolpad",
+      "icon": "🅒",
+      "models": [
+        {
+          "model": "Coolpad Cool 10 (SEA-A0)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "SEA-A0"
+        },
+        {
+          "model": "Coolpad Cool 2",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Coolpad Cool 20 Pro (CP05)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "CP05"
+        },
+        {
+          "model": "Coolpad Cool 3 Plus (1825-I01)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "1825-I01"
+        },
+        {
+          "model": "Coolpad Cool 5",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Coolpad Cool 6",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Coolpad Cool Play 8",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Coolpad Cool S (2039)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "2039"
+        },
+        {
+          "model": "Coolpad NX1",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        }
+      ]
+    },
+    {
+      "key": "micromax",
+      "label": "Micromax",
+      "icon": "🅜",
+      "models": [
+        {
+          "model": "Micromax Bharat 5 Infinity (Q4204)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "Q4204"
+        },
+        {
+          "model": "Micromax Bharat Go",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Micromax Canvas 1 2018",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Micromax In 1 (E6746)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "E6746"
+        },
+        {
+          "model": "Micromax In 1b (E6523, E7533)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "E6523, E7533"
+        },
+        {
+          "model": "Micromax In Note 1 (E7746)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "E7746"
+        },
+        {
+          "model": "Micromax In Note 2 (E7446)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "E7446"
+        },
+        {
+          "model": "Micromax Infinity N11 (N8301)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "N8301"
+        },
+        {
+          "model": "Micromax Infinity N12 (N8301)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "N8301"
+        }
+      ]
+    },
+    {
+      "key": "vsmart",
+      "label": "Vsmart",
+      "icon": "🅥",
+      "models": [
+        {
+          "model": "Vsmart Active 3 (V530A)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "V530A"
+        },
+        {
+          "model": "Vsmart Bee 3 (V230A)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "V230A"
+        },
+        {
+          "model": "Vsmart Bee 5",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Vsmart Star 4 (V341A)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "V341A"
+        },
+        {
+          "model": "Vsmart Star 5 (V352A)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "V352A"
+        }
+      ]
+    },
+    {
+      "key": "yezz",
+      "label": "Yezz",
+      "icon": "🅨",
+      "models": [
+        {
+          "model": "Yezz Art 1",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Yezz Art 1 Pro",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Yezz GO 1",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Yezz Liv 2 LTE",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Yezz Max 1",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Yezz Max 2",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        }
+      ]
+    },
+    {
+      "key": "amazon",
+      "label": "Amazon",
+      "icon": "ⓐ",
+      "models": [
+        {
+          "model": "Amazon Fire HD 10 2021 (T76N2B)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "T76N2B"
+        },
+        {
+          "model": "Amazon Fire HD 10 Plus 2021 (T76N2P)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "T76N2P"
+        },
+        {
+          "model": "Amazon Fire HD 8 2020 (KFONWI)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "KFONWI"
+        },
+        {
+          "model": "Amazon Fire HD 8 Plus 2020",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        }
+      ]
+    },
+    {
+      "key": "archos",
+      "label": "Archos",
+      "icon": "Ⓐ",
+      "models": [
+        {
+          "model": "Archos Diamond",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Archos Oxygen 68XL",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Archos Saphir 50X",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        }
+      ]
+    },
+    {
       "key": "rockchip",
       "label": "Rockchip",
       "icon": "🌐",

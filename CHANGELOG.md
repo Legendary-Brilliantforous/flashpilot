@@ -186,6 +186,24 @@
   use VID `1782` and declare at least one action, and model identity
   (engine/status/vid/duplicate) is validated.
 
+### Devices — legacy brand catalogue coverage
+- Added 7 new brand buckets (allview, coolpad, micromax, vsmart, yezz, amazon,
+  archos) to `supported_devices.json`, importing 46 catalogue rows: Allview 10,
+  Coolpad 9, Micromax 9, Vsmart 5, Yezz 6, Amazon 4, Archos 3. The database goes
+  from 778 models / 23 buckets to 824 models / 30 buckets.
+- Imported rows are `status: planned` with `frp`/`info` actions, `engine: mtk`,
+  `vid 0e8d` and a note that the chipset is unconfirmed: FRP/backup work over
+  authorized ADB, flashing needs that model's DA and scatter.
+- LG and HTC stay out on purpose (LG exited the phone business; HTC is legacy
+  hardware), and the 7 remaining rows with `engine: "unknown"` (Vsmart 4, LG 3)
+  are left unassigned rather than guessing a chipset.
+- `tests/test_device_catalogue.py` now maps Honor→Huawei and Ulefone/Blackview/
+  T-Mobile→others, declares `EXCLUDED_BRANDS = {"lg", "htc"}`, and fails if any
+  catalogue brand is neither mapped nor excluded — the omission that hid those
+  rows from earlier coverage counts.
+- `operations/device_research/device_coverage.md` was recomputed: 944 of 1,396
+  catalogue rows (68%) are represented across 824 database models.
+
 ### Samsung / Odin — PIT repartition safety
 - `odin-send-pit` now dumps the device's **current PIT** and saves it as an
   undo image before writing anything (`--backup <dir>`, default

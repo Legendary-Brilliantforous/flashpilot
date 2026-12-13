@@ -22,12 +22,21 @@ BRAND_ALIASES = {
     "samsung": "samsung", "apple": "apple", "tecno": "tecno",
     "infinix": "infinix", "itel": "itel", "xiaomi": "xiaomi", "oppo": "oppo",
     "realme": "realme", "oneplus": "oneplus", "vivo": "vivo",
-    "huawei": "huawei", "motorola": "motorola", "nokia": "nokia",
-    "tcl": "tcl_zte", "alcatel": "tcl_zte", "zte": "tcl_zte",
-    "asus": "asus_sharp", "sharp": "asus_sharp", "blu": "blu", "lava": "lava",
-    "lenovo": "lenovo", "meizu": "meizu", "wiko": "wiko",
-    "rockchip": "rockchip", "symphony": "symphony",
+    "huawei": "huawei", "honor": "huawei", "motorola": "motorola",
+    "nokia": "nokia", "tcl": "tcl_zte", "alcatel": "tcl_zte",
+    "zte": "tcl_zte", "asus": "asus_sharp", "sharp": "asus_sharp",
+    "blu": "blu", "lava": "lava", "lenovo": "lenovo", "meizu": "meizu",
+    "wiko": "wiko", "rockchip": "rockchip", "symphony": "symphony",
+    "ulefone": "others", "blackview": "others", "t mobile": "others",
+    "t-mobile": "others",
+    "allview": "allview", "coolpad": "coolpad", "micromax": "micromax",
+    "vsmart": "vsmart", "yezz": "yezz", "amazon": "amazon",
+    "archos": "archos",
 }
+
+# Catalogue brands deliberately kept out of the database: LG left the phone
+# business; HTC is legacy hardware FlashPilot does not service.
+EXCLUDED_BRANDS = {"lg", "htc"}
 
 VALID_ENGINES = {"odin", "mtk", "qcom", "spd", "rockchip", "apple", "motorola"}
 VALID_STATUS = {"researched", "planned"}
@@ -87,6 +96,19 @@ def _is_covered(brand_label, model, names):
         len(_compact(name)) >= 4 and _compact(name) in compact_model
         for name in known
     )
+
+
+def test_every_catalogue_brand_is_mapped_or_excluded(catalogue):
+    """A brand missing from the alias table silently drops out of every
+    coverage count (Honor, Ulefone, Blackview and T-Mobile all did), so every
+    catalogue brand must be either mapped or explicitly excluded."""
+    unmapped = [
+        brand
+        for brand in sorted({r["brand"] for r in catalogue}, key=str.lower)
+        if brand.lower() not in BRAND_ALIASES
+        and brand.lower() not in EXCLUDED_BRANDS
+    ]
+    assert not unmapped, f"catalogue brands with no alias or exclusion: {unmapped}"
 
 
 def test_every_spd_catalogue_row_is_supported(supported, catalogue):
