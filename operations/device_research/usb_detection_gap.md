@@ -135,7 +135,7 @@ their fixes whenever a flow fails for lack of a device.
 
 | Gap | Impact | Effort |
 |---|---|---|
-| No port-reset retry on enumeration failure | Some devices only appear after a `usb_reset` | S |
+| ~~No port-reset retry on enumeration failure~~ | ~~Some devices only appear after a `usb_reset`~~ — **done**: `detect-retry <port>` (bounded reset + re-poll, flashing stages refused) | S |
 | PID table only as good as observed pairs | Unknown PIDs fall to vendor-only labels | S (ongoing) |
 | No USB descriptor quirk database | Devices with malformed descriptors can misclassify | M |
 | ~~No permission preflight in the GUI~~ | ~~A missing udev rule surfaces as "no device" rather than "no access"~~ — **done**: `open_error` in detection + setup-check surfaced | S |
@@ -143,8 +143,18 @@ their fixes whenever a flow fails for lack of a device.
 
 ## 5. Recommendations
 
-1. **Fall back to a port reset and re-enumerate** when a scan finds nothing and
-   a device was previously present.
+1. ~~**Fall back to a port reset and re-enumerate** when a scan finds nothing and
+   a device was previously present.~~ **Done.** `detect-retry <port> [timeout]`
+   (`src/usb/mod.rs`, wired into F5 via `bridge.detect_retry`): a present-but-
+   wedged port (`open_error: busy`, normal-boot mode only) gets one
+   USBDEVFS_RESET and a bounded re-poll; an absent port is never reset — it is
+   polled briefly for a self re-enumeration and then reported honestly.
+   Flashing stages (BROM/preloader/DA/EDL/Odin/HID/SPD/fastboot/Apple) and hubs
+   are always refused, and a 30 s per-port cooldown plus the
+   no-operation-running guard stop reset loops. Validated live on a TECNO
+   SPARK 8 (`0e8d:201c`, port `1-2`) for the present and absent paths; the
+   busy→reset path is logic-tested and needs a genuinely wedged device to
+   verify on hardware.
 2. ~~**Surface permission errors** distinctly from "no device" — check the udev
    rule for the VID before reporting absence.~~ **Done.** Detection rows carry
    `open_error` (§3.1), `setup-check` is reachable from Python

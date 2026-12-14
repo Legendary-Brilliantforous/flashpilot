@@ -405,6 +405,27 @@ def setup_check(with_apple=False):
     return json.loads(_run(args))
 
 
+def detect_retry(port, timeout=8):
+    """Re-scan a previously-seen stable port path, with a reset fallback.
+
+    ``port`` is the device's ``port_numbers`` path (e.g. ``"1-2"``) from an
+    earlier detection. The Rust side returns one of:
+
+    - ``{"reset": False, "recovered": True, "reason": "present", "devices": [...]}`
+      — the device is there and healthy, nothing was done;
+    - ``{"reset": True, "recovered": bool, ...}`` — the port was wedged
+      (``open_error: busy``) and a USB port reset was sent; ``recovered``
+      says whether it re-enumerated cleanly within ``timeout`` seconds;
+    - ``{"reset": False, "recovered": False, "reason": ...}`` — the port is
+      absent from the bus (nothing to reset; replug) or a reset was refused
+      (hub, flashing stage, permission problem).
+
+    Flashing-stage devices (BROM/EDL/Odin/fastboot/SPD) are never reset, and
+    permission-denied ports are reported instead of being reset pointlessly.
+    """
+    return json.loads(_run(["detect-retry", str(port), str(int(timeout))]))
+
+
 def flow_list():
     """The Rust flow registry — every flow (key, label, job, mode) the app
     supports. The engine's source of truth under the "everything except the

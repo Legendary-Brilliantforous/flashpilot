@@ -245,6 +245,21 @@
   connected".
 - `bridge.setup_check()` exposes the `setup-check` report to the Python layer.
 
+### USB — bounded reset-and-re-scan for a vanished phone
+- New `detect-retry <port> [timeout]` (and `bridge.detect_retry`, wired into
+  F5): when a scan that just found the phone empty-handed has a
+  previously-seen stable port path, the port is re-scanned and, if it is
+  wedged (`open_error: busy`, normal-boot mode), one USB port reset is sent
+  and re-enumeration awaited for up to `timeout` seconds.
+- Safety rails around the reset: absent ports are never reset (replug is the
+  only fix), hubs and flashing-stage devices (BROM/preloader/DA, EDL, Odin,
+  Samsung HID, SPD, fastboot, Apple) are always refused, permission-denied
+  ports are reported instead of being reset pointlessly, a failed retry arms
+  a 30 s per-port cooldown, and the retry never runs while an operation is
+  in flight.
+- Validated on hardware (TECNO SPARK 8) for the present and absent paths;
+  the busy→reset path is covered by unit tests on the decision logic.
+
 ### MTK / BROM — Oppo/Realme vendor-reserve partitions are never erased
 - Bulk `format all + download` on an Oppo/Realme device no longer resolves
   `opporeserve1/2/3`, `oplusreserve1/2/3`, `oppo_custom` or `oplus_custom` as

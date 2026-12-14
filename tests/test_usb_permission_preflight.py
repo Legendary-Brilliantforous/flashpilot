@@ -127,3 +127,21 @@ def test_coach_no_device_survives_bridge_failure(monkeypatch):
     text = "\n".join(coach._ui.line.lines)
     assert "preflight skipped" in text
     assert "[setup] a device may be connected" not in text
+
+
+# --- bridge.detect_retry -----------------------------------------------------
+
+def test_detect_retry_builds_detect_retry_args(monkeypatch):
+    calls = []
+
+    def fake_run(args, *a, **kw):
+        calls.append(list(args))
+        return json.dumps({"reset": False, "recovered": True, "reason": "present", "devices": []})
+
+    monkeypatch.setattr(bridge, "_run", fake_run)
+    report = bridge.detect_retry("1-2")
+    assert calls == [["detect-retry", "1-2", "8"]]
+    assert report["reason"] == "present"
+
+    bridge.detect_retry("2-1.4", timeout=15)
+    assert calls[-1] == ["detect-retry", "2-1.4", "15"]

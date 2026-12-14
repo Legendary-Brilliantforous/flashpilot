@@ -48,6 +48,7 @@ fn main() {
         eprintln!("  detect                 list USB devices (all + Samsung filter)");
         eprintln!("  detect-merged          filter phones + merge USB/ADB into unified rows");
         eprintln!("  setup-check            diagnose udev rules / permissions / ModemManager / usbmuxd setup");
+        eprintln!("  detect-retry <port> [s] re-scan a previously-seen port path; reset it if wedged (busy)");
         eprintln!("  hid-list               list HID interfaces on Samsung devices");
         eprintln!(
             "  hid-open <path> <out>  send hex bytes <out> to HID report, print response hex"
@@ -2026,6 +2027,17 @@ fn main() {
         }
         "apple-detect" => apple::apple_detect_cli(),
         "apple-info" => apple::apple_info_cli(),
+        "detect-retry" => {
+            if args.len() < 3 {
+                eprintln!("usage: flashpilot-bridge detect-retry <port-path> [timeout_secs]");
+                eprintln!("  <port-path>  stable port path of a previously-seen device (e.g. 1-2)");
+                eprintln!("  Rescans; if the port is present but wedged (busy) a USB port reset");
+                eprintln!("  is sent and re-enumeration is awaited. Absent ports are never reset.");
+                exit(2);
+            }
+            let timeout: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(8);
+            usb::detect_retry(&args[2], timeout)
+        }
         "detect-merged" => {
             if args.len() > 3 {
                 eprintln!("usage: flashpilot-bridge detect-merged [--vid 0xXXXX]");

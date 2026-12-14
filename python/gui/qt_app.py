@@ -12344,6 +12344,27 @@ class FlashPilotWindow(
             self._ai_panel_keep_on_screen()
 
     # ----------------------------- device scan ----------------------------
+    def _phone_retry_candidate(self):
+        """Freshest recently-seen phone port eligible for a detect-retry.
+
+        Returns ``(port, label)`` or ``(None, "")``. Eligibility: the port
+        held a normal-boot phone in the last 10 minutes, and no retry ran on
+        it in the last 30 seconds — the cooldown is what stops a stuck device
+        from being reset over and over by repeated F5 presses.
+        """
+        seen = getattr(self, "_phone_ports_seen", None) or {}
+        cooldown = getattr(self, "_phone_retry_cooldown", None) or {}
+        now = _time.monotonic()
+        best_port, best_label, best_ts = None, "", 0.0
+        for port, (ts, label) in seen.items():
+            if now - ts > 600:  # seen too long ago: the phone probably left
+                continue
+            if now - cooldown.get(port, 0.0) < 30:  # retried recently
+                continue
+            if ts > best_ts:
+                best_port, best_label, best_ts = port, label, ts
+        return best_port, best_label
+
     def refresh_device(self):
         def work():
             lines = []
@@ -12353,6 +12374,23 @@ class FlashPilotWindow(
             except bridge.BridgeError as e:
                 self._ui.status.emit(f"bridge error: {e}")
                 return
+
+            # Remember which stable port paths held normal-boot phones, so a
+            # later scan that comes up empty can offer the bounded
+            # reset-and-re-scan fallback (detect-retry) instead of a bare
+            # "no phone" report. Flashing-stage rows are not remembered: a
+            # BROM/EDL/Odin device must never be port-reset.
+            now = _time.monotonic()
+            seen = getattr(self, "_phone_ports_seen", None) or {}
+            for d in usb:
+                if not isinstance(d, dict):
+                    continue
+                port = d.get("port_numbers")
+                if port and d.get("mode") in (
+                    "mediatek", "android-adb", "android-mtp", "google", "motorola",
+                ):
+                    seen[port] = (now, d.get("product") or d.get("manufacturer") or "")
+            self._phone_ports_seen = seen
 
             # Buckets come from the Rust-classified merged rows (no VID
             # tables down here); the raw detect_usb dicts, matched by
@@ -12428,6 +12466,47 @@ class FlashPilotWindow(
                     )
             else:
                 lines.append("No phone detected over USB (plug it in, check cable/port)")
+                # The phone was on the bus moments ago: before telling the
+                # user to replug, try the bounded reset fallback — one port
+                # reset max, only for a normal-boot device we remember, never
+                # while an operation is running, and never twice in a row
+                # (cooldown) so a stuck device cannot be reset in a loop.
+                retry_port, retry_label = self._phone_retry_candidate()
+                if retry_port and _flows_running() == 0:
+                    lines.append(
+                        f"  [retry] {retry_label or 'phone'} was on port {retry_port} — "
+                        "re-scanning it (port reset if wedged) ..."
+                    )
+                    try:
+                        report = bridge.detect_retry(retry_port, timeout=8)
+                    except bridge.BridgeError as e:
+                        report = {"reset": False, "recovered": False, "reason": str(e)}
+                    reason = report.get("reason", "")
+                    if report.get("recovered"):
+                        lines.append(
+                            f"  [retry] recovered on port {retry_port}"
+                            + (" (port reset sent)" if report.get("reset") else "")
+                        )
+                        for d in report.get("devices", []):
+                            lines.extend(_fmt_usb_full(d))
+                        self._phone_ports_seen[retry_port] = (
+                            _time.monotonic(), retry_label or "")
+                        # Rebuild the whole view now that the phone is back.
+                        self.refresh_device()
+                        return
+                    # Any failed attempt (reset sent and lost, or still absent)
+                    # arms the cooldown so the same port is not retried in a
+                    # loop on the next F5.
+                    cooldown = getattr(self, "_phone_retry_cooldown", None) or {}
+                    cooldown[retry_port] = _time.monotonic()
+                    self._phone_retry_cooldown = cooldown
+                    if report.get("reset"):
+                        lines.append(
+                            f"  [retry] port reset sent but the device did not come "
+                            f"back: {reason}. Replug the cable."
+                        )
+                    else:
+                        lines.append(f"  [retry] {reason}")
 
             if hid:
                 lines.append("HID targets (download mode):")
