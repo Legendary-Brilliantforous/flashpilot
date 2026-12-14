@@ -72,6 +72,9 @@ fn main() {
         eprintln!(
             "  mtk-payload-check      show which bypass_utility payloads are installed (no device)"
         );
+        eprintln!(
+            "  qcom-payload-check [soc] show resolved Qualcomm programmer candidates (no device)"
+        );
         eprintln!("  mtk-sla-keys           BROM SLA key inventory: vendor, DA codes, provenance, fingerprints (JSON)");
         eprintln!("  mtk-brom-dump <t> <out>  run the bypass and save the BootROM if the payload offers one");
         eprintln!(
@@ -781,6 +784,10 @@ fn main() {
                 "mtk_bypass" => mtk_exploit::brom_bypass(&args[2]),
                 _ => Err(mtk_exploit::unknown_type_error(&args[3])),
             }
+        }
+        "qcom-payload-check" => {
+            let soc = args.get(2).map(|s| s.as_str()).filter(|s| !s.is_empty());
+            qualcomm::payload_check(soc)
         }
         "qcom-detect" => {
             let _ = qualcomm::qcom_detect_typed();

@@ -212,7 +212,7 @@ needed.
 |---|---|---|---|
 | 1 | ~~Wire `mtk-exploit` end-to-end (it still short-circuits to a logging stub on some paths); `mtk-factory`/`mtk-dealer` are **removed**, not pending — there is no vendor command to wire~~ **Done** — audited: every documented type does real work; the only stub was `dump_preloader` falling through to the full bypass, now a real dump that rejects unknown types | removes the "looks supported, silently does nothing" class of bug | S |
 | 2 | Add the watchdog disable before long dumps (see `mtk_gap_analysis.md` §4.3) | removes mid-dump resets on armed BROMs | S |
-| 3 | Extend the Qualcomm programmer index beyond the bundled set (per-model `~/.local/share/flashpilot/payloads/qcom/<soc>/`) | covers models whose programmer is not in the bundle | M |
+| 3 | ~~Extend the Qualcomm programmer index beyond the bundled set (per-model `~/.local/share/flashpilot/payloads/qcom/<soc>/`)~~ **Done** — the per-model user dir, alphabetical drop-in subdirs and SoC/env-hint resolution already existed and are index/sha-verified; the missing piece was visibility, now covered by `qcom-payload-check [soc]` (per-dir candidates, skip reasons, Sahara try order) | covers models whose programmer is not in the bundle | M |
 | 4 | Add more FRP bypass methods for MTK/QC/SPD | already covered per engine; more variants possible | M |
 | 5 | Add more IMEI repair methods | already covered per engine; more variants possible | M |
 | 6 | Add more partition operations (restore-in-place, region clone) | format/backup/restore/readback exist; more possible | S/M |

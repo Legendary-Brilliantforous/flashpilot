@@ -245,6 +245,18 @@
   connected".
 - `bridge.setup_check()` exposes the `setup-check` report to the Python layer.
 
+### Qualcomm — programmer visibility (`qcom-payload-check`)
+- New read-only `qcom-payload-check [soc]` (mirrors `mtk-payload-check`):
+  lists every payload directory in resolution order (per-model user dir
+  first), whether it is index-driven or scanned, how many programmer
+  candidates it contributes for the SoC hint, and why entries were skipped
+  (missing file, sha256 mismatch) — then the full ordered list the Sahara
+  layer would try and the image it would open with.
+- The per-model drop-in mechanism itself
+  (`~/.local/share/flashpilot/payloads/qcom/<soc>/prog.mbn`, plus
+  `QCOM_SOC`/`QCOM_MODEL`/USB-product hints) already existed and is
+  unchanged; the command makes it discoverable instead of invisible.
+
 ### USB — bounded reset-and-re-scan for a vanished phone
 - New `detect-retry <port> [timeout]` (and `bridge.detect_retry`, wired into
   F5): when a scan that just found the phone empty-handed has a

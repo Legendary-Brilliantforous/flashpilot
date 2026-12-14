@@ -683,10 +683,135 @@ struct QcomFirehoseSession {
     soc: Option<String>,
 }
 
+/// Read-only summary of the Qualcomm programmer payload directories
+/// (`qcom-payload-check [soc]`). For every directory in resolution order it
+/// reports whether it carries an `index.json`, how many programmer candidates
+/// it contributes for `soc`, and how many index entries were skipped
+/// (missing file or sha256 mismatch). `order` is the full candidate list the
+/// Sahara layer would try, `first` the image it would open with. Pure
+/// diagnostics over the filesystem — no device, no writes.
+pub fn summarize_programmer_dirs(dirs: &[PathBuf], soc: Option<&str>) -> serde_json::Value {
+    let mut dir_reports: Vec<serde_json::Value> = Vec::new();
+    let mut order: Vec<String> = Vec::new();
+
+    for dir in dirs {
+        if !dir.is_dir() {
+            continue;
+        }
+        let mut candidates = 0usize;
+        let mut skipped_missing = 0usize;
+        let mut skipped_sha = 0usize;
+        let mut indexed = false;
+
+        let index_path = dir.join("index.json");
+        if index_path.is_file() {
+            if let Ok(json) = std::fs::read_to_string(&index_path) {
+                if let Ok(entries) = parse_programmer_index(&json) {
+                    indexed = true;
+                    for entry in order_programmer_entries(&entries, soc) {
+                        let path = dir.join(&entry.file);
+                        if !path.is_file() {
+                            skipped_missing += 1;
+                            continue;
+                        }
+                        if !index_sha_ok(&path, &entry.sha256) {
+                            skipped_sha += 1;
+                            continue;
+                        }
+                        candidates += 1;
+                        let shown = path.display().to_string();
+                        if !order.contains(&shown) {
+                            order.push(shown);
+                        }
+                    }
+                }
+            }
+        } else {
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                let mut files: Vec<PathBuf> = entries
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_file() && has_programmer_extension(p))
+                    .collect();
+                files.sort();
+                candidates = files.len();
+                for f in files {
+                    let shown = f.display().to_string();
+                    if !order.contains(&shown) {
+                        order.push(shown);
+                    }
+                }
+            }
+        }
+
+        dir_reports.push(serde_json::json!({
+            "dir": dir.display().to_string(),
+            "indexed": indexed,
+            "candidates": candidates,
+            "skipped_missing": skipped_missing,
+            "skipped_sha": skipped_sha,
+        }));
+    }
+
+    serde_json::json!({
+        "soc_hint": soc,
+        "dirs": dir_reports,
+        "order": order,
+        "first": order.first(),
+    })
+}
+
+/// Human rendering of [`summarize_programmer_dirs`] for the
+/// `qcom-payload-check` CLI, in the style of `mtk-payload-check`.
+pub fn payload_check(soc: Option<&str>) -> Result<String> {
+    let dirs = programmer_dirs(soc);
+    let summary = summarize_programmer_dirs(&dirs, soc);
+    let mut out = String::new();
+    match soc {
+        Some(s) => out.push_str(&format!("SoC hint: {s}\n")),
+        None => out.push_str("SoC hint: none (pass one, or set QCOM_SOC / QCOM_MODEL)\n"),
+    }
+    for dir in summary["dirs"].as_array().unwrap_or(&Vec::new()) {
+        out.push_str(&format!(
+            "  {:>2} candidate(s)  {}{}{}\n",
+            dir["candidates"],
+            dir["dir"].as_str().unwrap_or("?"),
+            if dir["indexed"].as_bool().unwrap_or(false) {
+                "  [indexed]"
+            } else {
+                "  [scanned]"
+            },
+            {
+                let missing = dir["skipped_missing"].as_u64().unwrap_or(0);
+                let sha = dir["skipped_sha"].as_u64().unwrap_or(0);
+                if missing + sha == 0 {
+                    String::new()
+                } else {
+                    format!("  (skipped: {missing} missing, {sha} sha-mismatch)")
+                }
+            }
+        ));
+    }
+    if summary["dirs"].as_array().map(|d| d.is_empty()).unwrap_or(true) {
+        out.push_str("  (no payload directory exists yet)\n");
+    }
+    match summary["first"].as_str() {
+        Some(first) => out.push_str(&format!(
+            "Sahara would open with: {first}\n(then {} more candidate(s) in order)\n",
+            summary["order"].as_array().map(|a| a.len()).unwrap_or(0) - 1
+        )),
+        None => out.push_str(
+            "No programmer resolved. Drop a per-model image in\n  \
+             ~/.local/share/flashpilot/payloads/qcom/<soc>/prog.mbn\n\
+             (or add it to payloads/qcom + index.json) and re-run.\n",
+        ),
+    }
+    Ok(out)
+}
+
 /// Best-effort SoC/model hint for programmer selection. `QCOM_SOC` /
 /// `QCOM_MODEL` win; otherwise the USB product string is used.
-fn soc_hint_for_device(dev: &crate::config::DeviceInfo) -> Option<String> {
-    if let Some(hint) = soc_hint_from_env() {
+fn soc_hint_for_device(dev: &crate::config::DeviceInfo) -> Option<String> {    if let Some(hint) = soc_hint_from_env() {
         return Some(hint);
     }
     dev.product
@@ -2158,9 +2283,52 @@ mod tests {
         assert!(parse_programmer_index("not json").is_err());
     }
 
+    /// The payload-check summary must report what the Sahara layer would
+    /// actually try, per directory: indexed vs scanned, candidates in try
+    /// order, and honest skip counts (missing file, sha256 mismatch).
     #[test]
-    fn soc_match_is_case_insensitive_and_ordered_first() {
-        let entries = parse_programmer_index(INDEX).unwrap();
+    fn payload_summary_reports_candidates_skips_and_order() {
+        let dir = temp_dir("payload_check");
+        let good = dir.join("prog_soc.mbn");
+        std::fs::write(&good, b"\x01\x02\x03\x04").unwrap();
+        let generic = dir.join("prog_generic.mbn");
+        std::fs::write(&generic, b"\x05\x06\x07\x08").unwrap();
+        let sha = crate::util::sha256_file(&good).unwrap();
+        let sha_generic = crate::util::sha256_file(&generic).unwrap();
+        std::fs::write(dir.join("badsha.mbn"), b"\xaa\xbb\xcc\xdd").unwrap();
+        std::fs::write(
+            dir.join("index.json"),
+            format!(
+                r#"[
+                    {{"file": "prog_soc.mbn", "socs": ["SM6125"], "sha256": "{sha}"}},
+                    {{"file": "prog_generic.mbn", "socs": [], "sha256": "{sha_generic}"}},
+                    {{"file": "gone.mbn", "socs": [], "sha256": ""}},
+                    {{"file": "badsha.mbn", "socs": [], "sha256": "deadbeef"}}
+                ]"#
+            ),
+        )
+        .unwrap();
+
+        let summary = summarize_programmer_dirs(&[dir.clone()], Some("sm6125"));
+        assert_eq!(summary["soc_hint"], "sm6125");
+        let dirs = summary["dirs"].as_array().unwrap();
+        assert_eq!(dirs.len(), 1);
+        assert_eq!(dirs[0]["indexed"], true);
+        assert_eq!(dirs[0]["candidates"], 2, "{dirs:?}");
+        assert_eq!(dirs[0]["skipped_missing"], 1, "{dirs:?}");
+        assert_eq!(dirs[0]["skipped_sha"], 1, "{dirs:?}");
+        // SoC-matching entry first, generic second; duplicates dropped.
+        assert_eq!(
+            summary["order"].as_array().unwrap().len(),
+            2,
+            "{summary:?}"
+        );
+        assert_eq!(summary["first"], good.display().to_string());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn soc_match_is_case_insensitive_and_ordered_first() {        let entries = parse_programmer_index(INDEX).unwrap();
         let ordered = order_programmer_entries(&entries, Some("msm8998"));
         assert_eq!(
             ordered.iter().map(|e| e.file.as_str()).collect::<Vec<_>>(),
