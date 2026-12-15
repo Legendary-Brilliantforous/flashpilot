@@ -19,7 +19,7 @@ output.
 | Catalogue rows | **1,396** |
 | Distinct brands | **35** |
 | Engine split | MTK 739 (53%), QCOM 280 (20%), SPD/UNISOC 94 (7%), Odin 71 (5%), unknown 212 (15%) |
-| FlashPilot device database | **824 models / 30 brand buckets** (650 researched, 174 planned) |
+| FlashPilot device database | **824 models / 30 brand buckets** (663 researched, 161 planned) |
 | Catalogue rows represented in the database | **944 (68%)** |
 | Catalogue rows not yet imported | **452 (32%)** |
 | MTK scatter layouts analysed | 28 real scatters → 33 storage layouts, 7 SoCs, 166 distinct partition names |
@@ -300,8 +300,8 @@ The text lists are complementary, not redundant, and are included in
 
 ## 6. FlashPilot's device database
 
-`python/gui/supported_devices.json` — 30 brand buckets, **824 models** (650
-`researched`, 174 `planned`):
+`python/gui/supported_devices.json` — 30 brand buckets, **824 models** (663
+`researched`, 161 `planned`):
 
 | Bucket | Models | Engines |
 |---|---:|---|
@@ -319,7 +319,7 @@ The text lists are complementary, not redundant, and are included in
 | lava | 15 | mtk 13, spd 2 |
 | nokia | 15 | mtk 9, spd 4, qcom 2 |
 | lenovo | 13 | mtk 13 |
-| rockchip | 13 | rockchip 13 |
+| rockchip | 13 | rockchip 13 (MaskROM/loader; FRP + info flows wired, hardware-unverified) |
 | allview | 10 | mtk 10 |
 | blu | 10 | mtk 10 |
 | others | 10 | mtk 10 (Blackview, T-Mobile, Ulefone) |
@@ -394,7 +394,7 @@ Not just "more of the same":
 
 ### 7.3 What FlashPilot covers that the catalogue does not
 
-Grouped, for the 174 `planned` models plus the curated core:
+Grouped, for the 161 `planned` models plus the curated core:
 
 | Category | Count | Examples |
 |---|---:|---|

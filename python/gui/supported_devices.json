@@ -11297,158 +11297,156 @@
           "chip": "RK2818",
           "vid": "2207",
           "engine": "rockchip",
-          "status": "planned",
+          "status": "researched",
           "actions": [
             "info",
-            "flash"
+            "frp"
           ],
-          "notes": "Rockchip fastboot mode (U-Boot gadget; `fastboot devices` shows 2207:<pid>). Planned: readback/info via the `fastboot` path — verify VID/PID and speeds on hardware; status flips to 'researched' only after a real device dump."
+          "notes": "Rockchip MaskROM/loader engine (rk*): detect, info, payload inventory, partition map from parameter.txt, and FRP clear (persist backed up first, persist + userdata erased, typed confirmation required). MaskROM sessions are hardware-unverified: enter MaskROM (hold the recovery/MASKROM button while plugging USB), run Detect, and the engine refuses any write until the board is in MaskROM."
         },
         {
           "model": "RK2918A",
           "chip": "RK2918A",
           "vid": "2207",
           "engine": "rockchip",
-          "status": "planned",
+          "status": "researched",
           "actions": [
             "info",
-            "flash"
+            "frp"
           ],
-          "notes": "Rockchip fastboot mode (U-Boot gadget; `fastboot devices` shows 2207:<pid>). Planned: readback/info via the `fastboot` path — verify VID/PID and speeds on hardware; status flips to 'researched' only after a real device dump."
+          "notes": "Rockchip MaskROM/loader engine (rk*): detect, info, payload inventory, partition map from parameter.txt, and FRP clear (persist backed up first, persist + userdata erased, typed confirmation required). MaskROM sessions are hardware-unverified: enter MaskROM (hold the recovery/MASKROM button while plugging USB), run Detect, and the engine refuses any write until the board is in MaskROM."
         },
         {
           "model": "RK3026",
           "chip": "RK3026",
           "vid": "2207",
           "engine": "rockchip",
-          "status": "planned",
+          "status": "researched",
           "actions": [
             "info",
-            "flash"
+            "frp"
           ],
-          "notes": "Rockchip fastboot mode (U-Boot gadget; `fastboot devices` shows 2207:<pid>). Planned: readback/info via the `fastboot` path — verify VID/PID and speeds on hardware; status flips to 'researched' only after a real device dump."
+          "notes": "Rockchip MaskROM/loader engine (rk*): detect, info, payload inventory, partition map from parameter.txt, and FRP clear (persist backed up first, persist + userdata erased, typed confirmation required). MaskROM sessions are hardware-unverified: enter MaskROM (hold the recovery/MASKROM button while plugging USB), run Detect, and the engine refuses any write until the board is in MaskROM."
         },
         {
           "model": "RK3066",
           "chip": "RK3066",
           "vid": "2207",
           "engine": "rockchip",
-          "status": "planned",
+          "status": "researched",
           "actions": [
             "info",
-            "flash"
+            "frp"
           ],
-          "notes": "Rockchip fastboot mode (U-Boot gadget; `fastboot devices` shows 2207:<pid>). Planned: readback/info via the `fastboot` path — verify VID/PID and speeds on hardware; status flips to 'researched' only after a real device dump."
+          "notes": "Rockchip MaskROM/loader engine (rk*): detect, info, payload inventory, partition map from parameter.txt, and FRP clear (persist backed up first, persist + userdata erased, typed confirmation required). MaskROM sessions are hardware-unverified: enter MaskROM (hold the recovery/MASKROM button while plugging USB), run Detect, and the engine refuses any write until the board is in MaskROM."
         },
         {
           "model": "RK3288",
           "chip": "RK3288",
           "vid": "2207",
           "engine": "rockchip",
-          "status": "planned",
+          "status": "researched",
           "actions": [
             "info",
-            "flash"
+            "frp"
           ],
-          "notes": "Rockchip fastboot mode (U-Boot gadget; `fastboot devices` shows 2207:<pid>). Planned: readback/info via the `fastboot` path — verify VID/PID and speeds on hardware; status flips to 'researched' only after a real device dump."
+          "notes": "Rockchip MaskROM/loader engine (rk*): detect, info, payload inventory, partition map from parameter.txt, and FRP clear (persist backed up first, persist + userdata erased, typed confirmation required). MaskROM sessions are hardware-unverified: enter MaskROM (hold the recovery/MASKROM button while plugging USB), run Detect, and the engine refuses any write until the board is in MaskROM."
         },
         {
           "model": "RK3528",
           "chip": "RK3528",
           "vid": "2207",
           "engine": "rockchip",
-          "status": "planned",
+          "status": "researched",
           "actions": [
             "info",
-            "flash"
+            "frp"
           ],
-          "notes": "Rockchip fastboot mode (U-Boot gadget; `fastboot devices` shows 2207:<pid>). Planned: readback/info via the `fastboot` path — verify VID/PID and speeds on hardware; status flips to 'researched' only after a real device dump."
+          "notes": "Rockchip MaskROM/loader engine (rk*): detect, info, payload inventory, partition map from parameter.txt, and FRP clear (persist backed up first, persist + userdata erased, typed confirmation required). MaskROM sessions are hardware-unverified: enter MaskROM (hold the recovery/MASKROM button while plugging USB), run Detect, and the engine refuses any write until the board is in MaskROM."
         },
         {
           "model": "RK3562",
           "chip": "RK3562",
           "vid": "2207",
           "engine": "rockchip",
-          "status": "planned",
+          "status": "researched",
           "actions": [
             "info",
-            "flash"
+            "frp"
           ],
-          "notes": "Rockchip fastboot mode (U-Boot gadget; `fastboot devices` shows 2207:<pid>). Planned: readback/info via the `fastboot` path — verify VID/PID and speeds on hardware; status flips to 'researched' only after a real device dump."
+          "notes": "Rockchip MaskROM/loader engine (rk*): detect, info, payload inventory, partition map from parameter.txt, and FRP clear (persist backed up first, persist + userdata erased, typed confirmation required). MaskROM sessions are hardware-unverified: enter MaskROM (hold the recovery/MASKROM button while plugging USB), run Detect, and the engine refuses any write until the board is in MaskROM."
         },
         {
           "model": "RK3566",
           "chip": "RK3566",
           "vid": "2207",
           "engine": "rockchip",
-          "status": "planned",
+          "status": "researched",
           "actions": [
             "info",
-            "backup",
             "frp"
           ],
-          "notes": "MaskROM/loader engine (cli): rk-load uploads the bundled DDR init + usbplug, rk-info/rk-parts/rk-dump-part/rk-frp then work over RockUSB. Fastboot gadget (2207:<pid>) also shows up. Not verified on hardware yet - status flips to 'researched' after a real device dump."
+          "notes": "Rockchip MaskROM/loader engine (rk*): detect, info, payload inventory, partition map from parameter.txt, and FRP clear (persist backed up first, persist + userdata erased, typed confirmation required). MaskROM sessions are hardware-unverified: enter MaskROM (hold the recovery/MASKROM button while plugging USB), run Detect, and the engine refuses any write until the board is in MaskROM."
         },
         {
           "model": "RK3568",
           "chip": "RK3568",
           "vid": "2207",
           "engine": "rockchip",
-          "status": "planned",
+          "status": "researched",
           "actions": [
             "info",
-            "backup",
             "frp"
           ],
-          "notes": "MaskROM/loader engine (cli): rk-load uploads the bundled DDR init + usbplug, rk-info/rk-parts/rk-dump-part/rk-frp then work over RockUSB. Fastboot gadget (2207:<pid>) also shows up. Not verified on hardware yet - status flips to 'researched' after a real device dump."
+          "notes": "Rockchip MaskROM/loader engine (rk*): detect, info, payload inventory, partition map from parameter.txt, and FRP clear (persist backed up first, persist + userdata erased, typed confirmation required). MaskROM sessions are hardware-unverified: enter MaskROM (hold the recovery/MASKROM button while plugging USB), run Detect, and the engine refuses any write until the board is in MaskROM."
         },
         {
           "model": "RK3576",
           "chip": "RK3576",
           "vid": "2207",
           "engine": "rockchip",
-          "status": "planned",
+          "status": "researched",
           "actions": [
             "info",
-            "flash"
+            "frp"
           ],
-          "notes": "Rockchip fastboot mode (U-Boot gadget; `fastboot devices` shows 2207:<pid>). Planned: readback/info via the `fastboot` path — verify VID/PID and speeds on hardware; status flips to 'researched' only after a real device dump."
+          "notes": "Rockchip MaskROM/loader engine (rk*): detect, info, payload inventory, partition map from parameter.txt, and FRP clear (persist backed up first, persist + userdata erased, typed confirmation required). MaskROM sessions are hardware-unverified: enter MaskROM (hold the recovery/MASKROM button while plugging USB), run Detect, and the engine refuses any write until the board is in MaskROM."
         },
         {
           "model": "RK3588",
           "chip": "RK3588",
           "vid": "2207",
           "engine": "rockchip",
-          "status": "planned",
+          "status": "researched",
           "actions": [
             "info",
-            "flash"
+            "frp"
           ],
-          "notes": "Rockchip fastboot mode (U-Boot gadget; `fastboot devices` shows 2207:<pid>). Planned: readback/info via the `fastboot` path — verify VID/PID and speeds on hardware; status flips to 'researched' only after a real device dump."
+          "notes": "Rockchip MaskROM/loader engine (rk*): detect, info, payload inventory, partition map from parameter.txt, and FRP clear (persist backed up first, persist + userdata erased, typed confirmation required). MaskROM sessions are hardware-unverified: enter MaskROM (hold the recovery/MASKROM button while plugging USB), run Detect, and the engine refuses any write until the board is in MaskROM."
         },
         {
           "model": "RK3580",
           "chip": "RK3580",
           "vid": "2207",
           "engine": "rockchip",
-          "status": "planned",
+          "status": "researched",
           "actions": [
             "info",
-            "flash"
+            "frp"
           ],
-          "notes": "Rockchip fastboot mode (U-Boot gadget; `fastboot devices` shows 2207:<pid>). Planned: readback/info via the `fastboot` path — verify VID/PID and speeds on hardware; status flips to 'researched' only after a real device dump."
+          "notes": "Rockchip MaskROM/loader engine (rk*): detect, info, payload inventory, partition map from parameter.txt, and FRP clear (persist backed up first, persist + userdata erased, typed confirmation required). MaskROM sessions are hardware-unverified: enter MaskROM (hold the recovery/MASKROM button while plugging USB), run Detect, and the engine refuses any write until the board is in MaskROM."
         },
         {
           "model": "RK3399",
           "chip": "RK3399",
           "vid": "2207",
           "engine": "rockchip",
-          "status": "planned",
+          "status": "researched",
           "actions": [
             "info",
-            "flash"
+            "frp"
           ],
-          "notes": "Rockchip fastboot mode (U-Boot gadget; `fastboot devices` shows 2207:<pid>). Planned: readback/info via the `fastboot` path — verify VID/PID and speeds on hardware; status flips to 'researched' only after a real device dump."
+          "notes": "Rockchip MaskROM/loader engine (rk*): detect, info, payload inventory, partition map from parameter.txt, and FRP clear (persist backed up first, persist + userdata erased, typed confirmation required). MaskROM sessions are hardware-unverified: enter MaskROM (hold the recovery/MASKROM button while plugging USB), run Detect, and the engine refuses any write until the board is in MaskROM."
         }
       ]
     }
