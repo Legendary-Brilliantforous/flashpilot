@@ -4014,6 +4014,473 @@ pub fn mtk_backup_gpt(target: &str, da_spec: &str, out_dir: &str) -> Result<Stri
     Ok(out.join("\n"))
 }
 
+/// One entry of a `mtk-backup-gpt` `manifest.json`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RestoreEntry {
+    pub name: String,
+    pub offset: u64,
+    pub size: u64,
+    pub sha256: String,
+    pub file: String,
+}
+
+/// Parse and validate a `manifest.json` written by `mtk-backup-gpt`.
+/// `only` (comma-separated names) restricts the plan; an `--only` name that
+/// is not in the manifest is an error, not a silent skip. Pure so the
+/// contract is testable without a device.
+pub(crate) fn plan_restore(
+    manifest_json: &str,
+    only: Option<&str>,
+) -> std::result::Result<Vec<RestoreEntry>, String> {
+    let doc: serde_json::Value = serde_json::from_str(manifest_json)
+        .map_err(|e| format!("manifest.json is not valid JSON: {e}"))?;
+    let rows = doc["partitions"]
+        .as_array()
+        .ok_or("manifest.json has no 'partitions' array (not an mtk-backup-gpt manifest)?")?;
+    let mut plan = Vec::new();
+    for row in rows {
+        let name = row["name"].as_str().unwrap_or_default().to_string();
+        if name.is_empty() {
+            return Err("manifest entry without a partition name".to_string());
+        }
+        if name.contains('/') || name.contains('\\') || name.contains("..") {
+            return Err(format!("unsafe partition name in manifest: {name:?}"));
+        }
+        let file = row["file"].as_str().unwrap_or_default().to_string();
+        if file.is_empty() {
+            return Err(format!("{name}: manifest entry without a file name"));
+        }
+        plan.push(RestoreEntry {
+            name,
+            offset: row["offset"].as_u64().unwrap_or(0),
+            size: row["size"].as_u64().unwrap_or(0),
+            sha256: row["sha256"].as_str().unwrap_or_default().trim().to_string(),
+            file,
+        });
+    }
+    if plan.is_empty() {
+        return Err("manifest lists no partitions".to_string());
+    }
+    if let Some(only) = only.map(str::trim).filter(|s| !s.is_empty()) {
+        let wanted: Vec<&str> = only.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+        let mut picked = Vec::new();
+        for want in &wanted {
+            match plan.iter().find(|e| &e.name == want) {
+                Some(entry) => picked.push(entry.clone()),
+                None => {
+                    return Err(format!(
+                        "--only names '{want}' but the manifest has no such partition (have: {})",
+                        plan.iter().map(|e| e.name.as_str()).collect::<Vec<_>>().join(", ")
+                    ))
+                }
+            }
+        }
+        plan = picked;
+    }
+    Ok(plan)
+}
+
+/// In-place guarantee: the backup's geometry must still match the device —
+/// same partition name, same start offset, same size. A GPT that drifted
+/// (repartition, different model) would silently scatter the image across the
+/// wrong layout, which is exactly the "restore" that bricks.
+pub(crate) fn restore_geometry_ok(
+    entry: &RestoreEntry,
+    gpt: &[(String, u64, u64)],
+) -> std::result::Result<(), String> {
+    let (_, start, size) = gpt
+        .iter()
+        .find(|(n, _, _)| *n == entry.name)
+        .ok_or_else(|| format!("{}: partition no longer exists on the device", entry.name))?;
+    if *start != entry.offset || *size != entry.size {
+        return Err(format!(
+            "{}: device geometry drifted (backup: start 0x{:x}, {} bytes; device: start 0x{:x}, {} bytes) — refusing an out-of-place restore",
+            entry.name, entry.offset, entry.size, start, size
+        ));
+    }
+    Ok(())
+}
+
+/// Validate one restore entry against the backup directory: the image must
+/// exist, its size must equal the manifest size, and its sha256 must match.
+pub(crate) fn restore_image_ok(
+    backup_dir: &Path,
+    entry: &RestoreEntry,
+) -> std::result::Result<(), String> {
+    let path = backup_dir.join(&entry.file);
+    if !path.is_file() {
+        return Err(format!("{}: image {} is missing", entry.name, path.display()));
+    }
+    let actual_size = fs::metadata(&path).map(|m| m.len()).map_err(|e| {
+        format!("{}: stat {}: {e}", entry.name, path.display())
+    })?;
+    if actual_size != entry.size {
+        return Err(format!(
+            "{}: image is {} bytes, manifest says {} — refusing",
+            entry.name, actual_size, entry.size
+        ));
+    }
+    if !entry.sha256.is_empty() {
+        let actual = crate::util::sha256_file(&path)
+            .map_err(|e| format!("{}: sha256: {e}", entry.name))?;
+        if !actual.eq_ignore_ascii_case(&entry.sha256) {
+            return Err(format!(
+                "{}: backup image sha256 mismatch ({} != {}) — the backup is corrupt, refusing",
+                entry.name, actual, entry.sha256
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `mtk-restore-gpt <target> <da_spec> <backup_dir> [--only a,b] [--dry-run]
+/// [--no-verify]` — write previously backed-up partition images back to the
+/// same partitions, in place. Refuses without `--i-understand` (destructive),
+/// refuses any geometry drift between the manifest and the live GPT, verifies
+/// each image against the manifest sha256 before writing, and verifies the
+/// write by reading back unless `--no-verify`.
+pub fn mtk_restore_gpt(
+    target: &str,
+    da_spec: &str,
+    backup_dir: &str,
+    only: Option<&str>,
+    dry_run: bool,
+    i_understand: bool,
+    no_verify: bool,
+) -> Result<String> {
+    if !dry_run && !i_understand {
+        return Err(BridgeError::InvalidArgument(
+            "refusing to restore without --i-understand (this rewrites partitions); \
+             add --dry-run to inspect only"
+                .to_string(),
+        ));
+    }
+    let dir = Path::new(backup_dir);
+    if !dir.is_dir() {
+        return Err(BridgeError::InvalidArgument(format!(
+            "backup directory not found: {backup_dir}"
+        )));
+    }
+    let manifest_path = dir.join("manifest.json");
+    let manifest = fs::read_to_string(&manifest_path)
+        .map_err(|e| BridgeError::Io(format!("read {}: {e}", manifest_path.display())))?;
+    let plan = plan_restore(&manifest, only).map_err(BridgeError::InvalidArgument)?;
+
+    // Validate every image against the manifest BEFORE touching the device:
+    // a corrupt backup must fail before any partition is rewritten.
+    for entry in &plan {
+        restore_image_ok(dir, entry).map_err(BridgeError::InvalidArgument)?;
+    }
+
+    let opened = open_da_session(target, da_spec)?;
+    let da = opened.da;
+    let mut out = opened.log;
+    let gpt = da.list_gpt().map_err(|e| {
+        BridgeError::Protocol(crate::error::ProtocolError::UnexpectedResponse(format!(
+            "read device GPT: {e}"
+        )))
+    })?;
+
+    // The in-place check runs against the LIVE device before any write.
+    let mut eligible: Vec<&RestoreEntry> = Vec::new();
+    let mut refused: Vec<String> = Vec::new();
+    for entry in &plan {
+        match restore_geometry_ok(entry, &gpt) {
+            Ok(()) => eligible.push(entry),
+            Err(reason) => refused.push(reason),
+        }
+    }
+    if eligible.is_empty() {
+        return Err(BridgeError::InvalidArgument(format!(
+            "no restorable partition: {}",
+            refused.join("; ")
+        )));
+    }
+
+    let total: u64 = eligible.iter().map(|e| e.size).sum();
+    out.push(format!(
+        "{} {} partition(s), {} bytes{}",
+        if dry_run { "Would restore" } else { "Restoring" },
+        eligible.len(),
+        total,
+        if only.is_some() { " (--only)" } else { "" },
+    ));
+    let mut restored = 0usize;
+    let mut failed: Vec<String> = Vec::new();
+    for entry in &eligible {
+        let path = dir.join(&entry.file);
+        if dry_run {
+            out.push(format!(
+                "  {} <- {} ({} bytes @0x{:x}) [dry-run, not written]",
+                entry.name,
+                path.display(),
+                entry.size,
+                entry.offset
+            ));
+            continue;
+        }
+        println!("Restoring {} ({} bytes @0x{:x})...", entry.name, entry.size, entry.offset);
+        if let Err(e) = da.write_partition(&entry.name, entry.offset, &path.to_string_lossy()) {
+            let msg = format!("{}: write: {e}", entry.name);
+            println!("FAILED {msg}");
+            failed.push(msg);
+            continue;
+        }
+        if !no_verify {
+            // Verify by reading back to a temp file and comparing sha256 to
+            // the manifest (the backup image itself was already hashed, so
+            // this checks the device, not the file).
+            let readback = std::env::temp_dir().join(format!(
+                "fp_restore_{}_{}.img",
+                std::process::id(),
+                entry.name.replace(['/', '\\'], "_")
+            ));
+            let verify = (|| -> std::result::Result<(), String> {
+                da.read_partition(&entry.name, entry.offset, entry.size, &readback.to_string_lossy())?;
+                let actual = crate::util::sha256_file(&readback)
+                    .map_err(|e| format!("read-back sha256: {e}"))?;
+                if !actual.eq_ignore_ascii_case(&entry.sha256) {
+                    return Err(format!(
+                        "read-back sha256 mismatch ({} != {}) — the write did not land intact",
+                        actual, entry.sha256
+                    ));
+                }
+                Ok(())
+            })();
+            let _ = fs::remove_file(&readback);
+            if let Err(e) = verify {
+                let msg = format!("{}: VERIFY FAILED: {e}", entry.name);
+                println!("FAILED {msg}");
+                failed.push(msg);
+                continue;
+            }
+        }
+        restored += 1;
+        out.push(format!("  {} restored{}", entry.name, if no_verify { "" } else { " + verified" }));
+    }
+
+    if dry_run {
+        out.push("Dry-run complete: nothing was written.".to_string());
+        if !refused.is_empty() {
+            out.push(format!("Refused (geometry drift): {}", refused.join("; ")));
+        }
+        return Ok(out.join("\n"));
+    }
+    if !refused.is_empty() {
+        out.push(format!("Refused (geometry drift): {}", refused.join("; ")));
+    }
+    if restored == 0 {
+        return Err(BridgeError::Protocol(
+            crate::error::ProtocolError::CommandFailed {
+                cmd: 0,
+                sub: 0,
+                reason: format!("restore wrote nothing (failures: {})", failed.join("; ")),
+            },
+        ));
+    }
+    out.push(format!(
+        "Restore complete: {} partition(s) written{}{}",
+        restored,
+        if no_verify { "" } else { " and verified" },
+        if failed.is_empty() {
+            String::new()
+        } else {
+            format!(", FAILED: {}", failed.join("; "))
+        }
+    ));
+    if !failed.is_empty() {
+        return Err(BridgeError::Protocol(
+            crate::error::ProtocolError::CommandFailed {
+                cmd: 0,
+                sub: 0,
+                reason: format!(
+                    "restore incomplete: {} partition(s) failed ({})",
+                    failed.len(),
+                    failed.join("; ")
+                ),
+            },
+        ));
+    }
+    Ok(out.join("\n"))
+}
+
+/// Clone eligibility, pure: source and destination must differ and the
+/// destination must be at least as large as the source.
+pub(crate) fn clone_size_ok(
+    src: &str,
+    src_size: u64,
+    dst: &str,
+    dst_size: u64,
+) -> std::result::Result<(), String> {
+    if src.eq_ignore_ascii_case(dst) {
+        return Err(format!("source and destination are the same partition ({src})"));
+    }
+    if dst_size < src_size {
+        return Err(format!(
+            "{dst} ({dst_size} bytes) is smaller than {src} ({src_size} bytes) — refusing to truncate"
+        ));
+    }
+    Ok(())
+}
+
+/// `mtk-clone-part <target> <da_spec> <src> <dst> [--dry-run] [--no-verify]` —
+/// copy one partition's content to another on the same device (e.g. clone a
+/// known-good `nvdata` over a corrupt one). Destructive to the destination:
+/// refuses without `--i-understand`, refuses truncation and same-partition
+/// clones, dumps the source to a temp image first, and verifies the write by
+/// reading the destination back.
+pub fn mtk_clone_part(
+    target: &str,
+    da_spec: &str,
+    src: &str,
+    dst: &str,
+    dry_run: bool,
+    i_understand: bool,
+    no_verify: bool,
+) -> Result<String> {
+    if !dry_run && !i_understand {
+        return Err(BridgeError::InvalidArgument(
+            "refusing to clone without --i-understand (this overwrites the destination \
+             partition); add --dry-run to inspect only"
+                .to_string(),
+        ));
+    }
+    for name in [src, dst] {
+        if name.contains('/') || name.contains('\\') || name.contains("..") {
+            return Err(BridgeError::InvalidArgument(format!(
+                "unsafe partition name: {name:?}"
+            )));
+        }
+    }
+    let opened = open_da_session(target, da_spec)?;
+    let da = opened.da;
+    let mut out = opened.log;
+    let gpt = da.list_gpt().map_err(|e| {
+        BridgeError::Protocol(crate::error::ProtocolError::UnexpectedResponse(format!(
+            "read device GPT: {e}"
+        )))
+    })?;
+    let (src_start, src_size) = gpt
+        .iter()
+        .find(|(n, _, _)| n == src)
+        .map(|(_, s, z)| (*s, *z))
+        .ok_or_else(|| BridgeError::InvalidArgument(format!("{src}: not in the device GPT")))?;
+    let (dst_start, dst_size) = gpt
+        .iter()
+        .find(|(n, _, _)| n == dst)
+        .map(|(_, s, z)| (*s, *z))
+        .ok_or_else(|| BridgeError::InvalidArgument(format!("{dst}: not in the device GPT")))?;
+    clone_size_ok(src, src_size, dst, dst_size).map_err(BridgeError::InvalidArgument)?;
+    check_write_fits(dst, dst_start, src_size, dst_start, dst_size).map_err(|e| {
+        BridgeError::InvalidArgument(format!("clone does not fit: {e}"))
+    })?;
+
+    if src_size == 0 {
+        return Err(BridgeError::InvalidArgument(format!(
+            "{src} is 0 bytes in the GPT — nothing to clone"
+        )));
+    }
+
+    // Stage the source through a temp image so the clone is a true copy of
+    // what the device returns (and so a read failure costs nothing).
+    let staging = std::env::temp_dir().join(format!(
+        "fp_clone_{}_{}_to_{}.img",
+        std::process::id(),
+        src,
+        dst
+    ));
+    out.push(format!(
+        "Reading {src} ({} bytes @0x{src_start:x})...",
+        src_size
+    ));
+    da.read_partition(src, src_start, src_size, &staging.to_string_lossy())
+        .map_err(|e| {
+            BridgeError::Protocol(crate::error::ProtocolError::CommandFailed {
+                cmd: 0xF1,
+                sub: 0,
+                reason: format!("read {src}: {e}"),
+            })
+        })?;
+    let staged_len = fs::metadata(&staging)
+        .map(|m| m.len())
+        .map_err(|e| BridgeError::Io(format!("stat {}: {e}", staging.display())))?;
+    if staged_len != src_size {
+        let _ = fs::remove_file(&staging);
+        return Err(BridgeError::Protocol(
+            crate::error::ProtocolError::CommandFailed {
+                cmd: 0xF1,
+                sub: 0,
+                reason: format!(
+                    "{src}: read returned {} of {} bytes",
+                    staged_len, src_size
+                ),
+            },
+        ));
+    }
+    let staged_sha = crate::util::sha256_file(&staging)
+        .map_err(|e| BridgeError::Io(format!("sha256 {}: {e}", staging.display())))?;
+
+    if dry_run {
+        let _ = fs::remove_file(&staging);
+        out.push(format!(
+            "Would write {src} -> {dst} ({} bytes @0x{dst_start:x}) [dry-run, not written]",
+            src_size
+        ));
+        return Ok(out.join("\n"));
+    }
+
+    println!("Writing {dst} ({} bytes @0x{dst_start:x})...", src_size);
+    let write_result = da.write_partition(dst, dst_start, &staging.to_string_lossy());
+    if let Err(e) = write_result {
+        let _ = fs::remove_file(&staging);
+        return Err(BridgeError::Protocol(
+            crate::error::ProtocolError::CommandFailed {
+                cmd: 0xF2,
+                sub: 0,
+                reason: format!("write {dst}: {e}"),
+            },
+        ));
+    }
+
+    if !no_verify {
+        let readback = std::env::temp_dir().join(format!(
+            "fp_clone_verify_{}_{}.img",
+            std::process::id(),
+            dst
+        ));
+        let verify = (|| -> std::result::Result<(), String> {
+            da.read_partition(dst, dst_start, src_size, &readback.to_string_lossy())?;
+            let actual = crate::util::sha256_file(&readback)
+                .map_err(|e| format!("read-back sha256: {e}"))?;
+            if !actual.eq_ignore_ascii_case(&staged_sha) {
+                return Err(format!(
+                    "read-back sha256 mismatch ({} != {}) — the clone did not land intact",
+                    actual, staged_sha
+                ));
+            }
+            Ok(())
+        })();
+        let _ = fs::remove_file(&readback);
+        if let Err(e) = verify {
+            let _ = fs::remove_file(&staging);
+            return Err(BridgeError::Protocol(
+                crate::error::ProtocolError::CommandFailed {
+                    cmd: 0,
+                    sub: 0,
+                    reason: format!("clone verify FAILED: {e}"),
+                },
+            ));
+        }
+    }
+    let _ = fs::remove_file(&staging);
+    out.push(format!(
+        "Clone complete: {src} -> {dst} ({} bytes){}",
+        src_size,
+        if no_verify { "" } else { ", verified" }
+    ));
+    Ok(out.join("\n"))
+}
+
 /// `mtk-flash-auto <target> <folder> [--scatter <path>] [--da <spec>]` —
 /// discover the scatter in a firmware folder (unless given), bring up the DA
 /// `mtk-raw-read <target> <da> <offset> <length> <out>` — read an arbitrary
@@ -5073,6 +5540,127 @@ pub fn mtk_detect_extended() -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Restore planning: entries come from the manifest, `--only` picks
+    /// subsets, and anything unsafe or malformed is an error before any
+    /// device is touched.
+    #[test]
+    fn plan_restore_parses_filters_and_refuses() {
+        let manifest = r#"{
+            "target": "1:2",
+            "partitions": [
+                {"name": "frp", "offset": 6160, "size": 2048,
+                 "sha256": "aaaa", "file": "frp.img"},
+                {"name": "nvdata", "offset": 40960, "size": 16777216,
+                 "sha256": "bbbb", "file": "nvdata.img"},
+                {"name": "protect1", "offset": 0, "size": 0,
+                 "sha256": "", "file": "protect1.img"}
+            ]
+        }"#;
+        let plan = plan_restore(manifest, None).unwrap();
+        assert_eq!(plan.len(), 3);
+        assert_eq!(plan[0].name, "frp");
+        assert_eq!(plan[0].offset, 6160);
+        assert_eq!(plan[1].size, 16_777_216);
+
+        let only = plan_restore(manifest, Some("nvdata, frp")).unwrap();
+        assert_eq!(only.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["nvdata", "frp"]);
+
+        // An --only name that is not in the manifest is an error, not a skip.
+        let err = plan_restore(manifest, Some("userdata")).unwrap_err();
+        assert!(err.contains("userdata"), "{err}");
+        assert!(err.contains("nvdata"), "error must name what exists: {err}");
+
+        // Unsafe / malformed manifest rows are rejected outright.
+        let evil = r#"{"partitions": [{"name": "../boot", "offset": 0, "size": 1,
+                        "sha256": "", "file": "x.img"}]}"#;
+        assert!(plan_restore(evil, None).is_err());
+        let no_name = r#"{"partitions": [{"offset": 0, "size": 1, "file": "x.img"}]}"#;
+        assert!(plan_restore(no_name, None).is_err());
+        let no_file = r#"{"partitions": [{"name": "frp", "offset": 0, "size": 1}]}"#;
+        assert!(plan_restore(no_file, None).is_err());
+        assert!(plan_restore("{\"partitions\": []}", None).is_err());
+        assert!(plan_restore("not json", None).is_err());
+    }
+
+    /// The in-place guarantee: geometry drift between the backup manifest and
+    /// the live GPT is refused — that is the difference between a restore and
+    /// a brick.
+    #[test]
+    fn restore_geometry_refuses_drift() {
+        let entry = RestoreEntry {
+            name: "frp".into(),
+            offset: 6160,
+            size: 2048,
+            sha256: String::new(),
+            file: "frp.img".into(),
+        };
+        let gpt = vec![
+            ("frp".to_string(), 6160u64, 2048u64),
+            ("nvdata".to_string(), 40960u64, 16_777_216u64),
+        ];
+        assert!(restore_geometry_ok(&entry, &gpt).is_ok());
+
+        // Same partition, different layout: refuse with the numbers in the
+        // message so the user can see what drifted.
+        let moved = vec![("frp".to_string(), 7000u64, 2048u64)];
+        let err = restore_geometry_ok(&entry, &moved).unwrap_err();
+        assert!(err.contains("geometry drifted"), "{err}");
+        assert!(err.contains("0x1b58") || err.contains("0x2750"), "{err}");
+
+        let resized = vec![("frp".to_string(), 6160u64, 4096u64)];
+        assert!(restore_geometry_ok(&entry, &resized).is_err());
+
+        // Partition gone from the device entirely.
+        let err = restore_geometry_ok(&entry, &[]).unwrap_err();
+        assert!(err.contains("no longer exists"), "{err}");
+    }
+
+    /// A corrupt backup must be refused before the device is touched.
+    #[test]
+    fn restore_image_validation_refuses_corrupt_backups() {
+        let dir = std::env::temp_dir().join(format!("fp_restore_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let img = dir.join("frp.img");
+        std::fs::write(&img, b"DEADBEEF").unwrap();
+        let sha = crate::util::sha256_file(&img).unwrap();
+        let entry = RestoreEntry {
+            name: "frp".into(),
+            offset: 0,
+            size: 8,
+            sha256: sha.clone(),
+            file: "frp.img".into(),
+        };
+        assert!(restore_image_ok(&dir, &entry).is_ok());
+
+        // Wrong size.
+        let bad = RestoreEntry { size: 9, ..entry.clone() };
+        let err = restore_image_ok(&dir, &bad).unwrap_err();
+        assert!(err.contains("8 bytes") || err.contains("9 bytes"), "{err}");
+
+        // Corrupt content: sha no longer matches the manifest.
+        std::fs::write(&img, b"DEADBEE0").unwrap();
+        let err = restore_image_ok(&dir, &entry).unwrap_err();
+        assert!(err.contains("mismatch"), "{err}");
+
+        // Missing file.
+        std::fs::remove_file(&img).unwrap();
+        let err = restore_image_ok(&dir, &entry).unwrap_err();
+        assert!(err.contains("missing"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Clone guard rails: no same-partition clone, no truncation.
+    #[test]
+    fn clone_refuses_same_partition_and_truncation() {
+        assert!(clone_size_ok("nvdata", 100, "nvcfg", 100).is_ok());
+        assert!(clone_size_ok("nvdata", 100, "nvcfg", 200).is_ok());
+        let err = clone_size_ok("nvdata", 100, "NVDATA", 200).unwrap_err();
+        assert!(err.contains("same partition"), "{err}");
+        let err = clone_size_ok("nvdata", 200, "nvcfg", 100).unwrap_err();
+        assert!(err.contains("smaller"), "{err}");
+        assert!(err.contains("truncat"), "{err}");
+    }
 
     #[test]
     fn flash_options_verify_after_write_by_default() {

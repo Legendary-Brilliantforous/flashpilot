@@ -62,6 +62,8 @@ fn main() {
         eprintln!("  mtk-scatter-gpt <t> <da> <out>  generate a scatter file from the device GPT");
         eprintln!("  mtk-flash <t> <da> <scatter> <fw_dir>  flash firmware from scatter");
         eprintln!("  mtk-backup <t> <da> <scatter> <out_dir>  backup partitions");
+        eprintln!("  mtk-restore-gpt <t> <da> <backup_dir> [--only a,b] [--dry-run] [--no-verify] --i-understand  restore mtk-backup-gpt images in place");
+        eprintln!("  mtk-clone-part <t> <da> <src> <dst> [--dry-run] [--no-verify] --i-understand  copy one partition to another");
         eprintln!("  mtk-frp <t> <da> <scatter>  FRP bypass (wipe frp/nvdata)");
         eprintln!("  mtk-adb-enable <t> <da> <scatter> [--dry-run] [--no-verify] [--patch-vbmeta] [--no-reboot] [--backup <dir>] [--checkpoint <path>] [--out <dir>] [--prop-file <path>]  patch boot.img ramdisk for ADB");
         eprintln!(
@@ -335,6 +337,54 @@ fn main() {
                 exit(2);
             }
             mtk_da::mtk_backup_gpt(&args[2], &args[3], &args[4])
+        }
+        "mtk-restore-gpt" => {
+            if args.len() < 5 {
+                eprintln!("usage: flashpilot-bridge mtk-restore-gpt <target> <auto|da.bin|da_dir> <backup_dir> [--only a,b] [--dry-run] [--no-verify] --i-understand");
+                eprintln!("  Writes mtk-backup-gpt images back to the same partitions, in place:");
+                eprintln!("  every image is sha-verified against the manifest first, and the live");
+                eprintln!("  GPT geometry must still match (offset+size) or the entry is refused.");
+                eprintln!("  --dry-run inspects only. The write is read back and verified unless");
+                eprintln!("  --no-verify.");
+                exit(2);
+            }
+            let only = args
+                .iter()
+                .position(|a| a == "--only")
+                .and_then(|i| args.get(i + 1).map(|s| s.as_str()));
+            let dry_run = args.iter().any(|a| a == "--dry-run");
+            let no_verify = args.iter().any(|a| a == "--no-verify");
+            let i_understand = args.iter().any(|a| a == "--i-understand");
+            mtk_da::mtk_restore_gpt(
+                &args[2],
+                &args[3],
+                &args[4],
+                only,
+                dry_run,
+                i_understand,
+                no_verify,
+            )
+        }
+        "mtk-clone-part" => {
+            if args.len() < 6 {
+                eprintln!("usage: flashpilot-bridge mtk-clone-part <target> <auto|da.bin|da_dir> <src_part> <dst_part> [--dry-run] [--no-verify] --i-understand");
+                eprintln!("  Copies one partition's content to another on the same device.");
+                eprintln!("  Destructive to <dst_part>: refuses truncation and same-partition");
+                eprintln!("  clones, stages the source, verifies the destination read-back.");
+                exit(2);
+            }
+            let dry_run = args.iter().any(|a| a == "--dry-run");
+            let no_verify = args.iter().any(|a| a == "--no-verify");
+            let i_understand = args.iter().any(|a| a == "--i-understand");
+            mtk_da::mtk_clone_part(
+                &args[2],
+                &args[3],
+                &args[4],
+                &args[5],
+                dry_run,
+                i_understand,
+                no_verify,
+            )
         }
         "mtk-raw-read" => {
             if args.len() < 7 {
@@ -2247,6 +2297,8 @@ fn device_arg(cmd: &str, arg2: Option<&String>) -> Option<String> {
             | "mtk-frp-gpt"
             | "mtk-frp-brom"
             | "mtk-backup-gpt"
+            | "mtk-restore-gpt"
+            | "mtk-clone-part"
             | "mtk-raw-read"
             | "mtk-raw-write"
             | "mtk-da2-upload"

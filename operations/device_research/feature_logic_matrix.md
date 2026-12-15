@@ -215,7 +215,7 @@ needed.
 | 3 | ~~Extend the Qualcomm programmer index beyond the bundled set (per-model `~/.local/share/flashpilot/payloads/qcom/<soc>/`)~~ **Done** — the per-model user dir, alphabetical drop-in subdirs and SoC/env-hint resolution already existed and are index/sha-verified; the missing piece was visibility, now covered by `qcom-payload-check [soc]` (per-dir candidates, skip reasons, Sahara try order) | covers models whose programmer is not in the bundle | M |
 | 4 | Add more FRP bypass methods for MTK/QC/SPD | already covered per engine; more variants possible | M |
 | 5 | Add more IMEI repair methods | already covered per engine; more variants possible | M |
-| 6 | Add more partition operations (restore-in-place, region clone) | format/backup/restore/readback exist; more possible | S/M |
+| 6 | ~~Add more partition operations (restore-in-place, region clone)~~ **Done (MTK)** — `mtk-restore-gpt` writes `mtk-backup-gpt` images back in place (manifest sha-verified first, live-GPT geometry must match or the entry is refused, `--only`/`--dry-run`/`--no-verify`, read-back verification) and `mtk-clone-part` copies one partition to another (staged via a temp image, no truncation, no same-partition clone, read-back verified); both require `--i-understand` unless `--dry-run`. Qualcomm parity: single-image restore rides `qcom-flash` | format/backup/restore/readback exist; more possible | S/M |
 | 7 | Add vendor buckets for the 148 unbucketed catalogue rows | brand-count gain, no protocol work | S |
 
 All of the above need hardware to validate. Nothing here should ship on

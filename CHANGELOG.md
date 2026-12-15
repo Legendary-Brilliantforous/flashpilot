@@ -245,6 +245,23 @@
   connected".
 - `bridge.setup_check()` exposes the `setup-check` report to the Python layer.
 
+### MTK — partition restore-in-place and region clone
+- New `mtk-restore-gpt <target> <da> <backup_dir> [--only a,b] [--dry-run]
+  [--no-verify] --i-understand` writes images from an `mtk-backup-gpt`
+  backup back to the same partitions. Every image is sha256-verified against
+  the backup manifest *before* the device is touched, and the live GPT
+  geometry (offset + size) must still match the manifest or the entry is
+  refused — a repartitioned or wrong-model device can never receive an
+  out-of-place restore. Writes are read back and verified unless
+  `--no-verify`; `--dry-run` inspects only.
+- New `mtk-clone-part <target> <da> <src> <dst> [--dry-run] [--no-verify]
+  --i-understand` copies one partition's content to another (e.g. a
+  known-good `nvdata` over a corrupt one). The source is staged through a
+  temp image first, truncation and same-partition clones are refused, the
+  write is fit-checked against the GPT, and the destination is read back
+  and verified.
+- Both operations are engine/CLI level; no GUI wiring changed.
+
 ### Qualcomm — programmer visibility (`qcom-payload-check`)
 - New read-only `qcom-payload-check [soc]` (mirrors `mtk-payload-check`):
   lists every payload directory in resolution order (per-model user dir
