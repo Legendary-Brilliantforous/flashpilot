@@ -165,7 +165,12 @@ their fixes whenever a flow fails for lack of a device.
    device matches the operation's transports; `find_mtk_dev("auto")` still
    refuses an ambiguous bus at the engine layer.
 4. **Keep collecting observed VID/PID pairs** into the table; every pair should
-   carry a comment naming the device it was observed on.
+   carry a comment naming the device it was observed on. **Convention
+   established** (2026-12): the rule is written on the Qualcomm and MTK PID
+   tables, pairs only get a device name when observed live by this project
+   (never guessed from forum posts), and the first annotated pair is
+   `0e8d:201c` — TECNO SPARK 8, normal-boot ADB composite. New observations
+   land as comments on the table entry, not as new pairs.
 5. **Add a descriptor-quirk table** only when a real device demands it — not
    speculatively.
 

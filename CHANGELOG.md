@@ -245,6 +245,12 @@
   connected".
 - `bridge.setup_check()` exposes the `setup-check` report to the Python layer.
 
+### Device detection — VID/PID table annotation convention
+- The Qualcomm and MediaTek PID tables now state the annotation rule: a pair
+  gets a device-name comment only when observed live by this project, never
+  guessed. First annotated pair: `0e8d:201c` (TECNO SPARK 8, normal-boot ADB
+  composite).
+
 ### MTK — partition restore-in-place and region clone
 - New `mtk-restore-gpt <target> <da> <backup_dir> [--only a,b] [--dry-run]
   [--no-verify] --i-understand` writes images from an `mtk-backup-gpt`

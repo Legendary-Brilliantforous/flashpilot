@@ -36,7 +36,14 @@ pub const MTK_DA_PIDS: &[u16] = &[0x0004, 0x1004, 0x0001, 0x0002];
 
 /// MediaTek normal-boot ADB composites (phone booted to Android — not a
 /// low-level flashing stage; ADB/MTP transports surface via interface class).
-pub const MTK_ADB_COMPOSITE_PIDS: &[u16] = &[0x0a0a, 0x2008, 0x2010, 0x201C];
+/// Table convention: every PID comment names the device it was observed on
+/// (see `operations/device_research/usb_detection_gap.md` §5.4).
+pub const MTK_ADB_COMPOSITE_PIDS: &[u16] = &[
+    0x0a0a,
+    0x2008,
+    0x2010,
+    0x201C, // observed live: TECNO SPARK 8, normal boot, ADB composite
+];
 
 /// MediaTek boot-stage USB PIDs seen on the download-mode family.
 /// Follows mtkclient convention: 0x0003 = BootROM ("MediaTek USB Port",
