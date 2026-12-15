@@ -451,6 +451,18 @@ def _build_model_page(win, brand, m, back):
                 ("apple_passcode_guide", "Honest scope guide + backup-based checks", "ℹ"),
             ]),
         ]
+    elif brand.get("key") == "rockchip":
+        groups = [
+            ("DEVICE CHECK", [
+                ("rk_detect", "MaskROM / loader stage detect (read-only)", "ℹ"),
+                ("rk_info", "Device info (read-only)", "ℹ"),
+                ("rk_payloads", "Loader payloads available (read-only)", "ℹ"),
+                ("rk_parts", "Partition map — needs parameter.txt", "ℹ"),
+            ]),
+            ("FRP REMOVE", [
+                ("rk_frp", "MaskROM · backup persist, erase persist + userdata (typed confirmation)", "🛠"),
+            ]),
+        ]
     elif brand.get("key") == "motorola":
         groups = [
             ("FRP REMOVE", [

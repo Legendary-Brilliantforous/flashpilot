@@ -1536,6 +1536,36 @@ pub fn flows() -> Vec<FlowSpec> {
             "Read Device Info",
             "ADB"
         ),
+        // Rockchip MaskROM/loader engine. CLI-complete; MaskROM sessions are
+        // hardware-unverified (rockchip_engine.md). The flows surface the
+        // engine's clean stage refusals, so a device that is not in MaskROM
+        // gets instructions instead of silence, and the destructive FRP path
+        // requires --i-understand plus a parameter.txt partition table.
+        flow!(
+            "rk_detect",
+            "Detect (MaskROM / loader stage)",
+            "Read Device Info",
+            "Rockchip"
+        ),
+        flow!("rk_info", "Device info", "Read Device Info", "Rockchip"),
+        flow!(
+            "rk_payloads",
+            "Loader payloads available",
+            "Read Device Info",
+            "Rockchip"
+        ),
+        flow!(
+            "rk_parts",
+            "Partition map (parameter.txt)",
+            "Read Device Info",
+            "Rockchip"
+        ),
+        flow!(
+            "rk_frp",
+            "Clear FRP (backup persist, erase persist + userdata)",
+            "Remove FRP",
+            "Rockchip"
+        ),
     ]
 }
 
@@ -6502,6 +6532,11 @@ pub fn flow_run_cli(key: &str, args: &[String]) -> Result<String> {
         "apple_icloud_remove" => flow_apple_icloud_remove(&mut out),
         "apple_icloud_add" => flow_apple_icloud_add(&mut out),
         "apple_passcode_guide" => flow_apple_passcode_guide(&mut out),
+        "rk_detect" => flow_rk_detect(&mut out),
+        "rk_info" => flow_rk_info(&target, &mut out),
+        "rk_payloads" => flow_rk_payloads(&mut out),
+        "rk_parts" => flow_rk_parts(&target, &file, &mut out),
+        "rk_frp" => flow_rk_frp(&target, &file, &i_understand, &mut out),
         "at_method" => flow_at_method(&target, &mut out),
         "enable_adb" => flow_enable_adb(&target, &mut out),
         "ofp_extract" => flow_ofp_extract(&file, &partition, &mut out),
@@ -6599,6 +6634,17 @@ mod advanced_flash_slot_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The GUI pins `vid:pid@bus:addr`; the Rockchip engine speaks `bus:addr`
+    /// (or accepts `auto`). Passing the GUI form through verbatim would make
+    /// every rk flow fail with "target must be 'bus:address'".
+    #[test]
+    fn flow_rk_target_strips_vid_pid_prefix() {
+        assert_eq!(flow_rk_target("2207:320a@1:7"), "1:7");
+        assert_eq!(flow_rk_target("1:7"), "1:7");
+        assert_eq!(flow_rk_target(" auto "), "auto");
+        assert_eq!(flow_rk_target(""), "");
+    }
 
     #[test]
     fn auth_flash_mode_defaults_to_brom_exploit() {
@@ -8228,6 +8274,106 @@ pub fn flow_apple_passcode_guide(out: &mut Vec<String>) -> Result<()> {
     out.push("  (b) Passcode retry/wait guidance (exponential backoff).".to_string());
     out.push("  (c) DFU/restore path (keeps the device usable but NOT activated).".to_string());
     out.push("  Never writes to the device.".to_string());
+    Ok(())
+}
+
+// --- Rockchip (MaskROM / loader) -------------------------------------------
+
+/// The GUI pins `vid:pid@bus:addr`; the Rockchip engine speaks `bus:addr`
+/// (or `auto` when exactly one 0x2207 device is attached). Pure so the
+/// mapping is testable without USB.
+fn flow_rk_target(gui_target: &str) -> String {
+    match gui_target.rsplit_once('@') {
+        Some((_, rest)) => rest.trim().to_string(),
+        None => gui_target.trim().to_string(),
+    }
+}
+
+fn flow_rk_detect(out: &mut Vec<String>) -> Result<()> {
+    out.push("ROCKCHIP DETECT (MaskROM / loader stage)".to_string());
+    let text = crate::rockchip::detect()?;
+    for line in text.lines() {
+        out.push(format!("  {line}"));
+    }
+    Ok(())
+}
+
+fn flow_rk_info(target: &str, out: &mut Vec<String>) -> Result<()> {
+    out.push("ROCKCHIP DEVICE INFO".to_string());
+    let text = crate::rockchip::info_json(&flow_rk_target(target))?;
+    for line in text.lines() {
+        out.push(format!("  {line}"));
+    }
+    Ok(())
+}
+
+fn flow_rk_payloads(out: &mut Vec<String>) -> Result<()> {
+    out.push("ROCKCHIP LOADER PAYLOADS".to_string());
+    let text = crate::rockchip_payload::list_json();
+    for line in text.lines() {
+        out.push(format!("  {line}"));
+    }
+    Ok(())
+}
+
+fn flow_rk_parts(target: &str, param_file: &str, out: &mut Vec<String>) -> Result<()> {
+    if param_file.trim().is_empty() {
+        return Err(BridgeError::InvalidArgument(
+            "rk_parts needs --file <parameter.txt> (the board's partition table)".to_string(),
+        ));
+    }
+    out.push("ROCKCHIP PARTITION MAP (parameter.txt)".to_string());
+    let text = crate::rockchip::parts_json(&flow_rk_target(target), param_file)?;
+    for line in text.lines() {
+        out.push(format!("  {line}"));
+    }
+    Ok(())
+}
+
+fn flow_rk_frp(
+    target: &str,
+    param_file: &str,
+    i_understand: &bool,
+    out: &mut Vec<String>,
+) -> Result<()> {
+    out.push("ROCKCHIP FRP CLEAR (backup persist, erase persist + userdata)".to_string());
+    if param_file.trim().is_empty() {
+        return Err(BridgeError::InvalidArgument(
+            "rk_frp needs --file <parameter.txt> (the board's partition table; \
+             read it with rk_parts first)"
+                .to_string(),
+        ));
+    }
+    if !*i_understand {
+        // The GUI only forwards --i-understand after the typed-phrase
+        // confirmation; a direct flow-run gets the same refusal.
+        return Err(BridgeError::InvalidArgument(
+            "refusing to erase persist + userdata without --i-understand \
+             (persist is backed up first, userdata is not recoverable)"
+                .to_string(),
+        ));
+    }
+    let rk_target = flow_rk_target(target);
+    if rk_target.is_empty() {
+        return Err(BridgeError::InvalidArgument(
+            "rk_frp needs a target device (bus:addr); run rk_detect first".to_string(),
+        ));
+    }
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let backup = dirs_home_downloads().join(format!("flashpilot_rk_backup_{ts}"));
+    out.push(format!("  persist backup -> {}", backup.display()));
+    let text = crate::rockchip::frp(
+        &rk_target,
+        param_file,
+        &backup.to_string_lossy(),
+        "I UNDERSTAND",
+    )?;
+    for line in text.lines() {
+        out.push(format!("  {line}"));
+    }
     Ok(())
 }
 

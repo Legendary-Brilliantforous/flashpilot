@@ -280,6 +280,28 @@
   `QCOM_SOC`/`QCOM_MODEL`/USB-product hints) already existed and is
   unchanged; the command makes it discoverable instead of invisible.
 
+### Rockchip — GUI wiring for the MaskROM/loader engine
+- The rockchip bucket's 13 models now render real action groups: Device
+  Check (MaskROM/loader detect, device info, loader payload inventory,
+  partition map from `parameter.txt`) and FRP Remove (`rk_frp`: persist is
+  backed up to Downloads first, then persist + userdata are erased — typed
+  confirmation required, and the engine refuses any write until the board is
+  in MaskROM).
+- Five flows registered under the new `Rockchip` transport mode
+  (`rk_detect`, `rk_info`, `rk_payloads`, `rk_parts`, `rk_frp`); the
+  Python `MODES` mirror and the device-page actions match the registry.
+- Honesty preserved: MaskROM write sessions remain hardware-unverified, the
+  rows note it, and both refusal paths (no device attached → honest
+  `count: 0`; `rk_frp` without confirmation → refusal before the parameter
+  file is read) are exercised live.
+
+### MTK — Samsung-firmware-over-MTK now verifies writes
+- `mtk-flash-samsung` verifies every written partition (read back, sha256
+  compared against the source image, streamed through a temp file so
+  multi-GB userdata images never sit in RAM). A mismatch is a hard failure;
+  `--no-verify` is the explicit opt-out. This was the last MTK write path
+  without read-back verification.
+
 ### USB — bounded reset-and-re-scan for a vanished phone
 - New `detect-retry <port> [timeout]` (and `bridge.detect_retry`, wired into
   F5): when a scan that just found the phone empty-handed has a

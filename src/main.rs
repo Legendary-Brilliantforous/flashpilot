@@ -315,10 +315,18 @@ fn main() {
         "mtk-flash-samsung" => {
             if args.len() < 5 {
                 eprintln!(
-                    "usage: flashpilot-bridge mtk-flash-samsung <target> <da_file> <firmware_dir>"
+                    "usage: flashpilot-bridge mtk-flash-samsung <target> <da_file> <firmware_dir> [--no-verify]"
+                );
+                eprintln!(
+                    "  Flashes a Samsung-tar firmware directory (*.img/*.bin) over MTK with"
+                );
+                eprintln!(
+                    "  verify-after-write: every partition is read back and sha-compared."
                 );
                 exit(2);
-            }            mtk_da::mtk_flash_samsung(&args[2], &args[3], &args[4])
+            }
+            let no_verify = args.iter().any(|a| a == "--no-verify");
+            mtk_da::mtk_flash_samsung_opts(&args[2], &args[3], &args[4], no_verify)
         }
         "mtk-frp-brom" => {
             if args.len() < 4 {

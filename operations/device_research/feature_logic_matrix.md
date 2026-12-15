@@ -63,7 +63,7 @@ BROM exploit, DA upload, scatter-driven flash, FRP, partition work.
 | `mtk-scatter` | parse scatter file | wired |
 | `mtk-flash` | flash firmware from scatter | wired |
 | `mtk-flash-part` | flash a single partition | wired |
-| `mtk-flash-samsung` | flash Samsung firmware over MTK | partial |
+| `mtk-flash-samsung` | flash Samsung firmware over MTK (GPT-directed, boot areas skipped), verify-after-write per partition (read back + sha256) | wired |
 | `mtk-backup` | back up partitions | wired |
 | `mtk-read-part` | read a partition | wired |
 | `mtk-verify-part` | verify a partition (SHA-256) | wired |
@@ -97,8 +97,8 @@ Sahara handshake, Firehose XML flashing, GPT/LUN handling, MBN parsing.
 | `qcom-verify-part` | partition verification | wired |
 | `qcom-info` | device/SoC info | wired |
 | `qcom-partitions` | list partitions | wired |
-| `qcom-backup` | token-gated DIAG/QCN backup | partial — experimental |
-| `qcom-frp-reset` | FRP reset guidance/ADB path | partial — no EDL FRP writer |
+| `qcom-backup` | Firehose backup of every LUN's partitions + `manifest.json` | wired — hardware-unverified |
+| `qcom-frp-reset` | EDL FRP erase: Firehose erase of `frp/persist/config/misc` across all LUNs, `--wipe-data` adds userdata | wired — hardware-unverified |
 | `qcom-reboot` | reboot device | wired |
 
 Protocol notes: Sahara (VID 0x05C6: PID 0x2003/0x9008/0x4003), Firehose
@@ -127,6 +127,26 @@ Download-mode upload, partition management, FRP, SPL patch.
 
 Protocol notes: VID 0x1782 (PIDs 0x0001/0x0002), FDL1/FDL2 upload, BSL
 handshake, NVRAM backup via `SP_META_*` semantics.
+
+## 2c. Rockchip engine
+
+| Command | What it does | Status |
+|---|---|---|
+| `rk-detect` | bus scan with MaskROM/loader/Android stage classification | wired |
+| `rk-info` | device + SoC info from the loader | wired |
+| `rk-payloads` | bundled loader inventory | wired |
+| `rk-load` / `rk-upload` | loader upload / payload upload (MaskROM only) | wired — hardware-unverified |
+| `rk-parts` | partition map from `parameter.txt` | wired |
+| `rk-read` / `rk-write` / `rk-erase` | raw sector I/O (`"I UNDERSTAND"` gated) | wired — hardware-unverified |
+| `rk-dump-part` / `rk-erase-part` | per-partition dump / erase (`parameter.txt` resolved) | wired — hardware-unverified |
+| `rk-frp` | backup persist, erase persist + userdata (`"I UNDERSTAND"` gated) | wired — hardware-unverified |
+| `rk-adb-enable` | boot.img dump + ramdisk patch guidance | wired — hardware-unverified |
+| `rk_frp` / `rk_detect` / `rk_info` / `rk_parts` / `rk_payloads` (flows) | GUI action groups for the rockchip bucket, `Rockchip` mode; `rk_frp` requires `--i-understand` (typed confirmation) | wired |
+
+Protocol notes: VID 0x2207, MaskROM (interface class 0x11xx) vs loader
+(0x3xxx, RockUSB) stages, `parameter.txt` partition tables, `boot_merger`
+loader containers. MaskROM write sessions have not been exercised on
+hardware (rockchip_engine.md).
 
 ## 5. Samsung / Odin engine
 

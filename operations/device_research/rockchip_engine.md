@@ -97,6 +97,13 @@ rk-reset <t> <normal|maskrom|poweroff|msc|disconnect>
 - `MiniLoaderAll.bin` container parsing — the separate DDR + usbplug pair is
   accepted instead, which is what `boot_merger` merges anyway.
 - SPI-NOR / SD targets (`SWITCH_STORAGE` / `GET_STORAGE_MEDIA`).
-- GUI transport mode (`Rockchip`) and flow registration; the engine is CLI-only
-  for now so no menu entry can claim support that has not been verified.
+- ~~GUI transport mode (`Rockchip`) and flow registration~~ — **done
+  (2026-12)**: five flows registered in the `Rockchip` mode
+  (`rk_detect`, `rk_info`, `rk_payloads`, `rk_parts`, `rk_frp`), the device
+  page shows the matching action groups, and `rk_frp` refuses without the
+  typed confirmation and the engine's own MaskROM-stage gate. The refusal
+  paths are exercised live (no Rockchip device attached → honest
+  `count: 0` detect; `rk_frp` without confirmation → refusal before the
+  parameter file is even read); MaskROM write sessions remain
+  hardware-unverified until a `2207:xxx` board is available.
 - Secure-boot parts: only Rockchip-signed loaders are accepted by the ROM.

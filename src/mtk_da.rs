@@ -3591,7 +3591,15 @@ pub fn mtk_frp_bypass(target: &str, da_path: &str, scatter_path: &str) -> Result
 /// firmware directory (extracted AP/BL/CP/CSC tar, no scatter) by writing each
 /// `*.img` / `*.bin` via GPT partition names. Samsung firmware has no scatter;
 /// this resolves addresses from the device's own GPT (like mtk-flash-part).
-pub fn mtk_flash_samsung(target: &str, da_path: &str, fw_dir: &str) -> Result<String> {
+/// [`mtk_flash_samsung_opts`] with explicit `no_verify`: like every other MTK
+/// write path, verification reads each partition back and compares it to the
+/// image; only an explicit opt-out may turn that off.
+pub fn mtk_flash_samsung_opts(
+    target: &str,
+    da_path: &str,
+    fw_dir: &str,
+    no_verify: bool,
+) -> Result<String> {
     let fw = std::path::Path::new(fw_dir);
     if !fw.is_dir() {
         return Err(BridgeError::InvalidArgument(format!(
@@ -3672,7 +3680,55 @@ pub fn mtk_flash_samsung(target: &str, da_path: &str, fw_dir: &str) -> Result<St
                 reason: format!("write '{name}': {e}"),
             })
         })?;
-        out.push(format!("  '{name}' OK"));
+        if no_verify {
+            out.push(format!("  '{name}' OK (verification skipped --no-verify)"));
+            continue;
+        }
+        // Verify after write: read the partition back to a temp image and
+        // compare sha256 with the source image. Same guarantee as mtk-flash;
+        // streamed through a file so a multi-GB userdata image never sits in
+        // RAM. A mismatch here is a hard failure, not a warning.
+        let image_sha =
+            crate::util::sha256_file(std::path::Path::new(file)).map_err(|e| {
+                BridgeError::Io(format!("sha256 {file} for verify: {e}"))
+            })?;
+        let readback = std::env::temp_dir().join(format!(
+            "fp_mtk_samsung_verify_{}_{}.img",
+            std::process::id(),
+            name.replace(['/', '\\'], "_")
+        ));
+        let verify = (|| -> std::result::Result<(), String> {
+            let image_len = fs::metadata(file)
+                .map_err(|e| format!("stat {file}: {e}"))?
+                .len();
+            let start = da
+                .list_gpt()?
+                .iter()
+                .find(|(n, _, _)| n == name)
+                .map(|(_, s, _)| *s)
+                .ok_or_else(|| {
+                    "partition vanished from the GPT mid-flash".to_string()
+                })?;
+            da.read_partition(name, start, image_len, &readback.to_string_lossy())?;
+            let actual = crate::util::sha256_file(&readback)
+                .map_err(|e| format!("read-back sha256: {e}"))?;
+            if !actual.eq_ignore_ascii_case(&image_sha) {
+                return Err(format!(
+                    "read-back sha256 mismatch ({} != {}) — the write did not land intact",
+                    actual, image_sha
+                ));
+            }
+            Ok(())
+        })();
+        let _ = fs::remove_file(&readback);
+        verify.map_err(|e| {
+            BridgeError::Protocol(crate::error::ProtocolError::CommandFailed {
+                cmd: 0,
+                sub: 0,
+                reason: format!("verify '{name}': {e}"),
+            })
+        })?;
+        out.push(format!("  '{name}' OK (verified)"));
     }
     let _ = da.reboot(0);
     out.push("Flash complete - device rebooted.".to_string());
