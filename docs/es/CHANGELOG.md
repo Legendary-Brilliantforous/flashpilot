@@ -6,7 +6,7 @@ Language switcher: [English](../../CHANGELOG.md) · [Français](../fr/CHANGELOG.
 
 ## 1.2.2 (auto-actualizaciones, 10 idiomas, Rockchip + multi-dispositivo seguro para módem)
 
-*Consolida las notas del ciclo de desarrollo 1.2.2 → 1.3.2 — todo lo enviado desde 1.2.1.*
+*Consolida las notas del ciclo de desarrollo — todo lo enviado desde 1.2.1.*
 
 ### Auto-actualizaciones y Novedades (nuevo)
 

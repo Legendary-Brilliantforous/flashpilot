@@ -6,7 +6,7 @@ Language switcher: [English](../../CHANGELOG.md) · [Français](../fr/CHANGELOG.
 
 ## 1.2.2 (otomatik güncellemeler, 10 dil, Rockchip + modem-güvenli çoklu cihaz)
 
-*1.2.2 → 1.3.2 geliştirme döngüsü notlarını birleştirir — 1.2.1'den bu yana çıkan her şey.*
+*geliştirme döngüsü notlarını birleştirir — 1.2.1'den bu yana çıkan her şey.*
 
 ### Otomatik güncellemeler ve What's New (yeni)
 

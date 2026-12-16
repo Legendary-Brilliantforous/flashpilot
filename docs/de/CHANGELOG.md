@@ -6,7 +6,7 @@ Language switcher: [English](../../CHANGELOG.md) · [Français](../fr/CHANGELOG.
 
 ## 1.2.2 (Auto-Updates, 10 Sprachen, Rockchip + modemsicheres Multi-Device)
 
-*Konsolidiert die Entwicklungszyklus-Notizen 1.2.2 → 1.3.2 — alles, was seit 1.2.1 ausgeliefert wurde.*
+*Konsolidiert die Entwicklungszyklus-Notizen — alles, was seit 1.2.1 ausgeliefert wurde.*
 
 ### Auto-Updates & What's New (neu)
 - Updates installieren sich automatisch: das heruntergeladene `.deb` installiert sich per sudo im Hintergrund, die App startet neu, und ein Einmal-Fenster "was hinzugekam oder geändert wurde" zeigt das Changelog der neuen Version beim ersten Start (die manuelle "Install Now"-Aufforderung bleibt, wenn Auto-Install in Einstellungen → Updates ausgeschaltet ist).
