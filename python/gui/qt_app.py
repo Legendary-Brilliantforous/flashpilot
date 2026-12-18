@@ -6648,6 +6648,66 @@ class FlashPilotWindow(
                 require_phrase="REPARTITION",
             )
             return
+        if method == "odin_erase_userdata":
+            title, body = _DESTRUCTIVE_CONFIRM["odin_erase_userdata"]
+            self._confirm_overlay(
+                title,
+                body,
+                confirm_label="Erase Userdata",
+                on_confirm=lambda: self._run_ops_flow(
+                    "Flash Firmware", "Download mode", method, label,
+                    extra_ctx={"i_understand": True},
+                ),
+                chip="wipe",
+                require_phrase="ERASE",
+            )
+            return
+        if method == "odin_set_sales_code":
+            title, body = _DESTRUCTIVE_CONFIRM["odin_set_sales_code"]
+            code = ""
+            edit = getattr(self, "sales_code_edit", None)
+            if edit is not None:
+                try:
+                    code = edit.text().strip().upper()
+                except Exception:
+                    code = ""
+            if code:
+                body = f"{body}\n\nSales code: {code}"
+            if not (len(code) == 3 and code.isascii() and code.isalnum()):
+                self._ui.line.emit(
+                    "[warn] sales code must be exactly 3 ASCII letters or digits "
+                    f"(got {code!r}) - not starting the Odin write.")
+                try:
+                    self._ui.toast.emit(
+                        "warn", "Invalid sales code",
+                        "Enter exactly 3 ASCII letters or digits (e.g. XAA).")
+                except Exception:
+                    pass
+                return
+            ctx = {"i_understand": True, "code": code}
+            self._confirm_overlay(
+                title,
+                body,
+                confirm_label="Set Sales Code",
+                on_confirm=lambda: self._run_ops_flow(
+                    "Flash Firmware", "Download mode", method, label,
+                    extra_ctx=ctx,
+                ),
+                chip="odin",
+            )
+            return
+        if method in ("odin_t_flash", "odin_reboot_download"):
+            title, body = _DESTRUCTIVE_CONFIRM[method]
+            self._confirm_overlay(
+                title,
+                body,
+                confirm_label="Continue",
+                on_confirm=lambda: self._run_ops_flow(
+                    "Flash Firmware", "Download mode", method, label
+                ),
+                chip="odin",
+            )
+            return
         self._confirm_overlay(
             label,
             f"{extra}\n\n"
@@ -13856,6 +13916,12 @@ class FlashPilotWindow(
             # Any entry path (generic flow browser, chip pages) must go through
             # the same typed-phrase gate as the Samsung page button; the Rust
             # flow would refuse anyway, but the user gets a clear prompt.
+            self._confirm_flash_action(label, method, "")
+            return
+        if method in ("odin_erase_userdata", "odin_set_sales_code") and not (
+                (extra_ctx or {}).get("i_understand")):
+            # Unconfirmed destructive Odin protocol writes must hit the same
+            # confirmation gate as the dedicated Samsung buttons.
             self._confirm_flash_action(label, method, "")
             return
         if device_key is None:
