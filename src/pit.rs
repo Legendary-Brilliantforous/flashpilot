@@ -4,10 +4,15 @@
 //! Layout (the single true format, cross-verified between Heimdall
 //! libpit.h/cpp, Thor's extended parser and real device dumps):
 //! header 28B: magic u32@0 (=0x12349876), count u32@4, Unknown[8]@8,
-//! Project[8]@16, Reserved u32@24. Entry 132B from offset 28:
-//! binType@+0 devType@+4 ident@+8 attr@+12 updAttr@+16 blkOff@+20
-//! blkCnt@+24 fileOff@+28 fileSize@+32 name[32]@+36 flash[32]@+68
-//! delta[32]@+100. SECTOR_SIZE = 512.
+//! Project[8]@16, `lu_count` u16@24, Reserved u16@26. Entry 132B from
+//! offset 28: binType@+0 devType@+4 ident@+8 attr@+12 updAttr@+16
+//! blkOff@+20 blkCnt@+24 fileOff@+28 fileSize@+32 name[32]@+36
+//! flash[32]@+68 delta[32]@+100. SECTOR_SIZE = 512.
+//!
+//! `PitHeader.reserved` keeps exposing the full u32 at offset 24 (the
+//! `lu_count` u16 plus the reserved u16) because the Python engine
+//! (`python/core/pit.py`) and its tests pin that JSON field; `lu_count()`
+//! reads the documented 16-bit half for callers that want the narrow view.
 //!
 //! Python (`python/core/pit.py`) delegates every raw-bytes decision path
 //! (parse/health/find/model/overlaps) to this module through the
@@ -31,6 +36,16 @@ const HDR_COUNT_OFF: usize = 4;
 const HDR_UNKNOWN_OFF: usize = 8;
 const HDR_PROJECT_OFF: usize = 16;
 const HDR_RESERVED_OFF: usize = 24;
+
+/// Device types on which an image-vs-partition capacity check is meaningful
+/// (libpit.h: deviceType 2 = MMC/eMMC, 8 = UFS; every other type is not
+/// block-addressed flash, so the check is skipped like upstream tools do).
+pub const DEVICE_TYPE_MMC: u32 = 2;
+pub const DEVICE_TYPE_UFS: u32 = 8;
+
+/// PIT attribute bit 0 (libpit.h `kAttributeWrite`): an entry WITHOUT this
+/// bit is declared read-only by the table itself.
+pub const PIT_ATTRIBUTE_WRITE: u32 = 1;
 
 const NAME_OFF: usize = 36;
 const FLASH_OFF: usize = 68;
@@ -216,6 +231,59 @@ pub fn normalize_part_name(name: &str) -> String {
         }
     }
     n
+}
+
+/// The documented 16-bit `lu_count` field at header offset 24 (Llucs/Thor
+/// layout). The full u32 there (lu_count + reserved u16) stays available as
+/// `PitHeader.reserved` for the Python contract.
+#[allow(dead_code)]
+pub fn lu_count(raw: &[u8]) -> u16 {
+    if raw.len() < HEADER_SIZE {
+        return 0;
+    }
+    u16::from_le_bytes([raw[HDR_RESERVED_OFF], raw[HDR_RESERVED_OFF + 1]])
+}
+
+/// True when the PIT declares this entry read-only (no `Write` attribute
+/// bit). The protocol can still write such partitions - the attribute is the
+/// table's claim about intent, which callers surface as a warning.
+pub fn is_read_only(e: &PitEntry) -> bool {
+    e.attributes & PIT_ATTRIBUTE_WRITE == 0
+}
+
+/// Partition capacity in bytes: `block_count * sector_size`. The sector size
+/// is the entry's `block_size` field when it is a sane power-of-two sector
+/// (512..=4096, e.g. eMMC 512 / UFS 4096); older "old-style" tables and
+/// new-style tables with a 0 field instead of a sector size use the classic
+/// 512-byte sector.
+pub fn partition_capacity_bytes(e: &PitEntry) -> u64 {
+    let bs = e.block_size as u64;
+    let sector = if (512..=4096).contains(&bs) && bs.is_power_of_two() {
+        bs
+    } else {
+        SECTOR_SIZE
+    };
+    e.block_count as u64 * sector
+}
+
+/// True when an image-vs-partition capacity check applies to this entry:
+/// only block-addressed flash devices (MMC/eMMC, UFS) with a nonzero
+/// capacity. Mirrors the reference rule that skips the check for any other
+/// device type and for size-0 partitions.
+pub fn capacity_check_applies(e: &PitEntry) -> bool {
+    matches!(e.device_type, DEVICE_TYPE_MMC | DEVICE_TYPE_UFS)
+        && partition_capacity_bytes(e) > 0
+}
+
+/// One raw-bytes lookup shared by every module that maps a firmware image
+/// name onto a PIT entry: parse the table and match with the same
+/// case/suffix-normalized rules as `find_in` (partition name first, then
+/// flash filename). This is the single matcher the flash engine uses, so an
+/// uppercase `BOOTLOADER` in a real PIT resolves the same way `bootloader`
+/// in an archive does.
+pub fn find_entry_in_raw(raw: &[u8], name: &str) -> Result<Option<PitEntry>> {
+    let entries = parse_pit(raw)?;
+    Ok(find_in(&entries, name))
 }
 
 pub fn is_meta_entry_name(name: &str, identifier: u32) -> bool {
@@ -795,6 +863,84 @@ mod tests {
         assert_eq!(find_in(&entries, "BOOT").unwrap().identifier, 10);
         assert_eq!(find_in(&entries, "boot.img").unwrap().identifier, 10);
         assert!(find_in(&entries, "nope").is_none());
+    }
+
+    #[test]
+    fn lu_count_reads_documented_16_bit_half() {
+        let mut raw = pit_bytes(&[("boot", 10, 100, 50)]);
+        // lu_count u16 at 24..26, reserved u16 at 26..28.
+        raw[24] = 0x34;
+        raw[25] = 0x12;
+        raw[26] = 0xab;
+        raw[27] = 0xcd;
+        assert_eq!(lu_count(&raw), 0x1234);
+        // The u32 view at 24 (Python contract) is lu_count | reserved<<16.
+        assert_eq!(parse_header(&raw).reserved, 0xcdab_1234);
+        assert_eq!(lu_count(&raw[..8]), 0);
+    }
+
+    #[test]
+    fn capacity_uses_sane_sector_size_and_flags_checkable_devices() {
+        // New-style eMMC table with explicit 512B sectors.
+        let e = entry_bytes("boot", 10, 0, 8192);
+        let mut e = e;
+        e[4..8].copy_from_slice(&DEVICE_TYPE_MMC.to_le_bytes());
+        e[20..24].copy_from_slice(&512u32.to_le_bytes());
+        let entry = parse_one(&e, 0).unwrap();
+        assert_eq!(partition_capacity_bytes(&entry), 8192 * 512);
+        assert!(capacity_check_applies(&entry));
+
+        // UFS 4K sectors.
+        let mut u = entry_bytes("super", 11, 0, 4096);
+        u[4..8].copy_from_slice(&DEVICE_TYPE_UFS.to_le_bytes());
+        u[20..24].copy_from_slice(&4096u32.to_le_bytes());
+        let entry = parse_one(&u, 0).unwrap();
+        assert_eq!(partition_capacity_bytes(&entry), 4096 * 4096);
+        assert!(capacity_check_applies(&entry));
+
+        // Old-style entry: the block field holds an offset, not a sector
+        // size -> fall back to 512B sectors.
+        let mut o = entry_bytes("boot", 12, 100, 8192);
+        o[4..8].copy_from_slice(&DEVICE_TYPE_MMC.to_le_bytes());
+        o[20..24].copy_from_slice(&100u32.to_le_bytes());
+        let entry = parse_one(&o, 0).unwrap();
+        assert_eq!(partition_capacity_bytes(&entry), 8192 * 512);
+
+        // Zero-capacity and non-flash device types never gate a flash.
+        let mut z = entry_bytes("boot", 13, 0, 0);
+        z[4..8].copy_from_slice(&DEVICE_TYPE_MMC.to_le_bytes());
+        assert!(!capacity_check_applies(&parse_one(&z, 0).unwrap()));
+        let mut f = entry_bytes("boot", 14, 0, 8192);
+        f[4..8].copy_from_slice(&1u32.to_le_bytes()); // File/"FAT" device
+        assert!(!capacity_check_applies(&parse_one(&f, 0).unwrap()));
+    }
+
+    #[test]
+    fn read_only_flag_tracks_write_attribute_bit() {
+        let mut rw = entry_bytes("boot", 10, 0, 8);
+        rw[12..16].copy_from_slice(&1u32.to_le_bytes());
+        assert!(!is_read_only(&parse_one(&rw, 0).unwrap()));
+        let mut ro = entry_bytes("boot", 10, 0, 8);
+        ro[12..16].copy_from_slice(&0u32.to_le_bytes());
+        assert!(is_read_only(&parse_one(&ro, 0).unwrap()));
+    }
+
+    #[test]
+    fn raw_lookup_is_case_and_suffix_robust_like_find_in() {
+        // Real PITs carry uppercase names (BOOTLOADER, MODEMST1) while the
+        // flash engine receives lowercased, suffix-stripped archive names.
+        let mut raw = pit_bytes(&[("BOOTLOADER", 80, 0, 8192)]);
+        let off = HEADER_SIZE + FLASH_OFF;
+        raw[off..off + 13].copy_from_slice(b"preloader.img");
+        // Partition-name match, case-insensitive, via the shared matcher.
+        let hit = find_entry_in_raw(&raw, "bootloader").unwrap().unwrap();
+        assert_eq!(hit.identifier, 80);
+        // Flash-filename match with the suffix stripped from the query.
+        let hit = find_entry_in_raw(&raw, "preloader.img.lz4").unwrap().unwrap();
+        assert_eq!(hit.identifier, 80);
+        // Missing names stay misses; garbage tables are errors, not misses.
+        assert!(find_entry_in_raw(&raw, "nope").unwrap().is_none());
+        assert!(find_entry_in_raw(&raw[..4], "boot").is_err());
     }
 
     #[test]
