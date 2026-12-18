@@ -320,6 +320,7 @@ class OdinSession:
 
     def __init__(self, target, timeout=30):
         import subprocess as _sp
+        self._terminal = False
         self._proc = _sp.Popen(
             [str(BRIDGE), "odin-agent", str(target)],
             stdin=_sp.PIPE, stdout=_sp.PIPE, stderr=_sp.DEVNULL,
@@ -345,6 +346,10 @@ class OdinSession:
         if self._proc.poll() is not None:
             raise BridgeError("odin-agent exited unexpectedly")
         payload = {"cmd": command, **kw}
+        # The agent exits right after answering these commands; remember it so
+        # close() does not try to send a normal {"cmd":"end"} shutdown.
+        if command in ("reboot-download", "reboot"):
+            self._terminal = True
         try:
             self._proc.stdin.write(json.dumps(payload) + "\n")
             self._proc.stdin.flush()
@@ -358,9 +363,26 @@ class OdinSession:
                               details=resp)
         return resp
 
+    def erase_userdata(self):
+        return self.cmd("erase-userdata")
+
+    def t_flash(self):
+        return self.cmd("t-flash")
+
+    def set_sales_code(self, code):
+        return self.cmd("sales-code", code=code)
+
+    def reboot_download(self):
+        return self.cmd("reboot-download")
+
     def close(self, kill=False):
         try:
-            if not kill and self._proc.poll() is None:
+            if not kill and self._terminal and self._proc.poll() is None:
+                try:
+                    self._proc.wait(timeout=10)
+                except Exception:
+                    pass
+            if not kill and not self._terminal and self._proc.poll() is None:
                 try:
                     self._proc.stdin.write('{"cmd":"end"}\n')
                     self._proc.stdin.flush()
@@ -1388,6 +1410,49 @@ def odin_send_pit(target, pit_file, timeout=120, i_understand=False,
         args.append("--i-understand")
     if backup_dir:
         args += ["--backup", str(backup_dir)]
+    return _run(args, timeout=timeout)
+
+
+def odin_erase_userdata(target, timeout=120, i_understand=False, dry_run=False):
+    """Hardware-erase the userdata partition over the native Odin protocol.
+
+    A real erase requires ``i_understand=True``; ``dry_run=True`` reports the
+    plan without opening USB. The Rust side refuses unconfirmed writes."""
+    args = ["odin-erase-userdata", target]
+    if dry_run:
+        args.append("--dry-run")
+    if i_understand:
+        args.append("--i-understand")
+    return _run(args, timeout=timeout)
+
+
+def odin_t_flash(target, timeout=90, dry_run=False):
+    """Enable T-Flash redirection over the native Odin protocol."""
+    args = ["odin-t-flash", target]
+    if dry_run:
+        args.append("--dry-run")
+    return _run(args, timeout=timeout)
+
+
+def odin_set_sales_code(target, code, timeout=90, i_understand=False,
+                        dry_run=False):
+    """Set the 3-character CSC / sales code over the native Odin protocol.
+
+    The code is validated by the Rust side before USB is opened; a real write
+    requires ``i_understand=True`` unless ``dry_run=True``."""
+    args = ["odin-set-sales-code", target, str(code)]
+    if dry_run:
+        args.append("--dry-run")
+    if i_understand:
+        args.append("--i-understand")
+    return _run(args, timeout=timeout)
+
+
+def odin_reboot_download(target, timeout=90, dry_run=False):
+    """Reboot a Download-mode device back into Download mode via Odin."""
+    args = ["odin-reboot-download", target]
+    if dry_run:
+        args.append("--dry-run")
     return _run(args, timeout=timeout)
 
 
