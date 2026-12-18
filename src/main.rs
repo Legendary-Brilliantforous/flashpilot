@@ -193,6 +193,10 @@ fn main() {
         eprintln!("  odin-model <t>         get device model string");
         eprintln!("  odin-flash <t> <pit> <partition> <image>  flash single partition");
         eprintln!("  odin-send-pit <t> <pit> --i-understand [--dry-run] [--no-backup] [--backup <dir>]  repartition (backup first)");
+        eprintln!("  odin-erase-userdata <t> --i-understand [--dry-run]  hardware-erase userdata (0x64/0x07)");
+        eprintln!("  odin-t-flash <t> [--dry-run]  enable T-Flash redirection (0x64/0x08)");
+        eprintln!("  odin-set-sales-code <t> <code> --i-understand [--dry-run]  set 3-char CSC/sales code (0x64/0x09)");
+        eprintln!("  odin-reboot-download <t> [--dry-run]  reboot to download mode (0x67/0x02)");
         eprintln!(
             "  odin-flash-multi <t> <pit> <reboot> <part=file>...  flash multiple partitions"
         );
@@ -2059,6 +2063,62 @@ fn main() {
             }
             sam_download::odin_send_pit_opts(&args[2], &args[3], &pit_opts)
         }
+        "odin-erase-userdata" => {
+            if args.len() < 3 {
+                eprintln!("usage: flashpilot-bridge odin-erase-userdata <target> --i-understand [--dry-run]");
+                exit(2);
+            }
+            let (i_understand, dry_run) = match parse_odin_protocol_flags(&args[3..], true) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    exit(2);
+                }
+            };
+            sam_download::odin_erase_userdata(&args[2], i_understand, dry_run)
+        }
+        "odin-t-flash" => {
+            if args.len() < 3 {
+                eprintln!("usage: flashpilot-bridge odin-t-flash <target> [--dry-run]");
+                exit(2);
+            }
+            let (_i_understand, dry_run) = match parse_odin_protocol_flags(&args[3..], false) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    exit(2);
+                }
+            };
+            sam_download::odin_t_flash(&args[2], dry_run)
+        }
+        "odin-set-sales-code" => {
+            if args.len() < 4 {
+                eprintln!("usage: flashpilot-bridge odin-set-sales-code <target> <3-char-code> --i-understand [--dry-run]");
+                exit(2);
+            }
+            let (i_understand, dry_run) = match parse_odin_protocol_flags(&args[4..], true) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    exit(2);
+                }
+            };
+            sam_download::odin_set_sales_code(&args[2], &args[3], i_understand, dry_run)
+        }
+        "odin-reboot-download" => {
+            if args.len() < 3 {
+                eprintln!("usage: flashpilot-bridge odin-reboot-download <target> [--dry-run]");
+                exit(2);
+            }
+            let (_i_understand, dry_run) = match parse_odin_protocol_flags(&args[3..], false) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    exit(2);
+                }
+            };
+            sam_download::odin_reboot_download(&args[2], dry_run)
+        }
         "usb-claim-test" => {
             if args.len() < 3 {
                 eprintln!("usage: flashpilot-bridge usb-claim-test <vid:pid@bus:addr>");
@@ -2238,6 +2298,27 @@ struct QcomCliOptions {
     entries: Vec<String>,
 }
 
+/// Parse the standalone Odin protocol command flags. `allow_ack` is false for
+/// reboot-download, which does not take the destructive `--i-understand` ack.
+fn parse_odin_protocol_flags(
+    raw: &[String],
+    allow_ack: bool,
+) -> std::result::Result<(bool, bool), String> {
+    let mut i_understand = false;
+    let mut dry_run = false;
+    for arg in raw {
+        match arg.as_str() {
+            "--i-understand" if allow_ack => i_understand = true,
+            "--dry-run" => dry_run = true,
+            other if other == "--i-understand" => {
+                return Err("--i-understand is not valid for this command".to_string())
+            }
+            other => return Err(format!("unknown option '{other}'")),
+        }
+    }
+    Ok((i_understand, dry_run))
+}
+
 fn parse_qcom_options(raw: &[String]) -> crate::error::Result<QcomCliOptions> {
     let mut opts = QcomCliOptions {
         storage: "auto".to_string(),
@@ -2380,6 +2461,10 @@ fn device_arg(cmd: &str, arg2: Option<&String>) -> Option<String> {
             | "odin-flash-tar"
             | "odin-flash"
             | "odin-send-pit"
+            | "odin-erase-userdata"
+            | "odin-t-flash"
+            | "odin-set-sales-code"
+            | "odin-reboot-download"
             | "odin-agent"
             | "odin-flash-multi"
             | "actions-for"
@@ -2434,5 +2519,16 @@ mod cli_tests {
                 .as_deref(),
             Some("auto")
         );
+    }
+
+    #[test]
+    fn odin_protocol_flags_parse_ack_and_dry_run() {
+        let ack = vec!["--i-understand".to_string(), "--dry-run".to_string()];
+        assert_eq!(parse_odin_protocol_flags(&ack, true).unwrap(), (true, true));
+        assert!(parse_odin_protocol_flags(&ack, false).is_err());
+        let dry = vec!["--dry-run".to_string()];
+        assert_eq!(parse_odin_protocol_flags(&dry, true).unwrap(), (false, true));
+        let bad = vec!["--bogus".to_string()];
+        assert!(parse_odin_protocol_flags(&bad, true).is_err());
     }
 }
