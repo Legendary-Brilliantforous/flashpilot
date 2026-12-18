@@ -9,6 +9,7 @@ use md5::{Digest, Md5};
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tar::Archive;
 
@@ -777,21 +778,10 @@ const DDP_LP_GEOMETRY_MAGIC: u32 = 0x616C_4467; // "gDla" at super + 0x1000
 const DDP_SUPER_USED_SIZE_OFFSET: usize = 0x400;
 const DDP_PREFIX_LEN: usize = 0x1000 + 4;
 
-/// Samsung DDP `super_used_size` (in 512-byte sectors) from a raw `super`
-/// image: the field lives at offset 0x400 and is only meaningful when the
-/// liblp geometry magic is present at 0x1000. Returns `None` for standard
-/// (non-DDP) images and for truncated prefixes.
-pub fn super_used_size_from_raw(path: &Path) -> Option<u32> {
-    let mut f = File::open(path).ok()?;
-    let mut buf = vec![0u8; DDP_PREFIX_LEN];
-    let mut got = 0usize;
-    while got < buf.len() {
-        match f.read(&mut buf[got..]) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => got += n,
-        }
-    }
-    if got < DDP_PREFIX_LEN {
+/// Validate a prefix that covers the DDP header region and extract the
+/// nonzero `super_used_size` field.
+fn ddp_used_size_from_prefix(buf: &[u8]) -> Option<u32> {
+    if buf.len() < DDP_PREFIX_LEN {
         return None;
     }
     let magic = u32::from_le_bytes(buf[0x1000..0x1004].try_into().ok()?);
@@ -804,6 +794,273 @@ pub fn super_used_size_from_raw(path: &Path) -> Option<u32> {
             .ok()?,
     );
     (used > 0).then_some(used)
+}
+
+/// Materialize only the first `DDP_PREFIX_LEN` logical bytes of an Android
+/// sparse image stream, honoring RAW/FILL/DONT_CARE chunks and skipping
+/// CRC32 chunks. Returns `None` on malformed/truncated/out-of-bounds input.
+fn sparse_super_used_size(f: &mut File, file_len: u64) -> Option<u32> {
+    const SPARSE_CHUNK_RAW: u16 = 0xCAC1;
+    const SPARSE_CHUNK_FILL: u16 = 0xCAC2;
+    const SPARSE_CHUNK_DONT_CARE: u16 = 0xCAC3;
+    const SPARSE_CHUNK_CRC32: u16 = 0xCAC4;
+    const SPARSE_HEADER_MIN: u16 = 28;
+    const SPARSE_CHUNK_HEADER_MIN: u16 = 12;
+    const SPARSE_BLK_MAX: u32 = 1 << 26;
+
+    f.seek(SeekFrom::Start(0)).ok()?;
+    let mut header = [0u8; 28];
+    f.read_exact(&mut header).ok()?;
+    let magic = u32::from_le_bytes(header[0..4].try_into().ok()?);
+    if magic != crate::sparse::SPARSE_MAGIC {
+        return None;
+    }
+    let major = u16::from_le_bytes(header[4..6].try_into().ok()?);
+    if major != 1 {
+        return None;
+    }
+    let file_hdr_sz = u16::from_le_bytes(header[8..10].try_into().ok()?);
+    let chunk_hdr_sz = u16::from_le_bytes(header[10..12].try_into().ok()?);
+    if file_hdr_sz < SPARSE_HEADER_MIN || chunk_hdr_sz < SPARSE_CHUNK_HEADER_MIN {
+        return None;
+    }
+    if file_hdr_sz as u64 > file_len {
+        return None;
+    }
+    let blk_sz = u32::from_le_bytes(header[12..16].try_into().ok()?);
+    if blk_sz == 0 || blk_sz % 4 != 0 || blk_sz > SPARSE_BLK_MAX {
+        return None;
+    }
+    let blk_sz = blk_sz as u64;
+
+    let mut offset = file_hdr_sz as u64;
+    let mut logical_pos: u64 = 0;
+    let mut prefix = vec![0u8; DDP_PREFIX_LEN];
+    let mut chunk_hdr = vec![0u8; chunk_hdr_sz as usize];
+    let prefix_len = DDP_PREFIX_LEN as u64;
+
+    while logical_pos < prefix_len {
+        let hdr_end = offset.checked_add(chunk_hdr_sz as u64)?;
+        if hdr_end > file_len {
+            return None;
+        }
+        f.seek(SeekFrom::Start(offset)).ok()?;
+        f.read_exact(&mut chunk_hdr).ok()?;
+        let ctype = u16::from_le_bytes(chunk_hdr[0..2].try_into().ok()?);
+        let chunk_sz = u32::from_le_bytes(chunk_hdr[4..8].try_into().ok()?) as u64;
+        let total_sz = u32::from_le_bytes(chunk_hdr[8..12].try_into().ok()?) as u64;
+        if total_sz < chunk_hdr_sz as u64 {
+            return None;
+        }
+        let next_offset = offset.checked_add(total_sz)?;
+        if next_offset > file_len {
+            return None;
+        }
+        let payload_len = total_sz - chunk_hdr_sz as u64;
+        let payload_start = offset + chunk_hdr_sz as u64;
+        let chunk_bytes = chunk_sz.checked_mul(blk_sz)?;
+        match ctype {
+            SPARSE_CHUNK_RAW => {
+                if payload_len < chunk_bytes {
+                    return None;
+                }
+                let need = chunk_bytes.min(prefix_len - logical_pos);
+                if need > 0 {
+                    let start = logical_pos as usize;
+                    let end = start + need as usize;
+                    f.seek(SeekFrom::Start(payload_start)).ok()?;
+                    f.read_exact(&mut prefix[start..end]).ok()?;
+                }
+                logical_pos = logical_pos.checked_add(chunk_bytes)?;
+            }
+            SPARSE_CHUNK_FILL => {
+                if payload_len < 4 {
+                    return None;
+                }
+                f.seek(SeekFrom::Start(payload_start)).ok()?;
+                let mut fill = [0u8; 4];
+                f.read_exact(&mut fill).ok()?;
+                let need = chunk_bytes.min(prefix_len - logical_pos) as usize;
+                let start = logical_pos as usize;
+                for (i, b) in prefix[start..start + need].iter_mut().enumerate() {
+                    *b = fill[i % 4];
+                }
+                logical_pos = logical_pos.checked_add(chunk_bytes)?;
+            }
+            SPARSE_CHUNK_DONT_CARE => {
+                // Prefix buffer is already zero-filled.
+                logical_pos = logical_pos.checked_add(chunk_bytes)?;
+            }
+            SPARSE_CHUNK_CRC32 => {
+                // No logical output; just advance to the next chunk.
+            }
+            _ => return None,
+        }
+        offset = next_offset;
+    }
+    ddp_used_size_from_prefix(&prefix)
+}
+
+/// Samsung DDP `super_used_size` (in 512-byte sectors) from a raw or Android
+/// sparse `super` image: the field lives at logical offset 0x400 and is only
+/// meaningful when the liblp geometry magic is present at 0x1000. Returns
+/// `None` for standard (non-DDP) images and for truncated/malformed prefixes.
+pub fn super_used_size_from_raw(path: &Path) -> Option<u32> {
+    let mut f = File::open(path).ok()?;
+    let file_len = f.metadata().ok()?.len();
+    let mut magic = [0u8; 4];
+    f.read_exact(&mut magic).ok()?;
+    let first = u32::from_le_bytes(magic);
+    if first == crate::sparse::SPARSE_MAGIC {
+        return sparse_super_used_size(&mut f, file_len);
+    }
+    f.seek(SeekFrom::Start(0)).ok()?;
+    let mut buf = vec![0u8; DDP_PREFIX_LEN];
+    let mut got = 0usize;
+    while got < buf.len() {
+        match f.read(&mut buf[got..]) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => got += n,
+        }
+    }
+    if got < DDP_PREFIX_LEN {
+        return None;
+    }
+    ddp_used_size_from_prefix(&buf)
+}
+
+/// Staging directory guard used while preparing a standalone image; removes
+/// the directory recursively on drop unless disarmed on success.
+struct StagingDirGuard {
+    path: Option<PathBuf>,
+}
+
+impl Drop for StagingDirGuard {
+    fn drop(&mut self) {
+        if let Some(p) = &self.path {
+            let _ = fs::remove_dir_all(p);
+        }
+    }
+}
+
+static NEXT_STANDALONE_IMAGE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// A standalone image ready for flashing: either the user's original raw
+/// image untouched, or a decompressed/sparse-expanded copy in a unique temp
+/// staging directory that is removed when this value is dropped.
+#[derive(Debug)]
+pub struct PreparedStandaloneImage {
+    pub prepared: PathBuf,
+    pub lz4_source: Option<PathBuf>,
+    pub size: u64,
+    _staging_dir: Option<PathBuf>,
+}
+
+impl Drop for PreparedStandaloneImage {
+    fn drop(&mut self) {
+        if let Some(dir) = &self._staging_dir {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
+/// True when `path` starts with the Android sparse image magic.
+fn starts_with_sparse_magic(path: &Path) -> bool {
+    let mut f = match File::open(path) {
+        Ok(f) => f,
+        Err(_) => return false,
+    };
+    let mut magic = [0u8; 4];
+    f.read_exact(&mut magic).is_ok()
+        && u32::from_le_bytes(magic) == crate::sparse::SPARSE_MAGIC
+}
+
+/// Prepare a standalone partition image (not inside a TAR) for flashing:
+/// decompress LZ4/zstd and sparse-expand when needed into a unique temp
+/// staging directory, leaving plain raw images at their original path.
+pub fn prepare_standalone_image(src: &Path, index: usize) -> Result<PreparedStandaloneImage> {
+    let file_name = src
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("image");
+    let lname = file_name.to_ascii_lowercase();
+    let is_lz4 = lname.ends_with(".lz4");
+    let is_zstd = lname.ends_with(".zst") || lname.ends_with(".zstd");
+    let compressed = is_lz4 || is_zstd;
+    let sparse = starts_with_sparse_magic(src);
+    if !compressed && !sparse {
+        let size = fs::metadata(src)
+            .map_err(|e| BridgeError::Io(format!("{src:?}: {e}")))?
+            .len();
+        return Ok(PreparedStandaloneImage {
+            prepared: src.to_path_buf(),
+            lz4_source: None,
+            size,
+            _staging_dir: None,
+        });
+    }
+
+    // Create a fresh directory exclusively instead of deleting any existing
+    // path: the staging dir holds decompressed firmware and must not be
+    // pre-empted by a stale or hostile entry in the shared temp directory.
+    let mut created = None;
+    for _ in 0..64 {
+        let seq = NEXT_STANDALONE_IMAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = std::env::temp_dir().join(format!(
+            "fp_odin_image_{}_{}",
+            std::process::id(),
+            seq
+        ));
+        match fs::create_dir(&candidate) {
+            Ok(()) => {
+                created = Some(candidate);
+                break;
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(BridgeError::Io(format!("{candidate:?}: {e}"))),
+        }
+    }
+    let dir = created.ok_or_else(|| {
+        BridgeError::Io("could not create a unique standalone-image staging directory".into())
+    })?;
+    let mut guard = StagingDirGuard {
+        path: Some(dir.clone()),
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))
+            .map_err(|e| BridgeError::Io(format!("{dir:?}: {e}")))?;
+    }
+
+    let staged_name = format!("image_{index}");
+    let mut current;
+    if is_lz4 {
+        let out = dir.join(&staged_name);
+        decompress_lz4(src, &out)?;
+        current = out;
+    } else if is_zstd {
+        let out = dir.join(&staged_name);
+        decompress_zstd(src, &out)?;
+        current = out;
+    } else {
+        current = src.to_path_buf();
+    }
+    if starts_with_sparse_magic(&current) {
+        let raw = dir.join(format!("{staged_name}.raw"));
+        crate::sparse::expand_file(&current.to_string_lossy(), &raw.to_string_lossy())?;
+        current = raw;
+    }
+    let size = fs::metadata(&current)
+        .map_err(|e| BridgeError::Io(format!("{current:?}: {e}")))?
+        .len();
+    let staging_dir = guard.path.take();
+    Ok(PreparedStandaloneImage {
+        prepared: current,
+        lz4_source: is_lz4.then(|| src.to_path_buf()),
+        size,
+        _staging_dir: staging_dir,
+    })
 }
 
 #[cfg(test)]
@@ -1291,5 +1548,217 @@ mod tests {
         fs::write(&path, tar_payload("boot.img", b"boot")).unwrap();
         let err = stage_archive(&path.to_string_lossy(), &tmp.path().join("stage")).unwrap_err();
         assert!(err.to_string().contains("MD5 trailer"), "{err}");
+    }
+
+    /// Build a minimal Android sparse image containing one RAW chunk.
+    fn sparse_raw_fixture(blk_sz: u32, data: &[u8]) -> Vec<u8> {
+        assert!(blk_sz > 0 && data.len() % blk_sz as usize == 0);
+        let blocks = (data.len() / blk_sz as usize) as u32;
+        let mut d = Vec::new();
+        d.extend_from_slice(&0xED26FF3Au32.to_le_bytes());
+        d.extend_from_slice(&1u16.to_le_bytes()); // major
+        d.extend_from_slice(&0u16.to_le_bytes()); // minor
+        d.extend_from_slice(&28u16.to_le_bytes()); // file header size
+        d.extend_from_slice(&12u16.to_le_bytes()); // chunk header size
+        d.extend_from_slice(&blk_sz.to_le_bytes());
+        d.extend_from_slice(&blocks.to_le_bytes());
+        d.extend_from_slice(&1u32.to_le_bytes()); // total chunks
+        d.extend_from_slice(&0u32.to_le_bytes()); // checksum
+        d.extend_from_slice(&0xCAC1u16.to_le_bytes()); // RAW
+        d.extend_from_slice(&0u16.to_le_bytes());
+        d.extend_from_slice(&blocks.to_le_bytes());
+        d.extend_from_slice(&(12u32 + data.len() as u32).to_le_bytes());
+        d.extend_from_slice(data);
+        d
+    }
+
+    #[test]
+    fn super_used_size_reads_sparse_ddp_image() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut raw = vec![0u8; 8192]; // two 4096-byte blocks
+        raw[0x400..0x404].copy_from_slice(&4096u32.to_le_bytes());
+        raw[0x1000..0x1004].copy_from_slice(&0x616C_4467u32.to_le_bytes());
+        let sparse = sparse_raw_fixture(4096, &raw);
+
+        let p = tmp.path().join("super_sparse.img");
+        fs::write(&p, &sparse).unwrap();
+        assert_eq!(super_used_size_from_raw(&p), Some(4096));
+
+        // Sparse non-DDP (no geometry magic) -> None.
+        let plain = sparse_raw_fixture(4096, &vec![0u8; 8192]);
+        let p = tmp.path().join("plain_sparse.img");
+        fs::write(&p, &plain).unwrap();
+        assert_eq!(super_used_size_from_raw(&p), None);
+
+        // Sparse DDP with zero used size -> None.
+        let mut zero_used = raw.clone();
+        zero_used[0x400..0x404].copy_from_slice(&0u32.to_le_bytes());
+        let p = tmp.path().join("zero_used_sparse.img");
+        fs::write(&p, sparse_raw_fixture(4096, &zero_used)).unwrap();
+        assert_eq!(super_used_size_from_raw(&p), None);
+
+        // Truncated sparse stream -> None.
+        let p = tmp.path().join("truncated_sparse.img");
+        fs::write(&p, &sparse[..sparse.len() - 100]).unwrap();
+        assert_eq!(super_used_size_from_raw(&p), None);
+    }
+
+    /// Build a sparse image from explicit chunks: (type, output blocks, payload).
+    fn sparse_chunks_fixture(
+        blk_sz: u32,
+        total_blks: u32,
+        chunks: &[(u16, u32, &[u8])],
+    ) -> Vec<u8> {
+        let mut d = Vec::new();
+        d.extend_from_slice(&0xED26FF3Au32.to_le_bytes());
+        d.extend_from_slice(&1u16.to_le_bytes()); // major
+        d.extend_from_slice(&0u16.to_le_bytes()); // minor
+        d.extend_from_slice(&28u16.to_le_bytes()); // file header size
+        d.extend_from_slice(&12u16.to_le_bytes()); // chunk header size
+        d.extend_from_slice(&blk_sz.to_le_bytes());
+        d.extend_from_slice(&total_blks.to_le_bytes());
+        d.extend_from_slice(&(chunks.len() as u32).to_le_bytes());
+        d.extend_from_slice(&0u32.to_le_bytes()); // checksum
+        for (ctype, blocks, payload) in chunks {
+            d.extend_from_slice(&ctype.to_le_bytes());
+            d.extend_from_slice(&0u16.to_le_bytes());
+            d.extend_from_slice(&blocks.to_le_bytes());
+            d.extend_from_slice(&(12u32 + payload.len() as u32).to_le_bytes());
+            d.extend_from_slice(payload);
+        }
+        d
+    }
+
+    #[test]
+    fn super_used_size_reads_sparse_fill_pattern() {
+        let tmp = tempfile::tempdir().unwrap();
+        // FILL repeats a 4-byte pattern and 0x1000 is block-aligned, so the
+        // pattern itself lands on the liblp geometry magic while the same
+        // bytes at 0x400 make the used size nonzero.
+        let pattern = 0x616C_4467u32.to_le_bytes();
+        let sparse = sparse_chunks_fixture(4096, 2, &[(0xCAC2, 2, &pattern)]);
+        let p = tmp.path().join("fill_ddp.img");
+        fs::write(&p, &sparse).unwrap();
+        assert_eq!(super_used_size_from_raw(&p), Some(0x616C_4467));
+    }
+
+    #[test]
+    fn super_used_size_skips_crc32_and_honors_dont_care() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut first = vec![0u8; 4096];
+        first[0x400..0x404].copy_from_slice(&4096u32.to_le_bytes());
+        let mut second = vec![0u8; 4096];
+        second[0..4].copy_from_slice(&0x616C_4467u32.to_le_bytes());
+        let crc = [0u8; 4];
+
+        // CRC32 emits no logical bytes; the RAW block after it still lands at
+        // logical offset 0x1000.
+        let sparse = sparse_chunks_fixture(
+            4096,
+            2,
+            &[
+                (0xCAC1, 1, &first),
+                (0xCAC4, 0, &crc),
+                (0xCAC1, 1, &second),
+            ],
+        );
+        let p = tmp.path().join("crc_ddp.img");
+        fs::write(&p, &sparse).unwrap();
+        assert_eq!(super_used_size_from_raw(&p), Some(4096));
+
+        // DONT_CARE zeroes the block that would hold the geometry magic.
+        let sparse =
+            sparse_chunks_fixture(4096, 2, &[(0xCAC1, 1, &first), (0xCAC3, 1, &[])]);
+        let p = tmp.path().join("dontcare_ddp.img");
+        fs::write(&p, &sparse).unwrap();
+        assert_eq!(super_used_size_from_raw(&p), None);
+    }
+
+    #[test]
+    fn prepare_standalone_image_keeps_plain_raw_without_staging() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("boot.img");
+        let bytes = vec![b'R'; 1024];
+        fs::write(&src, &bytes).unwrap();
+        let prepared = prepare_standalone_image(&src, 0).unwrap();
+        assert_eq!(prepared.prepared, src);
+        assert!(prepared.lz4_source.is_none());
+        assert_eq!(prepared.size, bytes.len() as u64);
+        drop(prepared);
+        assert!(src.exists());
+    }
+
+    #[test]
+    fn prepare_standalone_image_decompresses_lz4_into_temp_staging() {
+        let tmp = tempfile::tempdir().unwrap();
+        let payload = vec![b'L'; 8192];
+        let frame = lz4_bytes_of(&payload, lz4_flex::frame::BlockSize::Max64KB, true);
+        let src = tmp.path().join("boot.img.lz4");
+        fs::write(&src, &frame).unwrap();
+        let prepared = prepare_standalone_image(&src, 3).unwrap();
+        assert_eq!(prepared.lz4_source.as_deref(), Some(src.as_path()));
+        assert_ne!(prepared.prepared, src);
+        assert_eq!(prepared.size, payload.len() as u64);
+        assert_eq!(fs::read(&prepared.prepared).unwrap(), payload);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = prepared._staging_dir.as_ref().unwrap();
+            let mode = fs::metadata(dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "staging dir must be private");
+        }
+        let staged_path = prepared.prepared.clone();
+        assert!(staged_path.exists());
+        drop(prepared);
+        assert!(!staged_path.exists(), "staged copy should be cleaned up");
+        assert!(src.exists(), "user source must remain");
+    }
+
+    #[test]
+    fn prepare_standalone_image_decompresses_zstd_into_temp_staging() {
+        let tmp = tempfile::tempdir().unwrap();
+        let payload = vec![b'Z'; 8192];
+        let compressed = zstd::stream::encode_all(payload.as_slice(), 3).unwrap();
+        let src = tmp.path().join("boot.img.zst");
+        fs::write(&src, &compressed).unwrap();
+        let prepared = prepare_standalone_image(&src, 2).unwrap();
+        assert!(prepared.lz4_source.is_none());
+        assert_eq!(prepared.size, payload.len() as u64);
+        assert_eq!(fs::read(&prepared.prepared).unwrap(), payload);
+        let staged_path = prepared.prepared.clone();
+        drop(prepared);
+        assert!(!staged_path.exists());
+        assert!(src.exists());
+    }
+
+    #[test]
+    fn prepare_standalone_image_expands_sparse_and_cleans_up() {
+        let tmp = tempfile::tempdir().unwrap();
+        let raw = vec![b'S'; 8192];
+        let sparse = sparse_raw_fixture(4096, &raw);
+        let src = tmp.path().join("super.img");
+        fs::write(&src, &sparse).unwrap();
+        let prepared = prepare_standalone_image(&src, 1).unwrap();
+        assert!(prepared.lz4_source.is_none());
+        assert_ne!(prepared.prepared, src);
+        assert_eq!(prepared.size, raw.len() as u64);
+        let expanded = fs::read(&prepared.prepared).unwrap();
+        assert_eq!(expanded, raw);
+        assert_ne!(
+            u32::from_le_bytes(expanded[0..4].try_into().unwrap()),
+            0xED26FF3A
+        );
+        let staged_path = prepared.prepared.clone();
+        drop(prepared);
+        assert!(!staged_path.exists());
+        assert!(src.exists());
+    }
+
+    #[test]
+    fn prepare_standalone_image_rejects_invalid_lz4() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("bad.img.lz4");
+        fs::write(&src, b"not an lz4 frame").unwrap();
+        assert!(prepare_standalone_image(&src, 0).is_err());
     }
 }
