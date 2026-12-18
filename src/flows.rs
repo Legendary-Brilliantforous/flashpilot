@@ -166,6 +166,30 @@ pub fn flows() -> Vec<FlowSpec> {
             "Download mode"
         ),
         flow!(
+            "odin_erase_userdata",
+            "Erase userdata (factory reset)",
+            "Flash Firmware",
+            "Download mode"
+        ),
+        flow!(
+            "odin_t_flash",
+            "Enable T-Flash redirection",
+            "Flash Firmware",
+            "Download mode"
+        ),
+        flow!(
+            "odin_set_sales_code",
+            "Set sales code via Odin (CSC)",
+            "Flash Firmware",
+            "Download mode"
+        ),
+        flow!(
+            "odin_reboot_download",
+            "Reboot to download mode (Odin)",
+            "Flash Firmware",
+            "Download mode"
+        ),
+        flow!(
             "odin_vbmeta",
             "VBMETA / AVB signature control",
             "Flash Firmware",
@@ -6520,6 +6544,20 @@ pub fn flow_run_cli(key: &str, args: &[String]) -> Result<String> {
         "odin_flash_partition" => flow_odin_flash_partition(&target, &file, &partition, &mut out),
         "odin_flash_multi" => flow_odin_flash_multi(&target, &file, &partition, &mut out),
         "odin_send_pit" => flow_odin_send_pit(&target, &file, i_understand, dry_run, &mut out),
+        "odin_erase_userdata" => flow_odin_erase_userdata(&target, i_understand, dry_run, &mut out),
+        "odin_t_flash" => flow_odin_t_flash(&target, dry_run, &mut out),
+        "odin_set_sales_code" => {
+            let env_code = std::env::var("SALES_CODE").unwrap_or_default();
+            let sc = if !code.trim().is_empty() {
+                code.trim().to_string()
+            } else if !partition.trim().is_empty() {
+                partition.trim().to_string()
+            } else {
+                env_code.trim().to_string()
+            };
+            flow_odin_set_sales_code(&target, &sc, i_understand, dry_run, &mut out)
+        }
+        "odin_reboot_download" => flow_odin_reboot_download(&target, dry_run, &mut out),
         "mtk_auth_flash" => flow_mtk_auth_flash(&mut out),
         "mtk_brom_backup" => flow_mtk_brom_backup(&target, &file, &partition, &mut out),
         "edl_auto" => flow_edl("auto", &mut out),
@@ -7640,6 +7678,187 @@ pub fn flow_odin_send_pit(
         }
         Err(e) => {
             out.push(format!("  pit send failed: {e}"));
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+/// `odin_erase_userdata` — hardware-erase the userdata partition over the
+/// native Odin protocol (0x64/0x07). DESTRUCTIVE: requires `--i-understand`
+/// unless `--dry-run`.
+pub fn flow_odin_erase_userdata(
+    target: &str,
+    i_understand: bool,
+    dry_run: bool,
+    out: &mut Vec<String>,
+) -> Result<()> {
+    out.push("ERASE USERDATA (Odin protocol - DESTRUCTIVE)".to_string());
+    out.push("  WARNING: this hardware-erases the userdata partition (apps, accounts, photos, files).".to_string());
+    out.push("  There is NO undo.".to_string());
+    if !i_understand && !dry_run {
+        out.push("  REFUSED: erasing userdata needs explicit confirmation.".to_string());
+        out.push("  Re-run with --i-understand (in the GUI: type ERASE).".to_string());
+        out.push("  Use --dry-run to validate without touching the device.".to_string());
+        return Err(BridgeError::InvalidArgument(
+            "--i-understand required to erase userdata (or --dry-run to validate only)".to_string(),
+        ));
+    }
+    let target = if !target.is_empty() {
+        target.to_string()
+    } else {
+        match first_download_device(out) {
+            Some(t) => t,
+            None => {
+                return Err(BridgeError::DeviceState(
+                    crate::error::DeviceStateError::NotInDownloadMode,
+                ))
+            }
+        }
+    };
+    out.push(format!(
+        "  Target: {target}{}",
+        if dry_run { "  (dry-run)" } else { "" }
+    ));
+    match crate::sam_download::odin_erase_userdata(&target, i_understand, dry_run) {
+        Ok(text) => {
+            for line in text.lines() {
+                out.push(format!("  {line}"));
+            }
+        }
+        Err(e) => {
+            out.push(format!("  erase failed: {e}"));
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+/// `odin_t_flash` — enable T-Flash redirection (0x64/0x08). The GUI asks
+/// for confirmation before calling this; `--dry-run` reports the plan only.
+pub fn flow_odin_t_flash(
+    target: &str,
+    dry_run: bool,
+    out: &mut Vec<String>,
+) -> Result<()> {
+    out.push("ENABLE T-FLASH (Odin protocol)".to_string());
+    out.push("  WARNING: T-Flash changes the bootloader's next-flash behaviour and can relax size checks.".to_string());
+    let target = if !target.is_empty() {
+        target.to_string()
+    } else {
+        match first_download_device(out) {
+            Some(t) => t,
+            None => {
+                return Err(BridgeError::DeviceState(
+                    crate::error::DeviceStateError::NotInDownloadMode,
+                ))
+            }
+        }
+    };
+    out.push(format!(
+        "  Target: {target}{}",
+        if dry_run { "  (dry-run)" } else { "" }
+    ));
+    match crate::sam_download::odin_t_flash(&target, dry_run) {
+        Ok(text) => {
+            for line in text.lines() {
+                out.push(format!("  {line}"));
+            }
+        }
+        Err(e) => {
+            out.push(format!("  T-Flash failed: {e}"));
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+/// `odin_set_sales_code` — set the device CSC / sales code over the native
+/// Odin protocol (0x64/0x09). The code must be 3 ASCII alphanumerics and the
+/// write requires `--i-understand` unless `--dry-run`.
+pub fn flow_odin_set_sales_code(
+    target: &str,
+    code: &str,
+    i_understand: bool,
+    dry_run: bool,
+    out: &mut Vec<String>,
+) -> Result<()> {
+    out.push("SET SALES CODE (Odin protocol)".to_string());
+    out.push("  WARNING: changes the device CSC / sales code (3 characters).".to_string());
+    if !i_understand && !dry_run {
+        out.push("  REFUSED: setting the sales code needs explicit confirmation.".to_string());
+        out.push("  Re-run with --i-understand or --dry-run.".to_string());
+        return Err(BridgeError::InvalidArgument(
+            "--i-understand required to set the sales code (or --dry-run to validate only)"
+                .to_string(),
+        ));
+    }
+    let normalized = crate::sam_download::normalize_sales_code(code)
+        .map_err(BridgeError::InvalidArgument)?;
+    let code = String::from_utf8_lossy(&normalized).to_string();
+    let target = if !target.is_empty() {
+        target.to_string()
+    } else {
+        match first_download_device(out) {
+            Some(t) => t,
+            None => {
+                return Err(BridgeError::DeviceState(
+                    crate::error::DeviceStateError::NotInDownloadMode,
+                ))
+            }
+        }
+    };
+    out.push(format!(
+        "  Target: {target}  Code: {code}{}",
+        if dry_run { "  (dry-run)" } else { "" }
+    ));
+    match crate::sam_download::odin_set_sales_code(&target, &code, i_understand, dry_run) {
+        Ok(text) => {
+            for line in text.lines() {
+                out.push(format!("  {line}"));
+            }
+        }
+        Err(e) => {
+            out.push(format!("  set sales code failed: {e}"));
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+/// `odin_reboot_download` — reboot the download-mode device back into
+/// download mode (0x67/0x02) over the native Odin protocol.
+pub fn flow_odin_reboot_download(
+    target: &str,
+    dry_run: bool,
+    out: &mut Vec<String>,
+) -> Result<()> {
+    out.push("REBOOT TO DOWNLOAD MODE (Odin protocol)".to_string());
+    out.push("  Rebooting ends the current Odin session and re-enters download mode.".to_string());
+    let target = if !target.is_empty() {
+        target.to_string()
+    } else {
+        match first_download_device(out) {
+            Some(t) => t,
+            None => {
+                return Err(BridgeError::DeviceState(
+                    crate::error::DeviceStateError::NotInDownloadMode,
+                ))
+            }
+        }
+    };
+    out.push(format!(
+        "  Target: {target}{}",
+        if dry_run { "  (dry-run)" } else { "" }
+    ));
+    match crate::sam_download::odin_reboot_download(&target, dry_run) {
+        Ok(text) => {
+            for line in text.lines() {
+                out.push(format!("  {line}"));
+            }
+        }
+        Err(e) => {
+            out.push(format!("  reboot-download failed: {e}"));
             return Err(e);
         }
     }
