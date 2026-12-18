@@ -2578,12 +2578,110 @@ fn select_lz4_passthrough(
     }
 }
 
+/// Archive-member counterpart of [`select_lz4_passthrough`]: a streamed
+/// member carries its LZ4 frame index from preparation, and its frame lives
+/// at `base_offset` inside the archive file (0 for the staged fallback, whose
+/// frame is the `lz4_source` file itself). Selection conditions and stderr
+/// diagnostics match the standalone path.
+fn select_archive_lz4_passthrough(
+    caps: &SessionCaps,
+    member: &crate::fwtar::PreparedArchiveMember,
+    prepared_size: u64,
+) -> Option<(std::path::PathBuf, u64, crate::fwtar::Lz4FrameIndex)> {
+    if !caps.compressed || caps.legacy {
+        return None;
+    }
+    if !member.lz4_source {
+        return None;
+    }
+    let (source, base_offset, index, label) = match (&member.encoding, &member.storage) {
+        (
+            crate::fwtar::MemberEncoding::Lz4Indexed { index },
+            crate::fwtar::MemberStorage::ArchiveRange { archive, offset },
+        ) => (
+            std::path::PathBuf::from(archive),
+            *offset,
+            index.clone(),
+            format!("{archive}:{}", member.name),
+        ),
+        (
+            crate::fwtar::MemberEncoding::Lz4Indexed { index },
+            crate::fwtar::MemberStorage::StagedFile {
+                lz4_source: Some(source),
+                ..
+            },
+        ) => (
+            source.clone(),
+            0,
+            index.clone(),
+            source.display().to_string(),
+        ),
+        // Staged fallback (non-seekable input): index the extracted frame
+        // exactly like a standalone `.lz4` image.
+        (
+            _,
+            crate::fwtar::MemberStorage::StagedFile {
+                lz4_source: Some(source),
+                ..
+            },
+        ) => match crate::fwtar::lz4_frame_index(source) {
+            Ok(index) => (
+                source.clone(),
+                0,
+                index,
+                source.display().to_string(),
+            ),
+            Err(e) => {
+                eprintln!(
+                    "[flash] LZ4 passthrough disabled for {}: {e}; using prepared image",
+                    source.display()
+                );
+                return None;
+            }
+        },
+        // LZ4Stream means the frame could not be indexed (linked blocks,
+        // checksums, no content size): host-side decompression only.
+        (_, crate::fwtar::MemberStorage::ArchiveRange { .. }) => {
+            eprintln!(
+                "[flash] LZ4 passthrough disabled for {}: frame is not block-indexed; using prepared image",
+                member.name
+            );
+            return None;
+        }
+        _ => {
+            eprintln!(
+                "[flash] LZ4 passthrough disabled for {}: no LZ4 source; using prepared image",
+                member.name
+            );
+            return None;
+        }
+    };
+    if !crate::fwtar::lz4_passthrough_ok(&index) {
+        eprintln!(
+            "[flash] LZ4 passthrough disabled for {label}: frame constraints not met; using prepared image"
+        );
+        return None;
+    }
+    if index.content_size != prepared_size {
+        eprintln!(
+            "[flash] LZ4 passthrough disabled for {label}: decompressed content ({} bytes) differs from prepared image ({} bytes); using prepared image",
+            index.content_size, prepared_size
+        );
+        return None;
+    }
+    Some((source, base_offset, index))
+}
+
 /// Stream a whole LZ4 frame to a bootloader that advertises compressed
 /// transfer (0x66/0x05 once, then per whole-block slice 0x66/0x06, padded
 /// packet_size chunks acked from index 0, 0x66/0x07 commit). Slices are
 /// independent block groups of at most 30 MiB decompressed. There is no
 /// fallback to uncompressed mid-partition: every slice and size is validated
 /// before the first compressed command.
+///
+/// `base_offset` is where the frame starts inside `lz4_path` (0 for a
+/// standalone `.lz4` file, the member offset for an archive range); frame
+/// block offsets are relative to the frame start.
 #[allow(clippy::too_many_arguments)]
 fn flash_lz4_partition(
     dev: &Device,
@@ -2591,6 +2689,7 @@ fn flash_lz4_partition(
     entry: &crate::pit::PitEntry,
     lz4_path: &Path,
     index: &crate::fwtar::Lz4FrameIndex,
+    base_offset: u64,
     caps: &SessionCaps,
     large: bool,
     session_last: bool,
@@ -2648,7 +2747,10 @@ fn flash_lz4_partition(
             slice.decompressed_len as u32,
         )
         .map_err(|e| format!("{partition}: slice {si}: {e}"))?;
-        file.seek(SeekFrom::Start(slice.offset))
+        let seek_to = base_offset
+            .checked_add(slice.offset)
+            .ok_or_else(|| format!("{partition}: slice {si} offset overflow"))?;
+        file.seek(SeekFrom::Start(seek_to))
             .map_err(|e| format!("{partition}: seek LZ4 slice {si}: {e}"))?;
         let mut remaining = stored_len as usize;
         let mut chunk_index = 0u32;
@@ -2735,29 +2837,17 @@ fn flash_one_partition(
     )
 }
 
-/// `session_last`: mark this partition's final sequence with is_last=1 ONLY
-/// when it is the LAST partition of the whole session. Live-device finding:
-/// Loke interprets is_last=1 as "finalize the session" - sending it on every
-/// partition makes the NEXT commit fail deterministically with -5.
-#[allow(clippy::too_many_arguments)]
-fn flash_one_partition_ext(
-    dev: &Device,
-    pit: &[u8],
+/// Validate and announce one partition write before any session command:
+/// PIT read-only warning, total size conversion, `boot_update`/`efs_clear`
+/// overrides and the parseable target log line. Shared by the standalone
+/// file path and the streamed archive-member path so both emit identical
+/// diagnostics.
+fn prepare_flash_target(
     partition: &str,
-    image_file: &str,
-    caps: &SessionCaps,
-    large: bool,
-    session_last: bool,
-    lz4_source: Option<&Path>,
-) -> std::result::Result<u32, String> {
-    let entry = resolve_pit_entry(pit, partition)?;
-    let (binary_type, device_type, identifier) =
-        (entry.binary_type, entry.device_type, entry.identifier);
-    let total_u64 = std::fs::metadata(image_file)
-        .map_err(|e| format!("stat image: {e}"))?
-        .len();
-    check_partition_capacity(&entry, total_u64, skip_size_check())?;
-    if crate::pit::is_read_only(&entry) {
+    entry: &crate::pit::PitEntry,
+    total_u64: u64,
+) -> std::result::Result<(usize, u32, u32), String> {
+    if crate::pit::is_read_only(entry) {
         eprintln!(
             "[flash] warning: {} is marked read-only in the PIT attributes; writing anyway",
             entry.name
@@ -2770,31 +2860,35 @@ fn flash_one_partition_ext(
         .unwrap_or_else(|| u32::from(is_bootloader_partition(&entry.name)));
     let efs_clear = env_override("ODIN_EFS_CLEAR").unwrap_or(0);
     eprintln!(
-        "[flash] {partition}: {total} bytes, binary_type={binary_type} ident={identifier} boot_update={boot_update} efs_clear={efs_clear}"
+        "[flash] {partition}: {total} bytes, binary_type={} ident={} boot_update={boot_update} efs_clear={efs_clear}",
+        entry.binary_type, entry.identifier
     );
+    Ok((total, boot_update, efs_clear))
+}
 
-    if let Some((lz4_path, index)) =
-        select_lz4_passthrough(caps, lz4_source, total_u64)
-    {
-        return flash_lz4_partition(
-            dev,
-            partition,
-            &entry,
-            &lz4_path,
-            &index,
-            caps,
-            large,
-            session_last,
-            boot_update,
-            efs_clear,
-        );
-    }
-
+/// Flash one raw image stream to a partition. `reader` must yield exactly
+/// `total` bytes; per-packet short reads are zero-filled as before, and the
+/// total streamed length is verified after the sequence loop so a truncated
+/// source can never be reported as a successful flash.
+#[allow(clippy::too_many_arguments)]
+fn flash_reader_partition(
+    dev: &Device,
+    partition: &str,
+    entry: &crate::pit::PitEntry,
+    reader: &mut dyn Read,
+    total: usize,
+    caps: &SessionCaps,
+    large: bool,
+    session_last: bool,
+    boot_update: u32,
+    efs_clear: u32,
+) -> std::result::Result<u32, String> {
+    let (binary_type, device_type, identifier) =
+        (entry.binary_type, entry.device_type, entry.identifier);
     let packet_size = caps.packet_size;
     let legacy = caps.legacy;
     request_file_flash(dev).map_err(|e| e.to_string())?;
 
-    let mut file = std::fs::File::open(image_file).map_err(|e| format!("open image: {e}"))?;
     let mut buf = vec![0u8; packet_size as usize];
 
     // Sequence geometry matching odin4: up to 30 sequences of packet_size
@@ -2802,6 +2896,7 @@ fn flash_one_partition_ext(
     // packet_size chunks, and each chunk is acknowledged individually by the
     // bootloader.
     let mut sent = 0usize;
+    let mut streamed = 0usize;
     let mut sequence = 0u32;
 
     // Report progress to stderr as parseable lines so the Python bridge can
@@ -2824,10 +2919,9 @@ fn flash_one_partition_ext(
         let parts = aligned / packet_size as usize;
         for _p in 0..parts {
             buf[..packet_size as usize].fill(0);
-            use std::io::Read;
             let mut got = 0usize;
             while got < packet_size as usize {
-                let n = file
+                let n = reader
                     .read(&mut buf[got..packet_size as usize])
                     .map_err(|e| format!("{partition}: read image at byte {sent}: {e}"))?;
                 if n == 0 {
@@ -2835,6 +2929,7 @@ fn flash_one_partition_ext(
                 }
                 got += n;
             }
+            streamed += got;
             send_file_part(dev, &buf, index, 120)
                 .map_err(|e| format!("{partition}: byte {sent}: {e}"))?;
             index += 1;
@@ -2886,10 +2981,127 @@ fn flash_one_partition_ext(
         .map_err(|e| format!("{partition}: end sequence {sequence}: {e}"))?;
         sequence += 1;
     }
+    if streamed != total {
+        return Err(format!(
+            "{partition}: image stream ended after {streamed} of {total} bytes"
+        ));
+    }
 
     reset_flash_count(dev).map_err(|e| format!("{partition}: reset flash count: {e}"))?;
     eprintln!("[flash] {partition}: done, {sequence} sequences, {sent} bytes");
     Ok(sequence)
+}
+
+/// `session_last`: mark this partition's final sequence with is_last=1 ONLY
+/// when it is the LAST partition of the whole session. Live-device finding:
+/// Loke interprets is_last=1 as "finalize the session" - sending it on every
+/// partition makes the NEXT commit fail deterministically with -5.
+#[allow(clippy::too_many_arguments)]
+fn flash_one_partition_ext(
+    dev: &Device,
+    pit: &[u8],
+    partition: &str,
+    image_file: &str,
+    caps: &SessionCaps,
+    large: bool,
+    session_last: bool,
+    lz4_source: Option<&Path>,
+) -> std::result::Result<u32, String> {
+    let entry = resolve_pit_entry(pit, partition)?;
+    let total_u64 = std::fs::metadata(image_file)
+        .map_err(|e| format!("stat image: {e}"))?
+        .len();
+    check_partition_capacity(&entry, total_u64, skip_size_check())?;
+    let (total, boot_update, efs_clear) =
+        prepare_flash_target(partition, &entry, total_u64)?;
+
+    if let Some((lz4_path, index)) =
+        select_lz4_passthrough(caps, lz4_source, total_u64)
+    {
+        return flash_lz4_partition(
+            dev,
+            partition,
+            &entry,
+            &lz4_path,
+            &index,
+            0,
+            caps,
+            large,
+            session_last,
+            boot_update,
+            efs_clear,
+        );
+    }
+
+    let mut file = std::fs::File::open(image_file).map_err(|e| format!("open image: {e}"))?;
+    flash_reader_partition(
+        dev,
+        partition,
+        &entry,
+        &mut file,
+        total,
+        caps,
+        large,
+        session_last,
+        boot_update,
+        efs_clear,
+    )
+}
+
+/// Flash one prepared archive member straight from the archive (or its staged
+/// fallback file) without materializing the prepared image on disk. The
+/// stream is decoded/sparse-expanded on the fly by `open_prepared_reader`, or
+/// - when the bootloader accepts compressed transfer and the member's frame
+/// qualifies - its original LZ4 blocks are passed through from the archive
+/// range starting at the member offset.
+#[allow(clippy::too_many_arguments)]
+fn flash_prepared_member(
+    dev: &Device,
+    pit: &[u8],
+    partition: &str,
+    member: &crate::fwtar::PreparedArchiveMember,
+    caps: &SessionCaps,
+    large: bool,
+    session_last: bool,
+) -> std::result::Result<u32, String> {
+    let entry = resolve_pit_entry(pit, partition)?;
+    let total_u64 = member.prepared_size;
+    check_partition_capacity(&entry, total_u64, skip_size_check())?;
+    let (total, boot_update, efs_clear) =
+        prepare_flash_target(partition, &entry, total_u64)?;
+
+    if let Some((lz4_path, base_offset, index)) =
+        select_archive_lz4_passthrough(caps, member, total_u64)
+    {
+        return flash_lz4_partition(
+            dev,
+            partition,
+            &entry,
+            &lz4_path,
+            &index,
+            base_offset,
+            caps,
+            large,
+            session_last,
+            boot_update,
+            efs_clear,
+        );
+    }
+
+    let mut reader = crate::fwtar::open_prepared_reader(member)
+        .map_err(|e| format!("{partition}: open {}: {e}", member.name))?;
+    flash_reader_partition(
+        dev,
+        partition,
+        &entry,
+        &mut *reader,
+        total,
+        caps,
+        large,
+        session_last,
+        boot_update,
+        efs_clear,
+    )
 }
 
 /// Flash a single raw image to a named partition in its own session.
@@ -3104,11 +3316,18 @@ fn is_pit_member(name: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Upper bound for reading archive metadata files (`meta-data/*`) through the
+/// streaming prepared reader: they are tiny text/zip descriptors, so anything
+/// larger is malformed and must not be pulled into memory.
+const METADATA_MEMBER_MAX_BYTES: usize = 64 * 1024;
+
 /// Parse `meta-data/super_used_size.txt` when present: a decimal sector
 /// count used as the dynamic-partition fallback when the raw `super` image
 /// carries no DDP geometry header. Returns `Ok(None)` for other members.
+/// The file is read through the prepared (decompressed/sparse-expanded)
+/// stream, so both streamed archive members and staged fallbacks work.
 fn metadata_super_used_size(
-    member: &crate::fwtar::StagedMember,
+    member: &crate::fwtar::PreparedArchiveMember,
 ) -> std::result::Result<Option<u32>, String> {
     let basename = std::path::Path::new(&member.name)
         .file_name()
@@ -3117,7 +3336,9 @@ fn metadata_super_used_size(
     if !is_metadata_member(&member.name) || !basename.eq_ignore_ascii_case("super_used_size.txt") {
         return Ok(None);
     }
-    let raw = std::fs::read_to_string(&member.prepared)
+    let bytes = crate::fwtar::read_prepared_bytes(member, METADATA_MEMBER_MAX_BYTES)
+        .map_err(|e| format!("cannot read {}: {e}", member.name))?;
+    let raw = String::from_utf8(bytes)
         .map_err(|e| format!("cannot read {}: {e}", member.name))?;
     let text = raw.trim();
     let value: u32 = text.parse().map_err(|e| {
@@ -3134,8 +3355,10 @@ fn metadata_super_used_size(
 struct PlannedFlash {
     partition: String,
     member_name: String,
-    prepared: std::path::PathBuf,
-    lz4_source: Option<std::path::PathBuf>,
+    /// Prepared member: streamed from its archive range (or the staged
+    /// fallback file) at flash time, never extracted by the planner.
+    member: crate::fwtar::PreparedArchiveMember,
+    /// Prepared (decompressed + sparse-expanded) image size in bytes.
     size: u64,
     read_only: bool,
 }
@@ -3154,19 +3377,20 @@ struct ArchiveFlashPlan {
     super_used_size: Option<u32>,
 }
 
-/// Map staged archive members onto PIT partitions before any write command.
+/// Map prepared archive members onto PIT partitions before any write command.
 ///
 /// Rules (all blocking issues returned as `Err`):
 /// - `meta-data/...` members and `.pit` members are skipped;
 /// - resolution uses the shared normalized PIT matcher (`pit::find_entry_in_raw`);
 /// - unresolved members block unless `allow_unknown`;
-/// - image-vs-partition capacity is checked unless `skip_size`;
+/// - image-vs-partition capacity is checked against the prepared
+///   (decompressed + sparse-expanded) size unless `skip_size`;
 /// - read-only PIT targets produce warnings;
 /// - duplicate targets keep the last image (warn naming both);
 /// - ordering places `up_param` last and `userdata` just before it.
 fn build_archive_plan(
     pit: &[u8],
-    staged: &[crate::fwtar::StagedMember],
+    staged: &[crate::fwtar::PreparedArchiveMember],
     allow_unknown: bool,
     skip_size: bool,
 ) -> std::result::Result<ArchiveFlashPlan, String> {
@@ -3206,7 +3430,7 @@ fn build_archive_plan(
                 continue;
             }
         };
-        if let Err(e) = check_partition_capacity(&entry, member.size, skip_size) {
+        if let Err(e) = check_partition_capacity(&entry, member.prepared_size, skip_size) {
             blocking.push(format!("{}: {e}", member.name));
             continue;
         }
@@ -3236,9 +3460,8 @@ fn build_archive_plan(
         plan.items.push(PlannedFlash {
             partition: entry.name.clone(),
             member_name: member.name.clone(),
-            prepared: member.prepared.clone(),
-            lz4_source: member.lz4_source.clone(),
-            size: member.size,
+            member: member.clone(),
+            size: member.prepared_size,
             read_only,
         });
     }
@@ -3268,11 +3491,14 @@ fn build_archive_plan(
         }
     });
     plan.total_bytes = plan.items.iter().map(|i| i.size).sum();
+    // `PreparedArchiveMember::super_used_size` already holds the prepared
+    // (decompressed + sparse-expanded) DDP used size for every member, so the
+    // embedded header wins over the metadata fallback exactly as before.
     let embedded = plan
         .items
         .iter()
         .find(|i| i.partition.eq_ignore_ascii_case("super"))
-        .and_then(|i| crate::fwtar::super_used_size_from_raw(&i.prepared))
+        .and_then(|i| i.member.super_used_size)
         .filter(|v| *v > 0);
     plan.super_used_size = match (embedded, metadata_super_value) {
         (Some(value), _) => {
@@ -3310,10 +3536,15 @@ pub fn odin_flash_tar(
 ) -> Result<String> {
     use crate::fwtar;
 
-    // 1. Stage the archive: md5 check, extract, decompress, sparse expand.
+    // 1. Validate and describe the archive without extracting it: md5
+    //    trailer check, tar header/index validation, per-member decoding and
+    //    sparse-expansion probes. Regular seekable archives stay on disk and
+    //    are streamed from their archive ranges at flash time; only
+    //    non-regular inputs (pipes, devices) fall back to staging in
+    //    `workdir`.
     let workdir = std::env::temp_dir().join(format!("fp_odin_tar_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workdir);
-    let staged = fwtar::stage_archive(tar_path, &workdir)
+    let staged = fwtar::prepare_archive_members(tar_path, &workdir)
         .map_err(|e| format!("archive staging failed: {e}"))?;
     if staged.is_empty() {
         let _ = std::fs::remove_dir_all(&workdir);
@@ -3452,7 +3683,7 @@ pub fn odin_flash_tar(
             item.partition,
             item.member_name,
             item.size,
-            if item.lz4_source.is_some() {
+            if item.member.lz4_source {
                 ", lz4 source kept"
             } else {
                 ""
@@ -3471,7 +3702,7 @@ pub fn odin_flash_tar(
                     "member": i.member_name,
                     "bytes": i.size,
                     "read_only": i.read_only,
-                    "lz4_passthrough_candidate": i.lz4_source.is_some(),
+                    "lz4_passthrough_candidate": i.member.lz4_source,
                 })
             })
             .collect();
@@ -3523,16 +3754,14 @@ pub fn odin_flash_tar(
             "super" | "system" | "userdata"
         );
         let session_last = idx + 1 == plan.items.len();
-        let path_str = item.prepared.to_string_lossy().to_string();
-        let sequences = flash_one_partition_ext(
+        let sequences = flash_prepared_member(
             &dev,
             &pit,
             &item.partition,
-            &path_str,
+            &item.member,
             &caps,
             is_large,
             session_last,
-            item.lz4_source.as_deref(),
         )
         .map_err(|e| {
             let _ = std::fs::remove_dir_all(&workdir);
@@ -3814,21 +4043,33 @@ mod tests {
         pit
     }
 
-    fn staged_file(
+    fn prepared_file(
         tmp: &tempfile::TempDir,
         name: &str,
         bytes: &[u8],
-    ) -> crate::fwtar::StagedMember {
+    ) -> crate::fwtar::PreparedArchiveMember {
         let path = tmp.path().join(name.replace('/', "_"));
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).unwrap();
         }
         std::fs::write(&path, bytes).unwrap();
-        crate::fwtar::StagedMember {
+        let lz4_source = name.to_ascii_lowercase().ends_with(".lz4");
+        // `prepare_archive_members` computes this per member at preparation
+        // time; mirror it for staged fixtures.
+        let super_used_size =
+            crate::fwtar::super_used_size_from_raw(&path).filter(|v| *v > 0);
+        crate::fwtar::PreparedArchiveMember {
             name: name.to_string(),
-            prepared: path,
-            lz4_source: None,
-            size: bytes.len() as u64,
+            stored_size: bytes.len() as u64,
+            prepared_size: bytes.len() as u64,
+            encoding: crate::fwtar::MemberEncoding::Raw,
+            lz4_source,
+            sparse: None,
+            super_used_size,
+            storage: crate::fwtar::MemberStorage::StagedFile {
+                prepared: path,
+                lz4_source: None,
+            },
         }
     }
 
@@ -3893,10 +4134,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let pit = make_named_pit(&[("boot", 1, 2, 512, 100)]);
         let staged = vec![
-            staged_file(&tmp, "meta-data/fota.zip", b"zip"),
-            staged_file(&tmp, "meta-data/super_used_size.txt", b"4096"),
-            staged_file(&tmp, "root.pit", b"pit"),
-            staged_file(&tmp, "boot.img", b"bootdata"),
+            prepared_file(&tmp, "meta-data/fota.zip", b"zip"),
+            prepared_file(&tmp, "meta-data/super_used_size.txt", b"4096"),
+            prepared_file(&tmp, "root.pit", b"pit"),
+            prepared_file(&tmp, "boot.img", b"bootdata"),
         ];
         let plan = build_archive_plan(&pit, &staged, false, false).unwrap();
         assert_eq!(plan.items.len(), 1);
@@ -3911,8 +4152,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let pit = make_named_pit(&[("boot", 1, 2, 512, 100)]);
         let staged = vec![
-            staged_file(&tmp, "AP/boot.img", b"old"),
-            staged_file(&tmp, "CSC/boot.img", b"newer-image"),
+            prepared_file(&tmp, "AP/boot.img", b"old"),
+            prepared_file(&tmp, "CSC/boot.img", b"newer-image"),
         ];
         let plan = build_archive_plan(&pit, &staged, false, false).unwrap();
         assert_eq!(plan.items.len(), 1);
@@ -3932,9 +4173,9 @@ mod tests {
             ("up_param", 1, 2, 512, 100),
         ]);
         let staged = vec![
-            staged_file(&tmp, "up_param.img", b"u"),
-            staged_file(&tmp, "userdata.img", b"d"),
-            staged_file(&tmp, "boot.img", b"b"),
+            prepared_file(&tmp, "up_param.img", b"u"),
+            prepared_file(&tmp, "userdata.img", b"d"),
+            prepared_file(&tmp, "boot.img", b"b"),
         ];
         let plan = build_archive_plan(&pit, &staged, false, false).unwrap();
         let names: Vec<&str> = plan.items.iter().map(|i| i.partition.as_str()).collect();
@@ -3945,7 +4186,7 @@ mod tests {
     fn planner_blocks_unresolved_and_respects_allow_unknown() {
         let tmp = tempfile::tempdir().unwrap();
         let pit = make_named_pit(&[("boot", 1, 2, 512, 100)]);
-        let staged = vec![staged_file(&tmp, "mystery.img", b"x")];
+        let staged = vec![prepared_file(&tmp, "mystery.img", b"x")];
         let err = build_archive_plan(&pit, &staged, false, false).unwrap_err();
         assert!(err.contains("no PIT partition match"), "{err}");
         let plan = build_archive_plan(&pit, &staged, true, false).unwrap();
@@ -3957,7 +4198,7 @@ mod tests {
     fn planner_warns_on_read_only_targets() {
         let tmp = tempfile::tempdir().unwrap();
         let pit = make_named_pit(&[("BOOTLOADER", 0, 2, 512, 100)]);
-        let staged = vec![staged_file(&tmp, "bootloader.img.lz4", b"raw")];
+        let staged = vec![prepared_file(&tmp, "bootloader.img.lz4", b"raw")];
         let plan = build_archive_plan(&pit, &staged, false, false).unwrap();
         assert_eq!(plan.items.len(), 1);
         assert_eq!(plan.items[0].partition, "BOOTLOADER");
@@ -3969,7 +4210,7 @@ mod tests {
     fn planner_blocks_oversized_member_unless_skipped() {
         let tmp = tempfile::tempdir().unwrap();
         let pit = make_named_pit(&[("boot", 1, 2, 512, 8)]); // 4096 bytes
-        let staged = vec![staged_file(&tmp, "boot.img", &vec![0u8; 4097])];
+        let staged = vec![prepared_file(&tmp, "boot.img", &vec![0u8; 4097])];
         let err = build_archive_plan(&pit, &staged, false, false).unwrap_err();
         assert!(err.contains("capacity"), "{err}");
         let plan = build_archive_plan(&pit, &staged, false, true).unwrap();
@@ -3983,7 +4224,7 @@ mod tests {
         let mut raw = vec![0u8; 0x1004];
         raw[0x400..0x404].copy_from_slice(&1234u32.to_le_bytes());
         raw[0x1000..0x1004].copy_from_slice(&0x616C_4467u32.to_le_bytes());
-        let staged = vec![staged_file(&tmp, "super.img", &raw)];
+        let staged = vec![prepared_file(&tmp, "super.img", &raw)];
         let plan = build_archive_plan(&pit, &staged, false, false).unwrap();
         assert_eq!(plan.super_used_size, Some(1234));
     }
@@ -3995,8 +4236,8 @@ mod tests {
         // A plain image with no DDP geometry magic at 0x1000.
         let raw = vec![0u8; 0x1004];
         let staged = vec![
-            staged_file(&tmp, "super.img", &raw),
-            staged_file(&tmp, "meta-data/super_used_size.txt", b"4321\n"),
+            prepared_file(&tmp, "super.img", &raw),
+            prepared_file(&tmp, "meta-data/super_used_size.txt", b"4321\n"),
         ];
         let plan = build_archive_plan(&pit, &staged, false, false).unwrap();
         assert_eq!(plan.super_used_size, Some(4321));
@@ -4015,8 +4256,8 @@ mod tests {
         raw[0x400..0x404].copy_from_slice(&1234u32.to_le_bytes());
         raw[0x1000..0x1004].copy_from_slice(&0x616C_4467u32.to_le_bytes());
         let staged = vec![
-            staged_file(&tmp, "super.img", &raw),
-            staged_file(&tmp, "meta-data/super_used_size.txt", b"4321"),
+            prepared_file(&tmp, "super.img", &raw),
+            prepared_file(&tmp, "meta-data/super_used_size.txt", b"4321"),
         ];
         let plan = build_archive_plan(&pit, &staged, false, false).unwrap();
         assert_eq!(plan.super_used_size, Some(1234));
@@ -4027,11 +4268,299 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let pit = make_named_pit(&[("boot", 1, 2, 512, 100)]);
         let staged = vec![
-            staged_file(&tmp, "boot.img", b"boot"),
-            staged_file(&tmp, "meta-data/super_used_size.txt", b"not-a-number"),
+            prepared_file(&tmp, "boot.img", b"boot"),
+            prepared_file(&tmp, "meta-data/super_used_size.txt", b"not-a-number"),
         ];
         let err = build_archive_plan(&pit, &staged, false, false).unwrap_err();
         assert!(err.contains("super_used_size.txt"), "{err}");
+    }
+
+    // --- streamed archive (no staging) planner tests ---
+
+    fn multi_tar(members: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut b = tar::Builder::new(Vec::new());
+        for (name, body) in members {
+            let mut h = tar::Header::new_ustar();
+            h.set_path(name).unwrap();
+            h.set_size(body.len() as u64);
+            h.set_mode(0o644);
+            h.set_cksum();
+            b.append(&h, *body).unwrap();
+        }
+        b.into_inner().unwrap()
+    }
+
+    #[test]
+    fn planner_streams_real_archive_members_without_staging() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lz4_data = vec![b'A'; 2_621_440]; // 2.5 MiB
+        let lz4_frame =
+            lz4_bytes_of(&lz4_data, lz4_flex::frame::BlockSize::Max1MB, true);
+        assert!(
+            lz4_frame.len() < 51200,
+            "compressed frame should be far smaller than the prepared image (len={})",
+            lz4_frame.len()
+        );
+        let sparse = sparse_dont_care_image(4096, 2); // 40 bytes -> 8192 expanded
+        let ddp_sparse = sparse_raw_image(4096, &ddp_raw_8192());
+        let tar_bytes = multi_tar(&[
+            ("meta-data/fota.zip", &vec![b'P'; 3000]),
+            ("boot.img.lz4", &lz4_frame),
+            ("system.img", &sparse),
+            ("super.img", &ddp_sparse),
+            ("meta-data/super_used_size.txt", b"7777\n"),
+            ("root.pit", b"pit"),
+        ]);
+        let path = tmp.path().join("fw.tar");
+        std::fs::write(&path, &tar_bytes).unwrap();
+        let archive = path.to_string_lossy().to_string();
+
+        let workdir = tmp.path().join("never-created-stage");
+        let members = crate::fwtar::prepare_archive_members(&archive, &workdir).unwrap();
+        assert!(
+            !workdir.exists(),
+            "regular seekable archives must be streamed, never extracted to a staging dir"
+        );
+        for m in &members {
+            assert!(
+                matches!(
+                    &m.storage,
+                    crate::fwtar::MemberStorage::ArchiveRange { archive: a, .. } if a == &archive
+                ),
+                "{} must be served from its archive range",
+                m.name
+            );
+        }
+
+        let pit = make_named_pit(&[
+            ("boot", 1, 2, 512, 5200),
+            ("system", 1, 2, 512, 16),
+            ("super", 1, 2, 512, 100),
+        ]);
+        let plan = build_archive_plan(&pit, &members, false, false).unwrap();
+        assert_eq!(
+            plan.skipped_metadata,
+            vec![
+                "meta-data/fota.zip".to_string(),
+                "meta-data/super_used_size.txt".to_string(),
+            ]
+        );
+        assert_eq!(plan.skipped_pit, vec!["root.pit".to_string()]);
+        assert!(plan.skipped_unknown.is_empty());
+        assert_eq!(plan.items.len(), 3);
+
+        let boot = plan.items.iter().find(|i| i.partition == "boot").unwrap();
+        assert_eq!(boot.member_name, "boot.img.lz4");
+        assert_eq!(
+            boot.size, 2_621_440,
+            "planner capacity/total must use the decompressed size"
+        );
+        assert!(boot.member.lz4_source);
+        assert!(matches!(
+            boot.member.encoding,
+            crate::fwtar::MemberEncoding::Lz4Indexed { .. }
+        ));
+
+        let system = plan.items.iter().find(|i| i.partition == "system").unwrap();
+        assert_eq!(system.size, 8192, "sparse member must use expanded size");
+        assert_eq!(
+            system.member.sparse.as_ref().map(|s| s.expanded_size),
+            Some(8192)
+        );
+
+        // Embedded DDP header (4096) wins over metadata (7777) for `super`.
+        let super_item = plan.items.iter().find(|i| i.partition == "super").unwrap();
+        assert_eq!(super_item.size, 8192);
+        assert_eq!(super_item.member.super_used_size, Some(4096));
+        assert_eq!(plan.super_used_size, Some(4096));
+        assert_eq!(
+            plan.total_bytes,
+            2_621_440 + 8192 + 8192,
+            "total_bytes must sum prepared sizes"
+        );
+
+        // Capacity is checked against prepared size, not the stored LZ4 frame:
+        // 51200 bytes fits the stored frame but not the 2.5 MiB image.
+        let tiny_pit = make_named_pit(&[("boot", 1, 2, 512, 100)]); // 51200 bytes
+        let boot_only: Vec<crate::fwtar::PreparedArchiveMember> = members
+            .into_iter()
+            .filter(|m| m.name == "boot.img.lz4")
+            .collect();
+        let err = build_archive_plan(&tiny_pit, &boot_only, false, false).unwrap_err();
+        assert!(err.contains("capacity"), "{err}");
+    }
+
+    #[test]
+    fn planner_reads_metadata_super_used_size_from_streamed_archive() {
+        let tmp = tempfile::tempdir().unwrap();
+        let raw = vec![0u8; 0x1004]; // no DDP geometry magic
+        let tar_bytes = multi_tar(&[
+            ("super.img", &raw),
+            ("meta-data/super_used_size.txt", b"4321\n"),
+        ]);
+        let path = tmp.path().join("fw.tar");
+        std::fs::write(&path, &tar_bytes).unwrap();
+        let archive = path.to_string_lossy().to_string();
+        let workdir = tmp.path().join("unused-stage");
+        let members = crate::fwtar::prepare_archive_members(&archive, &workdir).unwrap();
+        assert!(!workdir.exists());
+        assert!(members[0].super_used_size.is_none());
+
+        let pit = make_named_pit(&[("super", 1, 2, 512, 100)]);
+        let plan = build_archive_plan(&pit, &members, false, false).unwrap();
+        assert_eq!(plan.items.len(), 1);
+        assert_eq!(plan.super_used_size, Some(4321));
+        assert_eq!(
+            plan.skipped_metadata,
+            vec!["meta-data/super_used_size.txt".to_string()]
+        );
+    }
+
+    #[test]
+    fn metadata_super_used_size_read_is_bounded_and_typed() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(metadata_super_used_size(&prepared_file(&tmp, "boot.img", b"boot"))
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            metadata_super_used_size(&prepared_file(
+                &tmp,
+                "meta-data/super_used_size.txt",
+                b" 4096\n"
+            ))
+            .unwrap(),
+            Some(4096)
+        );
+        assert_eq!(
+            metadata_super_used_size(&prepared_file(
+                &tmp,
+                "meta-data/super_used_size.txt",
+                b"0"
+            ))
+            .unwrap(),
+            None
+        );
+        let big = vec![b'1'; METADATA_MEMBER_MAX_BYTES + 16];
+        let err =
+            metadata_super_used_size(&prepared_file(&tmp, "meta-data/super_used_size.txt", &big))
+                .unwrap_err();
+        assert!(err.contains("cannot read"), "{err}");
+        assert!(err.contains("exceeds size limit"), "{err}");
+        let bad = prepared_file(&tmp, "meta-data/super_used_size.txt", b"not-a-number");
+        let err = metadata_super_used_size(&bad).unwrap_err();
+        assert!(err.contains("super_used_size.txt"), "{err}");
+    }
+
+    #[test]
+    fn archive_lz4_passthrough_uses_member_offset_and_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = vec![b'A'; 2_621_440]; // 2.5 MiB
+        let frame = lz4_bytes_of(&data, lz4_flex::frame::BlockSize::Max1MB, true);
+        let pad = vec![b'P'; 4096];
+        let tar_bytes = multi_tar(&[("header.bin", &pad), ("boot.img.lz4", &frame)]);
+        let path = tmp.path().join("fw.tar");
+        std::fs::write(&path, &tar_bytes).unwrap();
+        let archive = path.to_string_lossy().to_string();
+        let workdir = tmp.path().join("unused-stage");
+        let members = crate::fwtar::prepare_archive_members(&archive, &workdir).unwrap();
+        assert!(!workdir.exists());
+        let boot = members.iter().find(|m| m.name == "boot.img.lz4").unwrap();
+        let base = match &boot.storage {
+            crate::fwtar::MemberStorage::ArchiveRange {
+                archive: a,
+                offset,
+            } => {
+                assert_eq!(a, &archive);
+                *offset
+            }
+            other => panic!("unexpected storage {other:?}"),
+        };
+        assert!(
+            base >= pad.len() as u64,
+            "frame must start after the preceding member"
+        );
+        let index = match &boot.encoding {
+            crate::fwtar::MemberEncoding::Lz4Indexed { index } => index.clone(),
+            other => panic!("unexpected encoding {other:?}"),
+        };
+        assert_eq!(index.content_size, data.len() as u64);
+
+        // The frame-relative block offset plus the archive base offset must
+        // address the block's real size field on disk.
+        let raw = std::fs::read(&path).unwrap();
+        let block0 = &index.blocks[0];
+        let at = (base + block0.offset) as usize;
+        let field = u32::from_le_bytes(raw[at..at + 4].try_into().unwrap());
+        assert_eq!(field & 0x7FFF_FFFF, block0.stored_len);
+
+        let caps = caps_for(true, false);
+        let (selected, selected_base, selected_index) =
+            select_archive_lz4_passthrough(&caps, boot, boot.prepared_size).unwrap();
+        assert_eq!(selected, path);
+        assert_eq!(selected_base, base);
+        assert_eq!(selected_index.content_size, data.len() as u64);
+
+        // Same gating conditions as the standalone selector.
+        assert!(select_archive_lz4_passthrough(
+            &caps_for(false, false),
+            boot,
+            boot.prepared_size
+        )
+        .is_none());
+        assert!(select_archive_lz4_passthrough(
+            &caps_for(true, true),
+            boot,
+            boot.prepared_size
+        )
+        .is_none());
+        assert!(select_archive_lz4_passthrough(
+            &caps,
+            boot,
+            boot.prepared_size + 1
+        )
+        .is_none());
+
+        // 64 KiB blocks are indexed but fail the 1 MiB bootloader constraint.
+        let small_data = vec![b'B'; 65536];
+        let small_frame =
+            lz4_bytes_of(&small_data, lz4_flex::frame::BlockSize::Max64KB, true);
+        let small_tar = multi_tar(&[("boot.img.lz4", &small_frame)]);
+        let small_path = tmp.path().join("small.tar");
+        std::fs::write(&small_path, &small_tar).unwrap();
+        let small_members = crate::fwtar::prepare_archive_members(
+            &small_path.to_string_lossy(),
+            &workdir,
+        )
+        .unwrap();
+        let small = &small_members[0];
+        assert!(matches!(
+            small.encoding,
+            crate::fwtar::MemberEncoding::Lz4Indexed { .. }
+        ));
+        assert!(select_archive_lz4_passthrough(&caps, small, small.prepared_size).is_none());
+
+        // Staged-fallback member (non-seekable input) still passes through
+        // through its extracted `lz4_source` file with base offset 0.
+        let lz4_path = tmp.path().join("boot_fallback.img.lz4");
+        std::fs::write(&lz4_path, &frame).unwrap();
+        let fallback = crate::fwtar::PreparedArchiveMember {
+            name: "boot.img.lz4".to_string(),
+            stored_size: frame.len() as u64,
+            prepared_size: data.len() as u64,
+            encoding: crate::fwtar::MemberEncoding::Raw,
+            lz4_source: true,
+            sparse: None,
+            super_used_size: None,
+            storage: crate::fwtar::MemberStorage::StagedFile {
+                prepared: tmp.path().join("boot_fallback.img"),
+                lz4_source: Some(lz4_path.clone()),
+            },
+        };
+        let (source, fallback_base, fallback_index) =
+            select_archive_lz4_passthrough(&caps, &fallback, data.len() as u64).unwrap();
+        assert_eq!(source, lz4_path);
+        assert_eq!(fallback_base, 0);
+        assert_eq!(fallback_index.content_size, data.len() as u64);
     }
 
     // --- P1 compressed transfer capability/selection ---
