@@ -176,6 +176,7 @@ pub fn has_md5_trailer(path: &str) -> bool {
 /// uniquely named cache file under the system temp dir (never a shared
 /// `<stem>.tar`, so concurrent runs and stale files cannot collide).
 /// Returns `(out_path, md5_hex)`.
+#[allow(dead_code)]
 pub fn strip_md5_trailer(path: &str) -> Result<(String, String)> {
     let located = locate_md5_trailer(path)?.ok_or_else(|| {
         BridgeError::InvalidArgument(format!("{path}: no valid md5 trailer found"))
@@ -244,13 +245,9 @@ pub struct ArchiveIndex {
     pub members: Vec<TarMember>,
 }
 
-/// Read-only TAR index: validates every member header (ustar/GNU/PAX, base
-/// 256 sizes) and records names + sizes without writing anything to disk.
-/// A renamed zip, a truncated download, or a corrupt header is rejected
-/// here - before any device is touched or any byte staged.
-pub fn index_archive(path: &str) -> Result<ArchiveIndex> {
-    let f = File::open(path).map_err(|e| BridgeError::Io(format!("{path}: {e}")))?;
-    let mut ar = Archive::new(f);
+/// Read-only TAR index over any reader.
+fn index_archive_reader<R: Read>(reader: R) -> Result<ArchiveIndex> {
+    let mut ar = Archive::new(reader);
     let mut members = Vec::new();
     let entries = ar.entries().map_err(|e| {
         BridgeError::Firmware(crate::error::FirmwareError::ArchiveError(format!(
@@ -280,15 +277,23 @@ pub fn index_archive(path: &str) -> Result<ArchiveIndex> {
     Ok(ArchiveIndex { members })
 }
 
-/// Extract a tar archive into `out_dir` (creating directories as needed) and
-/// return extracted file paths in tar order.
-pub fn extract_tar(path: &str, out_dir: &Path) -> Result<Vec<PathBuf>> {
+/// Read-only TAR index: validates every member header (ustar/GNU/PAX, base
+/// 256 sizes) and records names + sizes without writing anything to disk.
+/// A renamed zip, a truncated download, or a corrupt header is rejected
+/// here - before any device is touched or any byte staged.
+pub fn index_archive(path: &str) -> Result<ArchiveIndex> {
     let f = File::open(path).map_err(|e| BridgeError::Io(format!("{path}: {e}")))?;
-    let mut ar = Archive::new(f);
+    index_archive_reader(f)
+}
+
+/// Extract a tar reader into `out_dir` (creating directories as needed) and
+/// return extracted file paths in tar order.
+fn extract_tar_reader<R: Read>(reader: R, out_dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut ar = Archive::new(reader);
     let mut out = Vec::new();
     for e in ar
         .entries()
-        .map_err(|e| BridgeError::Io(format!("tar entries {path}: {e}")))?
+        .map_err(|e| BridgeError::Io(format!("tar entries: {e}")))?
     {
         let mut e = e.map_err(|e| BridgeError::Io(e.to_string()))?;
         let name = e
@@ -323,6 +328,13 @@ pub fn extract_tar(path: &str, out_dir: &Path) -> Result<Vec<PathBuf>> {
         out.push(dest);
     }
     Ok(out)
+}
+
+/// Extract a tar archive into `out_dir` (creating directories as needed) and
+/// return extracted file paths in tar order.
+pub fn extract_tar(path: &str, out_dir: &Path) -> Result<Vec<PathBuf>> {
+    let f = File::open(path).map_err(|e| BridgeError::Io(format!("{path}: {e}")))?;
+    extract_tar_reader(f, out_dir)
 }
 
 /// Decompress an LZ4 frame file to `out_path`.
@@ -420,16 +432,16 @@ pub fn stage_archive(tar_path: &str, out_dir: &Path) -> Result<Vec<StagedMember>
         .map(|ext| ext.eq_ignore_ascii_case("md5"))
         .unwrap_or(false);
     let located = locate_md5_trailer(tar_path)?;
-    let work = match located {
+    let payload_len = match located {
         Some(t) => match verify_payload_md5(tar_path, t.payload_len, &t.md5_hex) {
             Ok(md5) => {
                 eprintln!("[archive] tar.md5 trailer verified: {md5}");
-                strip_md5_trailer(tar_path)?.0
+                Some(t.payload_len)
             }
             Err(e) if ext_is_md5 => return Err(e),
             Err(e) => {
                 eprintln!("[archive] ignoring trailer-like tail on a plain tar ({e})");
-                tar_path.to_string()
+                None
             }
         },
         None if ext_is_md5 => {
@@ -439,12 +451,21 @@ pub fn stage_archive(tar_path: &str, out_dir: &Path) -> Result<Vec<StagedMember>
                 )),
             ));
         }
-        None => tar_path.to_string(),
+        None => None,
     };
 
     // Read-only index first: reject renamed zips / corrupt headers before
-    // extracting a single byte to disk.
-    let index = index_archive(&work)?;
+    // extracting a single byte to disk. When an MD5 trailer was verified the
+    // reader stops at the payload boundary, so trailer text is never treated
+    // as archive content (no temporary plain-TAR copy is created).
+    let index = match payload_len {
+        Some(len) => {
+            let f = File::open(tar_path)
+                .map_err(|e| BridgeError::Io(format!("{tar_path}: {e}")))?;
+            index_archive_reader(BufReader::new(f).take(len))?
+        }
+        None => index_archive(tar_path)?,
+    };
     if index.members.is_empty() {
         return Err(BridgeError::Firmware(
             crate::error::FirmwareError::ArchiveError(format!(
@@ -453,7 +474,14 @@ pub fn stage_archive(tar_path: &str, out_dir: &Path) -> Result<Vec<StagedMember>
         ));
     }
 
-    let paths = extract_tar(&work, out_dir)?;
+    let paths = match payload_len {
+        Some(len) => {
+            let f = File::open(tar_path)
+                .map_err(|e| BridgeError::Io(format!("{tar_path}: {e}")))?;
+            extract_tar_reader(BufReader::new(f).take(len), out_dir)?
+        }
+        None => extract_tar(tar_path, out_dir)?,
+    };
     // Parallel member preparation: every member is decompressed (LZ4/zstd)
     // and sparse-expanded independently - preparing them on threads gives
     // the same result in a fraction of the wall time on multi-core hosts
@@ -1223,6 +1251,35 @@ mod tests {
         assert_eq!(staged.len(), 1);
         assert_eq!(staged[0].name, "boot.img");
         assert_eq!(fs::read(&staged[0].prepared).unwrap(), b"boot");
+    }
+
+    #[test]
+    fn stage_tar_md5_uses_bounded_payload_reader() {
+        let tmp = tempfile::tempdir().unwrap();
+        let raw = tar_payload("boot.img", b"bootdata");
+        let md5 = to_hex(&Md5::digest(&raw));
+        // Append a trailer whose text would look like garbage to a TAR parser
+        // if archive reads were not bounded to the verified payload.
+        let mut full = raw.clone();
+        full.extend_from_slice(format!("{md5}  fw.tar\n").as_bytes());
+        let path = tmp.path().join("fw.tar.md5");
+        fs::write(&path, &full).unwrap();
+        let staged = stage_archive(&path.to_string_lossy(), &tmp.path().join("stage")).unwrap();
+        assert_eq!(staged.len(), 1);
+        assert_eq!(staged[0].name, "boot.img");
+        assert_eq!(fs::read(&staged[0].prepared).unwrap(), b"bootdata");
+    }
+
+    #[test]
+    fn stage_archive_rejects_traversal_member() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = make_raw_tar(&tmp, "../escape.img", "evil.tar");
+        let err = stage_archive(&p, &tmp.path().join("stage")).unwrap_err();
+        assert!(matches!(
+            err,
+            BridgeError::Firmware(FirmwareError::ArchiveError(_))
+        ));
+        assert!(!tmp.path().join("escape.img").exists());
     }
 
     /// `.tar.md5` without a parseable footer is a hard error (damaged
