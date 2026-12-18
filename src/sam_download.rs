@@ -30,6 +30,8 @@
 //! names); the protocol and CLI names keep the odin-* prefixes for
 //! compatibility with the Python bridge and existing scripts.
 
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -46,6 +48,26 @@ const CTRL_PIT_FILE: u32 = 0x65;
 #[allow(dead_code)]
 const CTRL_FILE_TRANSFER: u32 = 0x66;
 const CTRL_END_SESSION: u32 = 0x67;
+const CTRL_DEVINFO: u32 = 0x69;
+const CTRL_DDP: u32 = 0x6a;
+
+// Session subcommands (0x64) beyond Begin/TotalBytes/PacketSize.
+const SESSION_NAND_ERASE: u32 = 0x07;
+const SESSION_T_FLASH: u32 = 0x08;
+const SESSION_SALES_CODE: u32 = 0x09;
+// Close-connection subcommands (0x67).
+const CLOSE_END_SESSION: u32 = 0x00;
+const CLOSE_REBOOT: u32 = 0x01;
+const CLOSE_REBOOT_TO_DOWNLOAD: u32 = 0x02;
+// Transmit subcommands (0x66).
+const TRANSMIT_FLASH: u32 = 0x00;
+const TRANSMIT_SEQUENCE_FLASH: u32 = 0x02;
+const TRANSMIT_END_SEQUENCE_FLASH: u32 = 0x03;
+const TRANSMIT_FLASH_COMPRESSED: u32 = 0x05;
+const TRANSMIT_SEQUENCE_COMPRESSED: u32 = 0x06;
+const TRANSMIT_END_SEQUENCE_COMPRESSED: u32 = 0x07;
+// Dynamic-partition (DDP) subcommands (0x6a).
+const DDP_CHECK_SUPER_SIZE: u32 = 0x00;
 
 const RESP_SESSION: u32 = 0x64;
 const RESP_PIT_FILE: u32 = 0x65;
@@ -65,7 +87,8 @@ const RECV_PART_SIZE: usize = 512;
 /// Sanity ceiling for a PIT dump: 512 entries * 132 B + header is ~67.8 KiB.
 /// Anything above this from the size query means the firmware sent garbage
 /// (or an ack code) instead of a byte count.
-const PIT_MAX_BYTES: usize = 32 + 512 * 132;
+const PIT_MAX_BYTES: usize =
+    crate::pit::HEADER_SIZE + crate::pit::MAX_SANE_ENTRIES as usize * crate::pit::ENTRY_SIZE;
 
 #[derive(Debug)]
 struct OdinError(String);
@@ -110,6 +133,11 @@ struct Device {
     handle: rusb::DeviceHandle<rusb::Context>,
     in_ep: u8,
     out_ep: u8,
+    /// Stable USB root-port path ("1-2-3") of the physical port the device
+    /// sits on. bus:addr changes when the device re-enumerates after a reset
+    /// or hub renumbering; the port path does not, so recovery can find the
+    /// same device again without asking the user to replug.
+    port_path: Option<String>,
 }
 
 impl Device {
@@ -118,6 +146,14 @@ impl Device {
     /// stopped answering after a desynced session.
     fn reset_port(&self) -> bool {
         self.handle.reset().is_ok()
+    }
+
+    /// Clear a halted bulk endpoint pair. A single EPIPE stall leaves the
+    /// endpoint toggle wedged and makes every later bulk transfer fail with
+    /// "pipe error" until the halt is cleared.
+    fn clear_halt_pair(&self) {
+        let _ = self.handle.clear_halt(self.in_ep);
+        let _ = self.handle.clear_halt(self.out_ep);
     }
 }
 
@@ -129,20 +165,30 @@ impl Device {
 ///   2. USB port reset + reopen - forces fresh enumeration without replug.
 fn open_and_handshake(target: &str) -> OdinResult<Device> {
     let mut last_err = String::from("unknown");
+    let mut port_path: Option<String> = None;
     for attempt in 0..3 {
-        match open_device(target) {
-            Ok(dev) => match dev.handshake() {
-                Ok(()) => return Ok(dev),
-                Err(e) => {
-                    last_err = e.to_string();
-                    eprintln!("[open] handshake failed (attempt {attempt}): {e}");
-                    if !crate::error::cancel_requested() && attempt < 2 && dev.reset_port() {
-                        eprintln!("[open] USB port reset issued; waiting for re-enumeration...");
-                        std::thread::sleep(Duration::from_millis(1800));
+        // Re-resolve by the captured physical port path: after a reset the
+        // device re-enumerates at a new bus:addr and the caller's target
+        // string would otherwise read as "device not found".
+        match open_device_with_port(target, port_path.as_deref()) {
+            Ok(dev) => {
+                port_path = dev.port_path.clone();
+                match dev.handshake() {
+                    Ok(()) => return Ok(dev),
+                    Err(e) => {
+                        last_err = e.to_string();
+                        eprintln!("[open] handshake failed (attempt {attempt}): {e}");
+                        // Clear any halted endpoints before escalating: one
+                        // EPIPE otherwise makes every later bulk write fail.
+                        dev.clear_halt_pair();
+                        if !crate::error::cancel_requested() && attempt < 2 && dev.reset_port() {
+                            eprintln!("[open] USB port reset issued; waiting for re-enumeration...");
+                            std::thread::sleep(Duration::from_millis(1800));
+                        }
+                        // dev dropped here -> handle closed before reopen
                     }
-                    // dev dropped here -> handle closed before reopen
                 }
-            },
+            }
             Err(e) => {
                 // Device may be re-enumerating after our own reset: wait+retry.
                 last_err = e.to_string();
@@ -156,8 +202,8 @@ fn open_and_handshake(target: &str) -> OdinResult<Device> {
     err(format!("{last_err} (rescue incl. USB reset attempted)"))
 }
 
-fn open_device(target: &str) -> OdinResult<Device> {
-    let devices = usb::collect_devices(Some(0x04e8))?;
+/// Parse `vid:pid@bus:addr` into the vendor id and USB location.
+fn parse_target_loc(target: &str) -> OdinResult<(u16, u8, u8)> {
     let wanted: Vec<&str> = target.split('@').collect();
     if wanted.len() != 2 {
         return err("target must be vid:pid@bus:addr");
@@ -165,19 +211,63 @@ fn open_device(target: &str) -> OdinResult<Device> {
     let vid = u16::from_str_radix(wanted[0].split(':').next().unwrap_or(""), 16)
         .map_err(|_| OdinError("bad vid".into()))?;
     let loc: Vec<&str> = wanted[1].split(':').collect();
+    if loc.len() != 2 {
+        return err("target must be vid:pid@bus:addr");
+    }
     let bus: u8 = loc[0].parse().map_err(|_| OdinError("bad bus".into()))?;
     let addr: u8 = loc[1].parse().map_err(|_| OdinError("bad addr".into()))?;
+    Ok((vid, bus, addr))
+}
 
-    let mut target_dev = devices
+/// Resolve the device to operate on. `bus:addr` is the caller's handle, but
+/// a port reset re-enumerates the device at a new address while the physical
+/// USB port path ("1-2-3") stays the same - so recovery passes the captured
+/// path and we find the same port again instead of reporting "device not
+/// found". Prefers an entry with interfaces (configured) when several match.
+fn locate_device<'a>(
+    devices: &'a [crate::config::DeviceInfo],
+    vid: u16,
+    bus: u8,
+    addr: u8,
+    port_path: Option<&str>,
+) -> Option<&'a crate::config::DeviceInfo> {
+    // A captured physical port path is authoritative: after a reset the old
+    // bus:addr may be gone (or reassigned to a different device), while the
+    // port path still points at the device we were servicing.
+    if let Some(path) = port_path.filter(|p| !p.is_empty()) {
+        if let Some(d) = devices
+            .iter()
+            .filter(|d| d.vid == vid && d.port_numbers == path)
+            .max_by_key(|d| (!d.interfaces.is_empty()) as u8)
+        {
+            return Some(d);
+        }
+    }
+    devices
         .iter()
         .find(|d| d.vid == vid && d.bus == bus && d.address == addr)
-        .cloned()
-        .ok_or(OdinError(
-            "device not found (is it in download mode?)".into(),
-        ))?;
+}
 
-    // If device came up unconfigured (active_config 0, no interfaces), set config 1 and re-enumerate
+fn open_device(target: &str) -> OdinResult<Device> {
+    open_device_with_port(target, None)
+}
+
+fn open_device_with_port(target: &str, port_path: Option<&str>) -> OdinResult<Device> {
+    let (vid, bus, addr) = parse_target_loc(target)?;
+    let devices = usb::collect_devices(Some(0x04e8))?;
+    let mut target_dev = locate_device(&devices, vid, bus, addr, port_path)
+        .cloned()
+        .ok_or_else(|| OdinError("device not found (is it in download mode?)".into()))?;
+    let port_path: Option<String> =
+        Some(target_dev.port_numbers.clone()).filter(|p| !p.is_empty());
+
+    // Some download-mode enumerations come up unconfigured (config value 0,
+    // no interfaces). libusb refuses to claim interfaces until a
+    // configuration is active, so set config 1 and re-enumerate. Windows'
+    // usbccgp does this automatically; on Linux it takes an explicit call.
     if target_dev.interfaces.is_empty() {
+        let bus = target_dev.bus;
+        let addr = target_dev.address;
         let ctx2 = rusb::Context::new().map_err(|e| OdinError(format!("libusb: {e}")))?;
         if let Some(d) = ctx2
             .devices()
@@ -191,42 +281,20 @@ fn open_device(target: &str) -> OdinResult<Device> {
             }
         }
         let devices2 = usb::collect_devices(Some(0x04e8))?;
-        target_dev = devices2
-            .into_iter()
-            .find(|d| d.vid == vid && d.bus == bus && d.address == addr)
-            .ok_or(OdinError(
-                "device still unconfigured after set_config(1) - replug cable, re-enter Download Mode".into(),
-            ))?;
+        // The device can re-enumerate with a new address after set_config:
+        // resolve by physical port path as well.
+        target_dev = locate_device(&devices2, vid, bus, addr, port_path.as_deref())
+            .cloned()
+            .ok_or_else(|| {
+                OdinError(
+                    "device still unconfigured after set_config(1) - replug cable, re-enter Download Mode"
+                        .into(),
+                )
+            })?;
         if target_dev.interfaces.is_empty() {
             return Err(OdinError(
                 "no CDC data interface (device returned no endpoints after config)".into(),
             ));
-        }
-    }
-
-    // If device came up unconfigured (active_config 0, no interfaces), set config 1 and re-enumerate
-    if target_dev.interfaces.is_empty() {
-        let ctx2 = rusb::Context::new().map_err(|e| OdinError(format!("libusb: {e}")))?;
-        if let Some(d) = ctx2
-            .devices()
-            .map_err(|e| OdinError(format!("libusb: {e}")))?
-            .iter()
-            .find(|d| d.bus_number() == bus && d.address() == addr)
-        {
-            if let Ok(h) = d.open() {
-                let _ = h.set_active_configuration(1);
-                std::thread::sleep(std::time::Duration::from_millis(600));
-            }
-        }
-        let devices2 = usb::collect_devices(Some(0x04e8))?;
-        target_dev = devices2
-            .into_iter()
-            .find(|d| d.vid == vid && d.bus == bus && d.address == addr)
-            .ok_or(OdinError(
-                "device still unconfigured after set_config(1) - replug cable, re-enter Download Mode".into(),
-            ))?;
-        if target_dev.interfaces.is_empty() {
-            return Err(OdinError("no CDC data interface (device returned no endpoints after config)".into()));
         }
     }
 
@@ -318,6 +386,7 @@ fn open_device(target: &str) -> OdinResult<Device> {
                     handle,
                     in_ep,
                     out_ep,
+                    port_path,
                 });
             }
             Err(e) => {
@@ -328,7 +397,7 @@ fn open_device(target: &str) -> OdinResult<Device> {
             }
         }
     }
-    return Err(OdinError(last_err));
+    Err(OdinError(last_err))
 }
 
 impl Device {
@@ -393,10 +462,56 @@ impl Device {
     /// (0x67/0x00) between retry rounds, which unwedges the bootloader
     /// without touching the cable.
     fn handshake(&self) -> OdinResult<()> {
-        for round in 0..2 {
+        // Ladder (cheap, non-destructive steps first):
+        //   1. classic bulk "ODIN" probe (with one blind EndSession rescue);
+        //   2. clear a halted endpoint pair (EPIPE) - one stall otherwise
+        //      makes every later bulk call fail;
+        //   3. the LOKE control-transfer handshake (0x40/0x01 wValue 0x0200
+        //      "ODIN", 0xC0/0x01 read 4 bytes) some bootloaders answer when
+        //      their bulk path is deaf;
+        //   4. blind EndSession + RebootToDownload (0x67/0x00, 0x67/0x02) to
+        //      force a fresh download-mode epoch, then a final bulk probe.
+        if self.handshake_bulk(2).is_ok() {
+            return Ok(());
+        }
+        eprintln!("[handshake] bulk probe failed; clearing endpoint halt and retrying");
+        self.clear_halt_pair();
+        std::thread::sleep(Duration::from_millis(120));
+        if self.handshake_bulk(1).is_ok() {
+            return Ok(());
+        }
+        eprintln!("[handshake] bulk still silent; trying LOKE control handshake");
+        if self.handshake_control().is_ok() {
+            return Ok(());
+        }
+        eprintln!("[handshake] control handshake failed; issuing blind EndSession + reboot-to-download");
+        let _ = self.send_control(CTRL_END_SESSION, &CLOSE_END_SESSION.to_le_bytes());
+        std::thread::sleep(Duration::from_millis(300));
+        let _ = self.send_control(CTRL_END_SESSION, &CLOSE_REBOOT_TO_DOWNLOAD.to_le_bytes());
+        std::thread::sleep(Duration::from_millis(600));
+        for _ in 0..4 {
+            if self.recv_raw(512, 1).is_err() {
+                break;
+            }
+        }
+        if self.handshake_bulk(2).is_ok() {
+            return Ok(());
+        }
+        err(
+            "Loke is not responding (handshake silent). Unplug the cable, wait 3 seconds, \
+re-enter Download Mode (Vol Down + Vol Up + cable), then press Flash again - the flash \
+resumes automatically.",
+        )
+    }
+
+    /// Bulk "ODIN" -> "LOKE" probe. `rounds` > 1 inserts a blind EndSession
+    /// rescue before the second round to unwedge a session left open by a
+    /// previous process.
+    fn handshake_bulk(&self, rounds: usize) -> OdinResult<()> {
+        for round in 0..rounds {
             if round > 0 {
                 eprintln!("[handshake] rescue: sending blind EndSession");
-                let _ = self.send_control(CTRL_END_SESSION, &0u32.to_le_bytes());
+                let _ = self.send_control(CTRL_END_SESSION, &CLOSE_END_SESSION.to_le_bytes());
                 std::thread::sleep(Duration::from_millis(300));
                 // Drain any stale frames the rescue shook loose.
                 for _ in 0..4 {
@@ -451,11 +566,43 @@ impl Device {
                 continue; // one rescue round before giving up
             }
         }
-        err(
-            "Loke is not responding (handshake silent). Unplug the cable, \
-wait 3 seconds, re-enter Download Mode (Vol Down + Vol Up + cable), \
-then press Flash again - the flash resumes automatically.",
-        )
+        err("handshake: no LOKE response")
+    }
+
+    /// LOKE control-transfer handshake: control write 0x40/0x01 wValue 0x0200
+    /// with "ODIN", then control read 0xC0/0x01 expecting "LOKE". Some
+    /// bootloaders answer this path when their bulk endpoint stays silent.
+    fn handshake_control(&self) -> OdinResult<()> {
+        let mut last: Option<String> = None;
+        for attempt in 0..2 {
+            if attempt > 0 {
+                std::thread::sleep(Duration::from_millis(120));
+            }
+            if let Err(e) = self.handle.write_control(
+                0x40,
+                0x01,
+                0x0200,
+                0,
+                b"ODIN",
+                Duration::from_secs(2),
+            ) {
+                last = Some(format!("control write: {e}"));
+                continue;
+            }
+            let mut buf = [0u8; 4];
+            match self
+                .handle
+                .read_control(0xC0, 0x01, 0, 0, &mut buf, Duration::from_secs(3))
+            {
+                Ok(n) if n >= 4 && &buf[..4] == b"LOKE" => return Ok(()),
+                Ok(n) => last = Some(format!("control read: {n} byte(s), not LOKE")),
+                Err(e) => last = Some(format!("control read: {e}")),
+            }
+        }
+        err(format!(
+            "control handshake failed: {}",
+            last.unwrap_or_else(|| "unknown".into())
+        ))
     }
 
     /// Pack a little-endian u32 control frame of the given type + payload.
@@ -549,7 +696,8 @@ then press Flash again - the flash resumes automatically.",
                         {
                             let count =
                                 u32::from_le_bytes([pit[4], pit[5], pit[6], pit[7]]) as usize;
-                            let need = 32 + count * 132;
+                            let need =
+                                crate::pit::HEADER_SIZE + count * crate::pit::ENTRY_SIZE;
                             if count > 0 && count <= 512 && pit.len() >= need.min(PIT_MAX_BYTES) {
                                 break;
                             }
@@ -579,7 +727,7 @@ then press Flash again - the flash resumes automatically.",
         // keep whatever arrived (caller-side parsers re-validate).
         if pit.len() >= 8 && u32::from_le_bytes([pit[0], pit[1], pit[2], pit[3]]) == 0x12349876 {
             let count = u32::from_le_bytes([pit[4], pit[5], pit[6], pit[7]]) as usize;
-            let need = 32 + count * 132;
+            let need = crate::pit::HEADER_SIZE + count * crate::pit::ENTRY_SIZE;
             if count <= 512 && pit.len() > need {
                 pit.truncate(need);
             }
@@ -593,14 +741,14 @@ then press Flash again - the flash resumes automatically.",
     /// Device info extraction (cmd 0x69): dump model/serial/region/carrier.
     /// 0x69/0x00 -> size, 0x69/0x01 + index -> 500-byte block, 0x69/0x02 -> end.
     fn dump_device_info(&self) -> OdinResult<Vec<u8>> {
-        self.send_control(0x69, &0u32.to_le_bytes())?;
+        self.send_control(CTRL_DEVINFO, &0u32.to_le_bytes())?;
         let resp = self.recv_raw(8, 15)?;
         if resp.len() < 8 {
             return err("short device-info response");
         }
         let rtype = u32::from_le_bytes([resp[0], resp[1], resp[2], resp[3]]);
         let size = u32::from_le_bytes([resp[4], resp[5], resp[6], resp[7]]);
-        if rtype != 0x69 {
+        if rtype != CTRL_DEVINFO {
             return err(format!("unexpected 0x69 response type 0x{:x}", rtype));
         }
         let size = size as usize;
@@ -613,7 +761,7 @@ then press Flash again - the flash resumes automatically.",
             let mut payload = Vec::new();
             payload.extend_from_slice(&1u32.to_le_bytes());
             payload.extend_from_slice(&(i as u32).to_le_bytes());
-            self.send_control(0x69, &payload)?;
+            self.send_control(CTRL_DEVINFO, &payload)?;
             let part = self.recv_raw(RECV_PART_SIZE, 15)?;
             data.extend_from_slice(&part);
             if data.len() >= size {
@@ -621,7 +769,7 @@ then press Flash again - the flash resumes automatically.",
             }
         }
         data.truncate(size);
-        self.send_control(0x69, &2u32.to_le_bytes())?;
+        self.send_control(CTRL_DEVINFO, &2u32.to_le_bytes())?;
         Ok(data)
     }
 
@@ -762,7 +910,7 @@ pub fn odin_pit(target: &str, out_file: Option<&str>) -> Result<String> {
 /// MediaTek download-agent PIT dump. Samsung MTK devices (A14/A06 class)
 /// answer the "ODIN" probe with the raw PIT bytes instead of "LOKE" - no
 /// session control, no LOKE handshake. Stream the response until we have the
-/// full PIT (32-byte header + count*132 bytes).
+/// full PIT (28-byte header + count*132 bytes).
 pub fn odin_pit_mtk(target: &str, out_file: Option<&str>) -> Result<String> {
     let dev = open_device(target).map_err(|e| e.to_string())?;
     dev.send_raw(b"ODIN").map_err(|e| e.to_string())?;
@@ -772,7 +920,9 @@ pub fn odin_pit_mtk(target: &str, out_file: Option<&str>) -> Result<String> {
     let mut cap = 0u32;
     let mut idle = 0u32;
     // Read until we have the full PIT or the DA goes quiet for a few packets.
-    while idle < 3 && pit.len() < (32 + cap as usize * 132).min(64 * 1024) {
+    while idle < 3
+        && pit.len() < (crate::pit::HEADER_SIZE + cap as usize * crate::pit::ENTRY_SIZE).min(64 * 1024)
+    {
         match dev
             .handle
             .read_bulk(dev.in_ep, &mut buf, Duration::from_secs(2))
@@ -806,7 +956,7 @@ pub fn odin_pit_mtk(target: &str, out_file: Option<&str>) -> Result<String> {
     }
 
     let count = u32::from_le_bytes([pit[4], pit[5], pit[6], pit[7]]);
-    let need = 32 + count as usize * 132;
+    let need = crate::pit::HEADER_SIZE + count as usize * crate::pit::ENTRY_SIZE;
     if pit.len() > need {
         pit.truncate(need);
     }
@@ -928,6 +1078,32 @@ fn strict_mode() -> bool {
         .unwrap_or(false)
 }
 
+/// True when the pre-write partition capacity check is disabled
+/// (ODIN_SKIP_SIZE_CHECK=1).
+fn skip_size_check() -> bool {
+    std::env::var("ODIN_SKIP_SIZE_CHECK")
+        .map(|v| {
+            matches!(
+                v.trim().to_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false)
+}
+
+/// True when the archive flash planner is asked to print its plan without
+/// writing anything (ODIN_DRY_RUN=1).
+fn dry_run_mode() -> bool {
+    std::env::var("ODIN_DRY_RUN")
+        .map(|v| {
+            matches!(
+                v.trim().to_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false)
+}
+
 /// Read an integer env override (used for ODIN_BOOT_UPDATE / ODIN_EFS_CLEAR).
 fn env_override(name: &str) -> Option<u32> {
     std::env::var(name)
@@ -1008,9 +1184,18 @@ fn odin_fail_check(rsp: &[u8], context: &str, allow_progress: bool) -> OdinResul
     Ok(())
 }
 
-/// Begin session with protocol negotiation (0x64/0x00), returns packet size
-/// and whether the legacy 128KiB protocol is in use.
-fn begin_session_v2(dev: &Device) -> OdinResult<(u32, bool)> {
+/// Negotiated session capabilities: `compressed` is the bootloader's
+/// advertisement that it can decompress LZ4 block slices itself.
+#[derive(Debug, Clone, Copy)]
+struct SessionCaps {
+    packet_size: u32,
+    legacy: bool,
+    compressed: bool,
+    version: u16,
+}
+
+/// Begin session with protocol negotiation (0x64/0x00).
+fn begin_session_v2(dev: &Device) -> OdinResult<SessionCaps> {
     // Some Samsung MTK download agents (J3/MTK "COM_TAR2MTK*" devices) hard-
     // reject the modern 1MiB framing at EndSequence even though they advertise
     // protocol version 2. Force the legacy 128KiB path with ODIN_LEGACY=1.
@@ -1033,17 +1218,23 @@ fn begin_session_v2(dev: &Device) -> OdinResult<(u32, bool)> {
         "[flash] begin_session ack=0x{ack:08x} version={version} compressed={compressed} force_legacy={force_legacy}"
     );
 
-    if version <= 1 || force_legacy {
+    let (packet_size, legacy) = if version <= 1 || force_legacy {
         // Legacy protocol: 128KiB packets, no packet-size negotiation.
         let rsp = odin_command(dev, 0x64, 0x05, &131072u32.to_le_bytes(), 15)?;
         odin_fail_check(&rsp, "SendFilePartSize", false)?;
-        Ok((131072, true))
+        (131072, true)
     } else {
         // Modern protocol: 1MiB packets negotiated via 0x64/0x05.
         let rsp = odin_command(dev, 0x64, 0x05, &1048576u32.to_le_bytes(), 15)?;
         odin_fail_check(&rsp, "SendFilePartSize", false)?;
-        Ok((1048576, false))
-    }
+        (1048576, false)
+    };
+    Ok(SessionCaps {
+        packet_size,
+        legacy,
+        compressed,
+        version,
+    })
 }
 
 /// Set the total number of bytes about to be flashed (0x64/0x02).
@@ -1054,14 +1245,103 @@ fn set_total_bytes(dev: &Device, total: u64) -> OdinResult<()> {
 
 /// Request file flash (0x66/0x00) - begin a partition write.
 fn request_file_flash(dev: &Device) -> OdinResult<()> {
-    let rsp = odin_command(dev, 0x66, 0x00, &[], 15)?;
+    let rsp = odin_command(dev, CTRL_FILE_TRANSFER, TRANSMIT_FLASH, &[], 15)?;
     odin_fail_check(&rsp, "RequestFileFlash", false)
 }
 
 /// Request a sequence flash (0x66/0x02) with an aligned size.
 fn request_sequence_flash(dev: &Device, aligned_size: u32) -> OdinResult<()> {
-    let rsp = odin_command(dev, 0x66, 0x02, &aligned_size.to_le_bytes(), 15)?;
+    let rsp = odin_command(dev, CTRL_FILE_TRANSFER, TRANSMIT_SEQUENCE_FLASH, &aligned_size.to_le_bytes(), 15)?;
     odin_fail_check(&rsp, "RequestSequenceFlash", false)
+}
+
+/// Start a compressed slice (0x66/0x06): the payload announces the stored
+/// byte count and the decompressed size of the LZ4 blocks that follow.
+fn request_sequence_flash_compressed(
+    dev: &Device,
+    compressed_size: u32,
+    decompressed_size: u32,
+) -> OdinResult<()> {
+    let mut payload = [0u8; 8];
+    payload[0..4].copy_from_slice(&compressed_size.to_le_bytes());
+    payload[4..8].copy_from_slice(&decompressed_size.to_le_bytes());
+    let rsp = odin_command(
+        dev,
+        CTRL_FILE_TRANSFER,
+        TRANSMIT_SEQUENCE_COMPRESSED,
+        &payload,
+        15,
+    )?;
+    odin_fail_check(&rsp, "RequestSequenceFlashCompressed", false)
+}
+
+/// Begin a compressed (LZ4 block) partition transfer (0x66/0x05).
+fn request_file_flash_compressed(dev: &Device) -> OdinResult<()> {
+    let rsp = odin_command(dev, CTRL_FILE_TRANSFER, TRANSMIT_FLASH_COMPRESSED, &[], 15)?;
+    odin_fail_check(&rsp, "RequestFileFlashCompressed", false)
+}
+
+/// Validate a CSC / sales code: exactly three ASCII alphanumerics, returned
+/// uppercased. The bootloader takes the three characters as three u32s.
+fn normalize_sales_code(code: &str) -> std::result::Result<[u8; 3], String> {
+    let trimmed = code.trim();
+    let bytes = trimmed.as_bytes();
+    if bytes.len() != 3 || !bytes.iter().all(|b| b.is_ascii_alphanumeric()) {
+        return Err(format!(
+            "sales code must be 3 ASCII alphanumeric characters, got {trimmed:?}"
+        ));
+    }
+    Ok([
+        bytes[0].to_ascii_uppercase(),
+        bytes[1].to_ascii_uppercase(),
+        bytes[2].to_ascii_uppercase(),
+    ])
+}
+
+/// Set the device sales / CSC code (0x64/0x09).
+fn set_sales_code(dev: &Device, code: &str) -> OdinResult<()> {
+    let c = normalize_sales_code(code).map_err(OdinError)?;
+    let mut payload = [0u8; 12];
+    payload[0..4].copy_from_slice(&(c[0] as u32).to_le_bytes());
+    payload[4..8].copy_from_slice(&(c[1] as u32).to_le_bytes());
+    payload[8..12].copy_from_slice(&(c[2] as u32).to_le_bytes());
+    let rsp = odin_command(dev, CTRL_SESSION, SESSION_SALES_CODE, &payload, 15)?;
+    odin_fail_check(&rsp, "SalesCode", false)
+}
+
+/// Hardware-erase the userdata partition (0x64/0x07). The response value is
+/// the number of sectors erased. Long timeout: a full NAND erase takes tens
+/// of seconds on large userdata parts.
+fn nand_erase(dev: &Device) -> OdinResult<u32> {
+    let rsp = odin_command(dev, CTRL_SESSION, SESSION_NAND_ERASE, &[], 60)?;
+    odin_fail_check(&rsp, "NandErase", false)?;
+    Ok(u32::from_le_bytes([rsp[4], rsp[5], rsp[6], rsp[7]]))
+}
+
+/// Enable T-Flash (flash redirection, 0x64/0x08).
+fn enable_t_flash(dev: &Device) -> OdinResult<()> {
+    let rsp = odin_command(dev, CTRL_SESSION, SESSION_T_FLASH, &[], 15)?;
+    odin_fail_check(&rsp, "TFlash", false)
+}
+
+/// Reboot the device back into download mode (0x67/0x02).
+fn reboot_to_download(dev: &Device) -> OdinResult<()> {
+    let rsp = odin_command(dev, CTRL_END_SESSION, CLOSE_REBOOT_TO_DOWNLOAD, &[], 15)?;
+    odin_fail_check(&rsp, "RebootToDownload", false)
+}
+
+/// Dynamic-partition sanity check (0x6a/0x00): tell the bootloader how much of
+/// the `super` partition the upcoming image will use. Only valid on
+/// bootloader protocol version >= 3 with a DDP image; rejection is fatal.
+fn check_super_size(dev: &Device, super_used_size: u32) -> OdinResult<()> {
+    let rsp = odin_command(
+        dev,
+        CTRL_DDP,
+        DDP_CHECK_SUPER_SIZE,
+        &super_used_size.to_le_bytes(),
+        15,
+    )?;
+    odin_fail_check(&rsp, "CheckSuperSize", false)
 }
 
 /// True when an error string looks like a transient USB timeout/stall that is
@@ -1148,17 +1428,84 @@ fn end_sequence_flash(
     efs_clear: u32,
     boot_update: u32,
 ) -> OdinResult<()> {
+    send_sequence_commit(
+        dev,
+        TRANSMIT_END_SEQUENCE_FLASH,
+        "EndSequenceFlash",
+        binary_type,
+        device_type,
+        identifier,
+        real_size,
+        is_last,
+        efs_clear,
+        boot_update,
+        false,
+    )
+}
+
+/// Commit one compressed LZ4 slice (0x66/0x07). The size field carries the
+/// slice's decompressed byte count. For CP/modem entries (`binary_type == 1`)
+/// the compressed commit carries the end-of-file flag at offset 16, matching
+/// the verified reference stream; the raw commit's legacy layout above is
+/// deliberately left untouched.
+#[allow(clippy::too_many_arguments)]
+fn end_sequence_flash_compressed(
+    dev: &Device,
+    binary_type: u32,
+    device_type: u32,
+    identifier: u32,
+    decompressed_size: u32,
+    is_last: u32,
+    efs_clear: u32,
+    boot_update: u32,
+) -> OdinResult<()> {
+    send_sequence_commit(
+        dev,
+        TRANSMIT_END_SEQUENCE_COMPRESSED,
+        "EndSequenceFlashCompressed",
+        binary_type,
+        device_type,
+        identifier,
+        decompressed_size,
+        is_last,
+        efs_clear,
+        boot_update,
+        true,
+    )
+}
+
+/// Send a sequence-commit packet and retry the transient -5 "still validating
+/// previous writes" ack. Shared by raw (0x66/0x03) and compressed (0x66/0x07)
+/// commits so both paths keep identical ZLP framing and -5 retry semantics.
+#[allow(clippy::too_many_arguments)]
+fn send_sequence_commit(
+    dev: &Device,
+    sub: u32,
+    context: &str,
+    binary_type: u32,
+    device_type: u32,
+    identifier: u32,
+    size_field: u32,
+    is_last: u32,
+    efs_clear: u32,
+    boot_update: u32,
+    compressed_layout: bool,
+) -> OdinResult<()> {
     let mut payload = vec![0u8; 32];
     if binary_type == 1 {
         payload[0..4].copy_from_slice(&1u32.to_le_bytes());
-        payload[4..8].copy_from_slice(&real_size.to_le_bytes());
+        payload[4..8].copy_from_slice(&size_field.to_le_bytes());
         payload[8..12].copy_from_slice(&binary_type.to_le_bytes());
         payload[12..16].copy_from_slice(&device_type.to_le_bytes());
-        payload[16..20].copy_from_slice(&0u32.to_le_bytes());
-        payload[20..24].copy_from_slice(&is_last.to_le_bytes());
+        if compressed_layout {
+            payload[16..20].copy_from_slice(&is_last.to_le_bytes());
+        } else {
+            payload[16..20].copy_from_slice(&0u32.to_le_bytes());
+            payload[20..24].copy_from_slice(&is_last.to_le_bytes());
+        }
     } else {
         payload[0..4].copy_from_slice(&0u32.to_le_bytes());
-        payload[4..8].copy_from_slice(&real_size.to_le_bytes());
+        payload[4..8].copy_from_slice(&size_field.to_le_bytes());
         payload[8..12].copy_from_slice(&binary_type.to_le_bytes());
         payload[12..16].copy_from_slice(&device_type.to_le_bytes());
         payload[16..20].copy_from_slice(&identifier.to_le_bytes());
@@ -1167,12 +1514,12 @@ fn end_sequence_flash(
         payload[28..32].copy_from_slice(&boot_update.to_le_bytes());
     }
     dev.send_raw(&[0u8; 0])?;
-    // Live-device finding: EndSequenceFlash can return BOOTLOADER_FAIL (-5)
-    // while the bootloader finishes async md5hdr/boot_update validation of
-    // previously written partitions. All chunk data is already written and
-    // ACKed - only the finalize failed, and resending it after a delay
-    // succeeds. Retry with exponential backoff; ONLY ack -5 is retryable,
-    // everything else (rid/ack mismatch etc.) is fatal.
+    // Live-device finding: a commit can return BOOTLOADER_FAIL (-5) while the
+    // bootloader finishes async md5hdr/boot_update validation of previously
+    // written partitions. All chunk data is already written and ACKed - only
+    // the finalize failed, and resending it after a delay succeeds. Retry
+    // with exponential backoff; ONLY ack -5 is retryable, everything else
+    // (rid/ack mismatch etc.) is fatal.
     const COMMIT_DELAYS_MS: [u64; 6] = [500, 1000, 2000, 4000, 5000, 6000];
     let mut last_err: Option<OdinError> = None;
     for attempt in 0..=COMMIT_DELAYS_MS.len() {
@@ -1184,7 +1531,7 @@ fn end_sequence_flash(
             );
             std::thread::sleep(Duration::from_millis(delay));
         }
-        match odin_command(dev, 0x66, 0x03, &payload, 120) {
+        match odin_command(dev, CTRL_FILE_TRANSFER, sub, &payload, 120) {
             Ok(rsp) => {
                 if rsp.len() >= 8 {
                     let rid = u32::from_le_bytes([rsp[0], rsp[1], rsp[2], rsp[3]]);
@@ -1192,12 +1539,12 @@ fn end_sequence_flash(
                     let ack_i32 = ack as i32;
                     if rid == 0xFFFF_FFFF && ack_i32 == -5 {
                         // Transient "busy validating" - retryable.
-                        eprintln!("[flash]   EndSequenceFlash ack -5 (device busy)");
-                        last_err = Some(OdinError("EndSequenceFlash: ack -5 (busy)".into()));
+                        eprintln!("[flash]   {context} ack -5 (device busy)");
+                        last_err = Some(OdinError(format!("{context}: ack -5 (busy)")));
                         continue;
                     }
                 }
-                match odin_fail_check(&rsp, "EndSequenceFlash", true) {
+                match odin_fail_check(&rsp, context, true) {
                     Ok(()) => {
                         // Drain any unexpected bytes after the empty transfer.
                         let _ = dev.recv_raw(512, 1);
@@ -1233,6 +1580,10 @@ fn reset_flash_count(dev: &Device) -> OdinResult<()> {
 ///   response      {"size":N,"file":"path"[,"hex":"..."]} or {"error":"..."}
 ///   request       {"cmd":"model"}          -> {"model":"..."}
 ///   request       {"cmd":"reboot"}         -> {"ok":true} then exits
+///   request       {"cmd":"erase-userdata"} -> {"ok":true,"sectors":N}
+///   request       {"cmd":"t-flash"}        -> {"ok":true,"t_flash":true}
+///   request       {"cmd":"sales-code","code":"XAA"} -> {"ok":true,"sales_code":"XAA"}
+///   request       {"cmd":"reboot-download"} -> {"ok":true,"reboot_download":true}
 ///   request       {"cmd":"end"}            -> {"bye":true} then exits
 /// EOF also ends the session cleanly.
 /// Session PIT cache for the agent's flash command (set by pit-dump).
@@ -1245,12 +1596,19 @@ static AGENT_PIT: std::sync::Mutex<Option<Vec<u8>>> = std::sync::Mutex::new(None
 pub fn odin_agent(target: &str) -> Result<String> {
     use std::io::{BufRead, Write};
     let dev = open_and_handshake(target).map_err(|e| e.to_string())?;
-    let (packet_size, legacy) = begin_session_v2(&dev).map_err(|e| e.to_string())?;
+    let caps = begin_session_v2(&dev).map_err(|e| e.to_string())?;
+    let packet_size = caps.packet_size;
     let mut out = std::io::stdout().lock();
     let _ = writeln!(
         out,
         "{}",
-        json!({"status": "ready", "packet_size": packet_size})
+        json!({
+            "status": "ready",
+            "packet_size": packet_size,
+            "legacy": caps.legacy,
+            "compressed": caps.compressed,
+            "version": caps.version,
+        })
     );
     let _ = out.flush();
 
@@ -1373,7 +1731,18 @@ pub fn odin_agent(target: &str) -> Result<String> {
                 };
                 eprintln!("[agent] flashing {part} <- {file}");
                 let is_large = matches!(part, "super" | "system" | "userdata");
-                let total = std::fs::metadata(file).map(|m| m.len()).unwrap_or(0);
+                let total = match preflight_partition_write(&pit_cache, part, file) {
+                    Ok((_, size)) => size,
+                    Err(e) => {
+                        let _ = writeln!(
+                            out,
+                            "{}",
+                            json!({"error": e, "partition": part})
+                        );
+                        let _ = out.flush();
+                        continue;
+                    }
+                };
                 // Mirror odin_flash_partition: announce total bytes first.
                 if let Err(e) = set_total_bytes(&dev, total) {
                     let _ = writeln!(
@@ -1389,10 +1758,10 @@ pub fn odin_agent(target: &str) -> Result<String> {
                     &pit_cache,
                     part,
                     file,
-                    packet_size,
-                    legacy,
+                    &caps,
                     is_large,
                     true, // single-partition flash = session last
+                    None,
                 ) {
                     Ok(seqs) => {
                         let _ = writeln!(
@@ -1456,17 +1825,17 @@ pub fn odin_agent(target: &str) -> Result<String> {
                     continue;
                 }
                 let mut total_bytes = 0u64;
-                let mut stat_err = None;
-                for (_, path) in &files {
-                    match std::fs::metadata(path) {
-                        Ok(m) => total_bytes += m.len(),
+                let mut preflight_err = None;
+                for (part, path) in &files {
+                    match preflight_partition_write(&pit_cache, part, path) {
+                        Ok((_, size)) => total_bytes += size,
                         Err(e) => {
-                            stat_err = Some(format!("{}: {e}", path));
+                            preflight_err = Some(format!("{part}: {e}"));
                             break;
                         }
                     }
                 }
-                if let Some(e) = stat_err {
+                if let Some(e) = preflight_err {
                     let _ = writeln!(out, "{}", json!({"error": e, "batch": "complete"}));
                     let _ = out.flush();
                     continue;
@@ -1501,10 +1870,10 @@ pub fn odin_agent(target: &str) -> Result<String> {
                         &pit_cache,
                         part,
                         path,
-                        packet_size,
-                        legacy,
+                        &caps,
                         is_large,
                         session_last,
+                        None,
                     );
                     if result.is_err() {
                         eprintln!("[agent] {part} failed once - rewriting partition");
@@ -1514,10 +1883,10 @@ pub fn odin_agent(target: &str) -> Result<String> {
                             &pit_cache,
                             part,
                             path,
-                            packet_size,
-                            legacy,
+                            &caps,
                             is_large,
                             session_last,
+                            None,
                         );
                     }
                     match result {
@@ -1569,6 +1938,57 @@ pub fn odin_agent(target: &str) -> Result<String> {
                     })
                 );
                 let _ = out.flush();
+            }
+            "erase-userdata" => {
+                // 0x64/0x07 hardware NAND erase of userdata (destructive; the
+                // caller's confirmation gate is outside the wire protocol).
+                eprintln!("[agent] erase-userdata (0x64/0x07)");
+                let resp = match nand_erase(&dev) {
+                    Ok(sectors) => json!({"ok": true, "sectors": sectors}),
+                    Err(e) => json!({"error": e.to_string()}),
+                };
+                let _ = writeln!(out, "{resp}");
+            }
+            "t-flash" => {
+                // 0x64/0x08 enable T-Flash redirection.
+                eprintln!("[agent] t-flash (0x64/0x08)");
+                let resp = match enable_t_flash(&dev) {
+                    Ok(()) => json!({"ok": true, "t_flash": true}),
+                    Err(e) => json!({"error": e.to_string()}),
+                };
+                let _ = writeln!(out, "{resp}");
+            }
+            "sales-code" => {
+                // 0x64/0x09 set the 3-character CSC / sales code.
+                let code = req
+                    .get("code")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("");
+                let resp = match normalize_sales_code(code) {
+                    Ok(c) => match set_sales_code(&dev, code) {
+                        Ok(()) => json!({
+                            "ok": true,
+                            "sales_code": String::from_utf8_lossy(&c).to_string(),
+                        }),
+                        Err(e) => json!({"error": e.to_string()}),
+                    },
+                    Err(e) => json!({"error": e}),
+                };
+                let _ = writeln!(out, "{resp}");
+            }
+            "reboot-download" => {
+                // 0x67/0x02 reboot back into download mode; the session ends.
+                eprintln!("[agent] reboot-download (0x67/0x02)");
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    match reboot_to_download(&dev) {
+                        Ok(()) => json!({"ok": true, "reboot_download": true}),
+                        Err(e) => json!({"error": e.to_string()}),
+                    }
+                );
+                let _ = out.flush();
+                break;
             }
             "reboot" => {
                 let r = reboot_v2(&dev);
@@ -1711,7 +2131,7 @@ pub fn odin_send_pit_opts(
 
     let dev = open_and_handshake(target).map_err(|e| e.to_string())?;
     eprintln!("[pit] handshake ok");
-    begin_session_v2(&dev).map_err(|e| e.to_string())?;
+    let _caps = begin_session_v2(&dev).map_err(|e| e.to_string())?;
     eprintln!("[pit] session ok");
 
     // 1. Dump the current PIT and save an undo copy BEFORE writing anything.
@@ -1848,57 +2268,266 @@ fn end_session_v2(dev: &Device) -> OdinResult<()> {
 
 /// Reboot the device after a completed flash (0x67/0x01).
 fn reboot_v2(dev: &Device) -> OdinResult<()> {
-    let rsp = odin_command(dev, 0x67, 0x01, &[], 15)?;
+    let rsp = odin_command(dev, CTRL_END_SESSION, CLOSE_REBOOT, &[], 15)?;
     odin_fail_check(&rsp, "Reboot", false)
+}
+
+/// Find a PIT entry through the shared normalized matcher (case-insensitive,
+/// stacked image/container suffixes stripped, partition name then flash
+/// filename). Single source of truth with `pit::find_in`.
+fn resolve_pit_entry(
+    pit: &[u8],
+    name: &str,
+) -> std::result::Result<crate::pit::PitEntry, String> {
+    match crate::pit::find_entry_in_raw(pit, name) {
+        Ok(Some(entry)) => Ok(entry),
+        Ok(None) => Err(format!("partition '{name}' not found in PIT")),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// Find a PIT entry by partition name and return
 /// (binary_type, device_type, identifier, blockSizeOrOffset, blockCount).
+/// Kept for existing callers/tests; new code uses `resolve_pit_entry`.
+#[allow(dead_code)]
 fn find_pit_entry(
     pit: &[u8],
     name: &str,
 ) -> std::result::Result<(u32, u32, u32, u32, u32), String> {
-    // True PIT layout - verified against Heimdall libpit.h, Thor's extended
-    // parser and our own real device dumps: 28-byte header (magic @0,
-    // count @4, model strings @8..24, reserved @24), then 132-byte entries.
-    // Within an entry: binaryType@0 deviceType@4 identifier@8 attributes@12
-    // updateAttributes@16 blockSizeOrOffset@20 blockCount@24 fileOffset@28
-    // fileSize@32, then partitionName@36 flashFileName@68 deltaFileName@100.
-    const BASE: usize = 28;
-    if pit.len() < BASE {
-        return Err("PIT too small".into());
+    let e = resolve_pit_entry(pit, name)?;
+    Ok((
+        e.binary_type,
+        e.device_type,
+        e.identifier,
+        e.block_size,
+        e.block_count,
+    ))
+}
+
+/// Refuse an image larger than its PIT partition. Only block-addressed flash
+/// devices (MMC/UFS) with a nonzero capacity are checked; `skip` is the
+/// explicit `ODIN_SKIP_SIZE_CHECK=1` override.
+fn check_partition_capacity(
+    entry: &crate::pit::PitEntry,
+    image_size: u64,
+    skip: bool,
+) -> std::result::Result<(), String> {
+    if skip || !crate::pit::capacity_check_applies(entry) {
+        return Ok(());
     }
-    let entry_count = u32::from_le_bytes([pit[4], pit[5], pit[6], pit[7]]) as usize;
-    for i in 0..entry_count {
-        let off = BASE + i * 132;
-        if off + 132 > pit.len() {
-            break;
+    let capacity = crate::pit::partition_capacity_bytes(entry);
+    if image_size > capacity {
+        let sector = capacity
+            .checked_div(entry.block_count as u64)
+            .unwrap_or(crate::pit::SECTOR_SIZE);
+        return Err(format!(
+            "{}: image is {} bytes but PIT partition capacity is {} bytes \
+             ({} blocks x {} bytes/sector); refusing oversized write \
+             (set ODIN_SKIP_SIZE_CHECK=1 to override)",
+            entry.name, image_size, capacity, entry.block_count, sector
+        ));
+    }
+    Ok(())
+}
+
+/// Resolve a partition and validate its image against the PIT before any
+/// session write command is sent (`SetTotalBytes` included).
+fn preflight_partition_write(
+    pit: &[u8],
+    partition: &str,
+    image_file: &str,
+) -> std::result::Result<(crate::pit::PitEntry, u64), String> {
+    let entry = resolve_pit_entry(pit, partition)?;
+    let total = std::fs::metadata(image_file)
+        .map_err(|e| format!("stat image: {e}"))?
+        .len();
+    check_partition_capacity(&entry, total, skip_size_check())?;
+    Ok((entry, total))
+}
+
+/// Maximum decompressed bytes per compressed LZ4 slice. Samsung bootloaders
+/// stage one slice at a time; the reference streaming limit is 30 MiB.
+const MAX_LZ4_SLICE_DECOMPRESSED: u64 = 30 * 1024 * 1024;
+
+/// Decide whether a partition's original LZ4 frame can be streamed to the
+/// bootloader for on-device decompression instead of the host-prepared image.
+/// Decided entirely up front: if the device does not advertise compressed
+/// transfer, the session is legacy, or the frame's constraints do not match
+/// (1 MiB independent blocks, no checksums/dictionary, explicit content size)
+/// the normal uncompressed path is used. The decompressed frame must also be
+/// byte-for-byte what the prepared image represents (size equality guards
+/// against sparse-expanded images whose prepared form differs from the frame
+/// content).
+fn select_lz4_passthrough(
+    caps: &SessionCaps,
+    lz4_source: Option<&Path>,
+    prepared_size: u64,
+) -> Option<(std::path::PathBuf, crate::fwtar::Lz4FrameIndex)> {
+    if !caps.compressed || caps.legacy {
+        return None;
+    }
+    let src = lz4_source?;
+    match crate::fwtar::lz4_frame_index(src) {
+        Ok(index) => {
+            if !crate::fwtar::lz4_passthrough_ok(&index) {
+                eprintln!(
+                    "[flash] LZ4 passthrough disabled for {}: frame constraints not met; using prepared image",
+                    src.display()
+                );
+                None
+            } else if index.content_size != prepared_size {
+                eprintln!(
+                    "[flash] LZ4 passthrough disabled for {}: decompressed content ({} bytes) differs from prepared image ({} bytes); using prepared image",
+                    src.display(),
+                    index.content_size,
+                    prepared_size
+                );
+                None
+            } else {
+                Some((src.to_path_buf(), index))
+            }
         }
-        let entry = &pit[off..off + 132];
-        let pname_bytes = &entry[36..68];
-        let pname_end = pname_bytes.iter().position(|&b| b == 0).unwrap_or(32);
-        let pname = String::from_utf8_lossy(&pname_bytes[..pname_end]).to_string();
-        // Also match by the PIT flash_filename field (e.g. preloader.img
-        // maps to the bootloader partition, lk-verified.img to lk).
-        let fname_bytes = &entry[68..100];
-        let fname_end = fname_bytes.iter().position(|&b| b == 0).unwrap_or(32);
-        let fname = String::from_utf8_lossy(&fname_bytes[..fname_end]).to_string();
-        if pname == name || fname == name {
-            let binary_type = u32::from_le_bytes([entry[0], entry[1], entry[2], entry[3]]);
-            let device_type = u32::from_le_bytes([entry[4], entry[5], entry[6], entry[7]]);
-            let identifier = u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]);
-            let block_size = u32::from_le_bytes([entry[20], entry[21], entry[22], entry[23]]);
-            let block_count = u32::from_le_bytes([entry[24], entry[25], entry[26], entry[27]]);
-            return Ok((
-                binary_type,
-                device_type,
-                identifier,
-                block_size,
-                block_count,
+        Err(e) => {
+            eprintln!(
+                "[flash] LZ4 passthrough disabled for {}: {e}; using prepared image",
+                src.display()
+            );
+            None
+        }
+    }
+}
+
+/// Stream a whole LZ4 frame to a bootloader that advertises compressed
+/// transfer (0x66/0x05 once, then per whole-block slice 0x66/0x06, padded
+/// packet_size chunks acked from index 0, 0x66/0x07 commit). Slices are
+/// independent block groups of at most 30 MiB decompressed. There is no
+/// fallback to uncompressed mid-partition: every slice and size is validated
+/// before the first compressed command.
+#[allow(clippy::too_many_arguments)]
+fn flash_lz4_partition(
+    dev: &Device,
+    partition: &str,
+    entry: &crate::pit::PitEntry,
+    lz4_path: &Path,
+    index: &crate::fwtar::Lz4FrameIndex,
+    caps: &SessionCaps,
+    large: bool,
+    session_last: bool,
+    boot_update: u32,
+    efs_clear: u32,
+) -> std::result::Result<u32, String> {
+    let packet_size = caps.packet_size as usize;
+    if packet_size == 0 {
+        return Err(format!("{partition}: invalid negotiated packet size"));
+    }
+    let slices =
+        crate::fwtar::lz4_passthrough_slices(index, MAX_LZ4_SLICE_DECOMPRESSED);
+    if slices.is_empty() {
+        return Err(format!("{partition}: LZ4 frame has no blocks"));
+    }
+    for (si, slice) in slices.iter().enumerate() {
+        if slice.stored_len == 0 || slice.stored_len > u32::MAX as u64 {
+            return Err(format!(
+                "{partition}: slice {si} has unsupported stored length {}",
+                slice.stored_len
+            ));
+        }
+        if slice.decompressed_len == 0
+            || slice.decompressed_len > MAX_LZ4_SLICE_DECOMPRESSED
+        {
+            return Err(format!(
+                "{partition}: slice {si} has unsupported decompressed length {}",
+                slice.decompressed_len
             ));
         }
     }
-    Err(format!("partition '{name}' not found in PIT"))
+    let mut file = std::fs::File::open(lz4_path).map_err(|e| {
+        format!(
+            "{partition}: open LZ4 source {}: {e}",
+            lz4_path.display()
+        )
+    })?;
+    eprintln!(
+        "[flash] {partition}: compressed LZ4 passthrough ({} bytes stored, {} slices, {} bytes decompressed)",
+        index.file_len,
+        slices.len(),
+        index.content_size
+    );
+    request_file_flash_compressed(dev)
+        .map_err(|e| format!("{partition}: request compressed flash: {e}"))?;
+    let mut buf = vec![0u8; packet_size];
+    let total_decompressed = index.content_size.max(1);
+    let mut sent_decomp = 0u64;
+    let mut last_report_pct = 0u32;
+    for (si, slice) in slices.iter().enumerate() {
+        let stored_len = slice.stored_len;
+        request_sequence_flash_compressed(
+            dev,
+            stored_len as u32,
+            slice.decompressed_len as u32,
+        )
+        .map_err(|e| format!("{partition}: slice {si}: {e}"))?;
+        file.seek(SeekFrom::Start(slice.offset))
+            .map_err(|e| format!("{partition}: seek LZ4 slice {si}: {e}"))?;
+        let mut remaining = stored_len as usize;
+        let mut chunk_index = 0u32;
+        while remaining > 0 {
+            buf.fill(0);
+            let want = remaining.min(packet_size);
+            file.read_exact(&mut buf[..want])
+                .map_err(|e| format!("{partition}: read LZ4 slice {si}: {e}"))?;
+            send_file_part(dev, &buf, chunk_index, 120)
+                .map_err(|e| format!("{partition}: compressed slice {si}: {e}"))?;
+            chunk_index += 1;
+            remaining -= want;
+        }
+        let is_last = if si + 1 == slices.len() && session_last {
+            1
+        } else {
+            0
+        };
+        let mut size_field = slice.decompressed_len;
+        if large {
+            let rem = size_field % 512;
+            if rem != 0 {
+                size_field += 512 - rem;
+            }
+        }
+        if size_field > u32::MAX as u64 {
+            return Err(format!(
+                "{partition}: slice {si} decompressed commit size {size_field} exceeds u32"
+            ));
+        }
+        end_sequence_flash_compressed(
+            dev,
+            entry.binary_type,
+            entry.device_type,
+            entry.identifier,
+            size_field as u32,
+            is_last,
+            efs_clear,
+            boot_update,
+        )
+        .map_err(|e| format!("{partition}: end compressed slice {si}: {e}"))?;
+        sent_decomp += slice.decompressed_len;
+        let pct =
+            (sent_decomp.min(total_decompressed) * 100 / total_decompressed) as u32;
+        if pct >= last_report_pct + 2 || si + 1 == slices.len() {
+            eprintln!(
+                "[progress] {partition}: {pct}% ({}/{} decompressed)",
+                sent_decomp.min(total_decompressed),
+                total_decompressed
+            );
+            last_report_pct = pct;
+        }
+    }
+    reset_flash_count(dev)
+        .map_err(|e| format!("{partition}: reset flash count: {e}"))?;
+    eprintln!(
+        "[flash] {partition}: done, {} compressed slices",
+        slices.len()
+    );
+    Ok(slices.len() as u32)
 }
 
 /// Flash one raw image to a partition. Assumes an active session (begin already
@@ -1909,8 +2538,7 @@ fn flash_one_partition(
     pit: &[u8],
     partition: &str,
     image_file: &str,
-    packet_size: u32,
-    legacy: bool,
+    caps: &SessionCaps,
     large: bool,
 ) -> std::result::Result<u32, String> {
     flash_one_partition_ext(
@@ -1918,10 +2546,10 @@ fn flash_one_partition(
         pit,
         partition,
         image_file,
-        packet_size,
-        legacy,
+        caps,
         large,
         true,
+        None,
     )
 }
 
@@ -1929,29 +2557,59 @@ fn flash_one_partition(
 /// when it is the LAST partition of the whole session. Live-device finding:
 /// Loke interprets is_last=1 as "finalize the session" - sending it on every
 /// partition makes the NEXT commit fail deterministically with -5.
+#[allow(clippy::too_many_arguments)]
 fn flash_one_partition_ext(
     dev: &Device,
     pit: &[u8],
     partition: &str,
     image_file: &str,
-    packet_size: u32,
-    legacy: bool,
+    caps: &SessionCaps,
     large: bool,
     session_last: bool,
+    lz4_source: Option<&Path>,
 ) -> std::result::Result<u32, String> {
-    let (binary_type, device_type, identifier, _block_size, _block_count) =
-        find_pit_entry(pit, partition).map_err(|e| e.to_string())?;
-
-    let total = std::fs::metadata(image_file)
+    let entry = resolve_pit_entry(pit, partition)?;
+    let (binary_type, device_type, identifier) =
+        (entry.binary_type, entry.device_type, entry.identifier);
+    let total_u64 = std::fs::metadata(image_file)
         .map_err(|e| format!("stat image: {e}"))?
-        .len() as usize;
+        .len();
+    check_partition_capacity(&entry, total_u64, skip_size_check())?;
+    if crate::pit::is_read_only(&entry) {
+        eprintln!(
+            "[flash] warning: {} is marked read-only in the PIT attributes; writing anyway",
+            entry.name
+        );
+    }
+    let total: usize = total_u64
+        .try_into()
+        .map_err(|_| format!("{partition}: image too large for this host"))?;
     let boot_update = env_override("ODIN_BOOT_UPDATE")
-        .unwrap_or_else(|| u32::from(is_bootloader_partition(partition)));
+        .unwrap_or_else(|| u32::from(is_bootloader_partition(&entry.name)));
     let efs_clear = env_override("ODIN_EFS_CLEAR").unwrap_or(0);
     eprintln!(
         "[flash] {partition}: {total} bytes, binary_type={binary_type} ident={identifier} boot_update={boot_update} efs_clear={efs_clear}"
     );
 
+    if let Some((lz4_path, index)) =
+        select_lz4_passthrough(caps, lz4_source, total_u64)
+    {
+        return flash_lz4_partition(
+            dev,
+            partition,
+            &entry,
+            &lz4_path,
+            &index,
+            caps,
+            large,
+            session_last,
+            boot_update,
+            efs_clear,
+        );
+    }
+
+    let packet_size = caps.packet_size;
+    let legacy = caps.legacy;
     request_file_flash(dev).map_err(|e| e.to_string())?;
 
     let mut file = std::fs::File::open(image_file).map_err(|e| format!("open image: {e}"))?;
@@ -2060,24 +2718,28 @@ pub fn odin_flash_partition(
     image_file: &str,
 ) -> Result<String> {
     let pit = std::fs::read(pit_file).map_err(|e| format!("read pit: {e}"))?;
-    let total = std::fs::metadata(image_file)
-        .map_err(|e| format!("stat image: {e}"))?
-        .len() as usize;
+    let (_, total_u64) = preflight_partition_write(&pit, partition, image_file)
+        .map_err(|e| e.to_string())?;
+    let total: usize = total_u64
+        .try_into()
+        .map_err(|_| format!("{partition}: image too large for this host"))?;
 
     let dev = open_and_handshake(target).map_err(|e| e.to_string())?;
     eprintln!("[flash] handshake ok");
-    let (packet_size, legacy) = begin_session_v2(&dev).map_err(|e| e.to_string())?;
-    eprintln!("[flash] session ok, packet_size={packet_size}, legacy={legacy}");
+    let caps = begin_session_v2(&dev).map_err(|e| e.to_string())?;
+    eprintln!(
+        "[flash] session ok, packet_size={}, legacy={} compressed={} version={}",
+        caps.packet_size, caps.legacy, caps.compressed, caps.version
+    );
 
-    set_total_bytes(&dev, total as u64).map_err(|e| e.to_string())?;
+    set_total_bytes(&dev, total_u64).map_err(|e| e.to_string())?;
     let is_large = matches!(partition, "super" | "system" | "userdata");
     let sequences = flash_one_partition(
         &dev,
         &pit,
         partition,
         image_file,
-        packet_size,
-        legacy,
+        &caps,
         is_large,
     )
     .map_err(|e| e.to_string())?;
@@ -2097,7 +2759,7 @@ pub fn odin_flash_partition(
         "partition": partition,
         "bytes": total,
         "sequences": sequences,
-        "packet_size": packet_size,
+        "packet_size": caps.packet_size,
     })
     .to_string())
 }
@@ -2115,16 +2777,18 @@ pub fn odin_flash_multi(
 
     let mut total_bytes = 0u64;
     for (partition, image_file) in files {
-        let sz = std::fs::metadata(image_file)
-            .map_err(|e| format!("stat {partition} ({image_file}): {e}"))?
-            .len();
+        let (_, sz) = preflight_partition_write(&pit, partition, image_file)
+            .map_err(|e| format!("{partition}: {e}"))?;
         total_bytes += sz;
     }
 
     let dev = open_and_handshake(target).map_err(|e| e.to_string())?;
     eprintln!("[flash] handshake ok");
-    let (packet_size, legacy) = begin_session_v2(&dev).map_err(|e| e.to_string())?;
-    eprintln!("[flash] session ok, packet_size={packet_size}, legacy={legacy}");
+    let caps = begin_session_v2(&dev).map_err(|e| e.to_string())?;
+    eprintln!(
+        "[flash] session ok, packet_size={}, legacy={} compressed={} version={}",
+        caps.packet_size, caps.legacy, caps.compressed, caps.version
+    );
 
     // NOTE: the reference odin4 never sends a PIT to the device during a
     // firmware flash - it only *reads* the device's own PIT to learn partition
@@ -2147,10 +2811,10 @@ pub fn odin_flash_multi(
             &pit,
             partition,
             image_file,
-            packet_size,
-            legacy,
+            &caps,
             is_large,
             session_last,
+            None,
         )
         .map_err(|e| e.to_string())?;
         results.push((partition.to_string(), sequences));
@@ -2185,6 +2849,175 @@ pub fn odin_flash_multi(
     .to_string())
 }
 
+/// Turn an archive member name into its partition lookup key: basename with
+/// stacked image/container suffixes stripped (`boot.img.lz4` -> `boot`,
+/// `system.img.ext4.lz4` -> `system`).
+fn member_base(name: &str) -> String {
+    let base = std::path::Path::new(name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(name);
+    crate::pit::normalize_part_name(base)
+}
+
+/// True when any path component of an archive member is `meta-data`
+/// (case-insensitive). Those are bundle metadata (`meta-data/fota.zip`,
+/// `meta-data/super_used_size.txt`), never partition images.
+fn is_metadata_member(name: &str) -> bool {
+    std::path::Path::new(name).components().any(|c| {
+        c.as_os_str()
+            .to_str()
+            .map(|s| s.eq_ignore_ascii_case("meta-data"))
+            .unwrap_or(false)
+    })
+}
+
+/// True for PIT members inside the archive. A normal firmware flash never
+/// pushes an external PIT; repartitioning is a separate confirmed operation.
+fn is_pit_member(name: &str) -> bool {
+    std::path::Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("pit"))
+        .unwrap_or(false)
+}
+
+/// One resolved, validated archive member ready to flash.
+#[derive(Debug, Clone)]
+struct PlannedFlash {
+    partition: String,
+    member_name: String,
+    prepared: std::path::PathBuf,
+    lz4_source: Option<std::path::PathBuf>,
+    size: u64,
+    read_only: bool,
+}
+
+/// Result of the pure planning phase: fully resolved, deduplicated, ordered
+/// flash items plus everything skipped/dropped for diagnostics.
+#[derive(Debug, Default)]
+struct ArchiveFlashPlan {
+    items: Vec<PlannedFlash>,
+    skipped_metadata: Vec<String>,
+    skipped_pit: Vec<String>,
+    skipped_unknown: Vec<String>,
+    duplicates: Vec<String>,
+    warnings: Vec<String>,
+    total_bytes: u64,
+    super_used_size: Option<u32>,
+}
+
+/// Map staged archive members onto PIT partitions before any write command.
+///
+/// Rules (all blocking issues returned as `Err`):
+/// - `meta-data/...` members and `.pit` members are skipped;
+/// - resolution uses the shared normalized PIT matcher (`pit::find_entry_in_raw`);
+/// - unresolved members block unless `allow_unknown`;
+/// - image-vs-partition capacity is checked unless `skip_size`;
+/// - read-only PIT targets produce warnings;
+/// - duplicate targets keep the last image (warn naming both);
+/// - ordering places `up_param` last and `userdata` just before it.
+fn build_archive_plan(
+    pit: &[u8],
+    staged: &[crate::fwtar::StagedMember],
+    allow_unknown: bool,
+    skip_size: bool,
+) -> std::result::Result<ArchiveFlashPlan, String> {
+    let mut plan = ArchiveFlashPlan::default();
+    let mut blocking: Vec<String> = Vec::new();
+    for member in staged {
+        if is_metadata_member(&member.name) {
+            eprintln!("[archive] skipping metadata member: {}", member.name);
+            plan.skipped_metadata.push(member.name.clone());
+            continue;
+        }
+        if is_pit_member(&member.name) {
+            eprintln!(
+                "[archive] skipping PIT member (normal flash never pushes an external PIT): {}",
+                member.name
+            );
+            plan.skipped_pit.push(member.name.clone());
+            continue;
+        }
+        let base = member_base(&member.name);
+        let entry = match resolve_pit_entry(pit, &base) {
+            Ok(e) => e,
+            Err(_) => {
+                plan.skipped_unknown.push(member.name.clone());
+                continue;
+            }
+        };
+        if let Err(e) = check_partition_capacity(&entry, member.size, skip_size) {
+            blocking.push(format!("{}: {e}", member.name));
+            continue;
+        }
+        let read_only = crate::pit::is_read_only(&entry);
+        if read_only {
+            let msg = format!(
+                "partition '{}' (member '{}') is marked read-only in PIT attributes",
+                entry.name, member.name
+            );
+            eprintln!("[archive] warning: {msg}");
+            plan.warnings.push(msg);
+        }
+        let key = entry.name.to_ascii_lowercase();
+        if let Some(pos) = plan
+            .items
+            .iter()
+            .position(|p| p.partition.to_ascii_lowercase() == key)
+        {
+            let old = plan.items.remove(pos);
+            let msg = format!(
+                "duplicate target '{}': {} and {} both map to it; keeping last ({})",
+                entry.name, old.member_name, member.name, member.name
+            );
+            eprintln!("[archive] warning: {msg}");
+            plan.duplicates.push(msg);
+        }
+        plan.items.push(PlannedFlash {
+            partition: entry.name.clone(),
+            member_name: member.name.clone(),
+            prepared: member.prepared.clone(),
+            lz4_source: member.lz4_source.clone(),
+            size: member.size,
+            read_only,
+        });
+    }
+    if !plan.skipped_unknown.is_empty() {
+        if allow_unknown {
+            eprintln!(
+                "[archive] members without a PIT match SKIPPED (--allow-unknown): {:?}",
+                plan.skipped_unknown
+            );
+        } else {
+            blocking.push(format!(
+                "archive members with no PIT partition match: {:?} \
+                 (pass --allow-unknown to skip them)",
+                plan.skipped_unknown
+            ));
+        }
+    }
+    if !blocking.is_empty() {
+        return Err(blocking.join("; "));
+    }
+    // Ordering after dedup: up_param last, USERDATA last-ish, BL/AP/CP/CSC first.
+    plan.items.sort_by_key(|item| {
+        match item.partition.to_ascii_lowercase().as_str() {
+            "up_param" => 9,
+            "userdata" => 8,
+            _ => 0,
+        }
+    });
+    plan.total_bytes = plan.items.iter().map(|i| i.size).sum();
+    plan.super_used_size = plan
+        .items
+        .iter()
+        .find(|i| i.partition.eq_ignore_ascii_case("super"))
+        .and_then(|i| crate::fwtar::super_used_size_from_raw(&i.prepared))
+        .filter(|v| *v > 0);
+    Ok(plan)
+}
+
 /// Flash a full Samsung firmware archive (.tar / .tar.md5) natively.
 ///
 /// Engine-level odin4 parity and more: md5 trailer verify + strip, tar
@@ -2196,6 +3029,9 @@ pub fn odin_flash_multi(
 /// `reboot`: send the reboot command after the flash; false leaves the phone
 /// in download mode (odin4's --redownload behavior - the reliable way to
 /// chain a second flash).
+///
+/// `ODIN_DRY_RUN=1` stops after staging, device PIT validation and planning:
+/// the resolved plan is printed/returned and no write command is sent.
 pub fn odin_flash_tar(
     target: &str,
     tar_path: &str,
@@ -2203,12 +3039,11 @@ pub fn odin_flash_tar(
     reboot: bool,
 ) -> Result<String> {
     use crate::fwtar;
-    use std::path::PathBuf;
 
     // 1. Stage the archive: md5 check, extract, decompress, sparse expand.
     let workdir = std::env::temp_dir().join(format!("fp_odin_tar_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workdir);
-    let staged = fwtar::prepare_archive(tar_path, &workdir)
+    let staged = fwtar::stage_archive(tar_path, &workdir)
         .map_err(|e| format!("archive staging failed: {e}"))?;
     if staged.is_empty() {
         let _ = std::fs::remove_dir_all(&workdir);
@@ -2217,12 +3052,43 @@ pub fn odin_flash_tar(
 
     // 2. Open the session and dump the device's own PIT (partition lookups).
     let dev = open_and_handshake(target).map_err(|e| e.to_string())?;
-    let (packet_size, legacy) = begin_session_v2(&dev).map_err(|e| e.to_string())?;
-    eprintln!("[flash] session ok, packet_size={packet_size}, legacy={legacy}");
+    let caps = begin_session_v2(&dev).map_err(|e| e.to_string())?;
+    eprintln!(
+        "[flash] session ok, packet_size={} legacy={} compressed={} version={}",
+        caps.packet_size, caps.legacy, caps.compressed, caps.version
+    );
     let pit = dev
         .dump_pit()
         .map_err(|e| format!("PIT dump failed: {e}"))?;
     eprintln!("[flash] device PIT dumped ({} bytes)", pit.len());
+
+    // Device-PIT health gate: a corrupt/overlapping/foreign table must block
+    // before mapping or writing anything. Warnings are surfaced, not fatal.
+    let pit_health = crate::pit::health(&pit);
+    eprintln!("[pit] device PIT: {}", pit_health.summary);
+    for f in pit_health
+        .findings
+        .iter()
+        .filter(|f| f.severity == "warn")
+    {
+        eprintln!("[pit] warning {}: {}", f.code, f.message);
+    }
+    if pit_health.verdict == "fail" {
+        let failures: Vec<String> = pit_health
+            .findings
+            .iter()
+            .filter(|f| f.severity == "fail")
+            .map(|f| format!("{}: {}", f.code, f.message))
+            .collect();
+        let _ = end_session_v2(&dev);
+        let _ = std::fs::remove_dir_all(&workdir);
+        return Err(format!(
+            "device PIT rejected ({} failure(s)): {}",
+            failures.len(),
+            failures.join("; ")
+        )
+        .into());
+    }
 
     // Deeper preflight (before any write): the firmware archive name carries
     // the model (AP_A145M_...); the device PIT header carries the internal
@@ -2277,6 +3143,7 @@ pub fn odin_flash_tar(
                 .collect();
             let models_match = pm_core.starts_with(&am_core) || am_core.starts_with(&pm_core);
             if !models_match {
+                let _ = end_session_v2(&dev);
                 let _ = std::fs::remove_dir_all(&workdir);
                 return Err(format!(
                     "Model mismatch: the firmware archive says '{archive_model}' but the device PIT says '{pit_model}'.                      Refusing to flash - a firmware must only be used on its matching model."
@@ -2291,82 +3158,117 @@ pub fn odin_flash_tar(
         }
     }
 
-    // 3. Map members to PIT partitions (odin4 ordering: BL, AP, CP, CSC,
-    //    then USERDATA; up_param last - its commit poisons the next write).
-    fn member_base(name: &str) -> String {
-        let base = std::path::Path::new(name)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or(name);
-        // Tar members can carry stacked extensions (`boot.img.lz4`,
-        // `system.img.ext4.lz4`). Strip every known image/container suffix so
-        // the PIT lookup sees `boot`/`system`, never `img`/`ext4`.
-        crate::pit::normalize_part_name(base)
-    }
-    let mut mapped: Vec<(String, PathBuf)> = Vec::new();
-    let mut unknown: Vec<String> = Vec::new();
-    for (name, path) in &staged {
-        let base = member_base(name);
-        match find_pit_entry(&pit, &base) {
-            Ok(_) => mapped.push((base, path.clone())),
-            Err(_) => unknown.push(name.clone()),
-        }
-    }
-    if !unknown.is_empty() {
-        if allow_unknown {
-            eprintln!(
-                "[archive] members without a PIT match SKIPPED (--allow-unknown): {unknown:?}"
-            );
-        } else {
+    // 3. Pure planning phase: resolve every member, skip metadata/PIT, check
+    //    capacities, warn on read-only targets, dedup last-wins, order.
+    let plan = match build_archive_plan(&pit, &staged, allow_unknown, skip_size_check()) {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = end_session_v2(&dev);
             let _ = std::fs::remove_dir_all(&workdir);
-            return Err(format!(
-                "archive members with no PIT partition match: {unknown:?} \
-                 (pass --allow-unknown to skip them)"
-            )
-            .into());
+            return Err(e.into());
         }
+    };
+    eprintln!(
+        "[plan] {} partition(s), {} bytes total, {} duplicate(s), {} warning(s)",
+        plan.items.len(),
+        plan.total_bytes,
+        plan.duplicates.len(),
+        plan.warnings.len()
+    );
+    for (i, item) in plan.items.iter().enumerate() {
+        eprintln!(
+            "[plan]   {}. {} <- {} ({} bytes{})",
+            i + 1,
+            item.partition,
+            item.member_name,
+            item.size,
+            if item.lz4_source.is_some() {
+                ", lz4 source kept"
+            } else {
+                ""
+            }
+        );
     }
-    // Ordering: up_param last, USERDATA last-ish, BL/AP/CP/CSC first.
-    mapped.sort_by_key(|(name, _)| {
-        let rank = match name.as_str() {
-            "up_param" => 9,
-            "userdata" => 8,
-            _ => 0,
-        };
-        rank
-    });
+
+    if dry_run_mode() {
+        let _ = end_session_v2(&dev);
+        let plan_json: Vec<serde_json::Value> = plan
+            .items
+            .iter()
+            .map(|i| {
+                json!({
+                    "partition": i.partition,
+                    "member": i.member_name,
+                    "bytes": i.size,
+                    "read_only": i.read_only,
+                    "lz4_passthrough_candidate": i.lz4_source.is_some(),
+                })
+            })
+            .collect();
+        eprintln!("[plan] DRY RUN (ODIN_DRY_RUN=1): no partition was written");
+        let _ = std::fs::remove_dir_all(&workdir);
+        return Ok(json!({
+            "dry_run": true,
+            "written": false,
+            "plan": plan_json,
+            "skipped_metadata": plan.skipped_metadata,
+            "skipped_pit": plan.skipped_pit,
+            "skipped_unknown": plan.skipped_unknown,
+            "duplicates": plan.duplicates,
+            "warnings": plan.warnings,
+            "total_bytes": plan.total_bytes,
+            "super_used_size": plan.super_used_size,
+            "device_pit_verdict": pit_health.verdict,
+            "reboot": reboot,
+        })
+        .to_string());
+    }
 
     // 4. SetTotalBytes ONCE with the grand total (matches odin4 + the
     //    flash_multi flow), then flash every partition in one session.
-    let mut total_bytes = 0u64;
-    for (_, path) in &mapped {
-        total_bytes += std::fs::metadata(path)
-            .map_err(|e| format!("stat {}: {e}", path.display()))?
-            .len();
+    set_total_bytes(&dev, plan.total_bytes).map_err(|e| e.to_string())?;
+    eprintln!(
+        "[flash] set_total_bytes ok ({} bytes total)",
+        plan.total_bytes
+    );
+
+    // DDP super-size check (0x6a/0x00) only on protocol >= 3 bootloaders that
+    // were told a DDP super image with a nonzero used size. Rejection is fatal.
+    if caps.version >= 3 {
+        if let Some(used) = plan.super_used_size {
+            if used > 0 {
+                eprintln!("[flash] DDP super size check (0x6a/0x00): used_size={used}");
+                check_super_size(&dev, used).map_err(|e| {
+                    let _ = std::fs::remove_dir_all(&workdir);
+                    format!("DDP super size check failed: {e}")
+                })?;
+            }
+        }
     }
-    set_total_bytes(&dev, total_bytes).map_err(|e| e.to_string())?;
-    eprintln!("[flash] set_total_bytes ok ({total_bytes} bytes total)");
 
     let mut results = Vec::new();
-    for (idx, (partition, path)) in mapped.iter().enumerate() {
-        let is_large = matches!(partition.as_str(), "super" | "system" | "userdata");
-        let session_last = idx + 1 == mapped.len();
-        let path_str = path.to_string_lossy().to_string();
+    for (idx, item) in plan.items.iter().enumerate() {
+        let is_large = matches!(
+            item.partition.to_ascii_lowercase().as_str(),
+            "super" | "system" | "userdata"
+        );
+        let session_last = idx + 1 == plan.items.len();
+        let path_str = item.prepared.to_string_lossy().to_string();
         let sequences = flash_one_partition_ext(
             &dev,
             &pit,
-            partition,
+            &item.partition,
             &path_str,
-            packet_size,
-            legacy,
+            &caps,
             is_large,
             session_last,
+            item.lz4_source.as_deref(),
         )
         .map_err(|e| {
             let _ = std::fs::remove_dir_all(&workdir);
-            format!("{partition}: {e}")
+            format!("{}: {e}", item.partition)
         })?;
-        results.push((partition.clone(), sequences));
+        results.push((item.partition.clone(), sequences));
     }
 
     // 5. Teardown: end session, then reboot (or stay in download mode for
@@ -2391,10 +3293,14 @@ pub fn odin_flash_tar(
     }
     let _ = std::fs::remove_dir_all(&workdir);
 
-    Ok(serde_json::json!({
+    Ok(json!({
         "flashed": results.iter().map(|(p, s)| json!({"partition": p, "sequences": s})).collect::<Vec<_>>(),
-        "skipped_unknown": unknown,
-        "total_bytes": total_bytes,
+        "skipped_unknown": plan.skipped_unknown,
+        "skipped_metadata": plan.skipped_metadata,
+        "skipped_pit": plan.skipped_pit,
+        "duplicates": plan.duplicates,
+        "warnings": plan.warnings,
+        "total_bytes": plan.total_bytes,
         "reboot": reboot,
     })
     .to_string())
@@ -2613,5 +3519,361 @@ mod tests {
         rsp[4..8].copy_from_slice(&[0xfc, 0xff, 0xff, 0xff]); // ack = -4
         std::env::remove_var("ODIN_STRICT");
         assert!(odin_fail_check(&rsp, "file part", true).is_ok());
+    }
+
+    // --- P0/P1 helpers: header layout, matching, capacity ---
+
+    fn make_named_pit(entries: &[(&str, u32, u32, u32, u32)]) -> Vec<u8> {
+        // (name, attributes, device_type, block_size, block_count)
+        let mut pit = vec![0u8; crate::pit::HEADER_SIZE];
+        pit[0..4].copy_from_slice(&0x12349876u32.to_le_bytes());
+        pit[4..8].copy_from_slice(&(entries.len() as u32).to_le_bytes());
+        for (i, (name, attr, dt, bs, bc)) in entries.iter().enumerate() {
+            let mut e = vec![0u8; crate::pit::ENTRY_SIZE];
+            e[0..4].copy_from_slice(&0u32.to_le_bytes()); // binary_type
+            e[4..8].copy_from_slice(&dt.to_le_bytes());
+            e[8..12].copy_from_slice(&((i as u32) + 1).to_le_bytes());
+            e[12..16].copy_from_slice(&attr.to_le_bytes());
+            e[20..24].copy_from_slice(&bs.to_le_bytes());
+            e[24..28].copy_from_slice(&bc.to_le_bytes());
+            e[36..36 + name.len()].copy_from_slice(name.as_bytes());
+            let fname = format!("{}.img", name.to_lowercase());
+            e[68..68 + fname.len()].copy_from_slice(fname.as_bytes());
+            pit.extend_from_slice(&e);
+        }
+        pit
+    }
+
+    fn staged_file(
+        tmp: &tempfile::TempDir,
+        name: &str,
+        bytes: &[u8],
+    ) -> crate::fwtar::StagedMember {
+        let path = tmp.path().join(name.replace('/', "_"));
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(&path, bytes).unwrap();
+        crate::fwtar::StagedMember {
+            name: name.to_string(),
+            prepared: path,
+            lz4_source: None,
+            size: bytes.len() as u64,
+        }
+    }
+
+    #[test]
+    fn normalized_pit_lookup_is_case_and_suffix_insensitive() {
+        let pit = make_named_pit(&[("BOOTLOADER", 1, 2, 512, 8)]);
+        let (_, dt, id, bs, bc) = find_pit_entry(&pit, "bootloader.img.lz4").unwrap();
+        assert_eq!((dt, id, bs, bc), (2, 1, 512, 8));
+        let entry = resolve_pit_entry(&pit, "BOOTLOADER").unwrap();
+        assert_eq!(entry.name, "BOOTLOADER");
+    }
+
+    #[test]
+    fn capacity_check_blocks_oversized_mmc_and_ufs_images() {
+        let mut e = resolve_pit_entry(
+            &make_named_pit(&[("boot", 1, 2, 512, 8)]),
+            "boot",
+        )
+        .unwrap();
+        assert_eq!(crate::pit::partition_capacity_bytes(&e), 4096);
+        assert!(check_partition_capacity(&e, 4096, false).is_ok());
+        let err = check_partition_capacity(&e, 4097, false).unwrap_err();
+        assert!(err.contains("capacity"), "{err}");
+        // Explicit override.
+        assert!(check_partition_capacity(&e, 4097, true).is_ok());
+        // UFS sector-size table (4096-byte sectors).
+        e.device_type = crate::pit::DEVICE_TYPE_UFS;
+        e.block_size = 4096;
+        assert_eq!(crate::pit::partition_capacity_bytes(&e), 8 * 4096);
+        assert!(check_partition_capacity(&e, 4096 * 8, false).is_ok());
+        assert!(check_partition_capacity(&e, 4096 * 8 + 1, false).is_err());
+        // Non-block-addressed device types are not size-gated.
+        e.device_type = 0x50;
+        assert!(check_partition_capacity(&e, 1 << 30, false).is_ok());
+        // Zero-block partitions skip the check.
+        e.device_type = crate::pit::DEVICE_TYPE_MMC;
+        e.block_count = 0;
+        assert!(!crate::pit::capacity_check_applies(&e));
+        assert!(check_partition_capacity(&e, 1 << 30, false).is_ok());
+    }
+
+    #[test]
+    fn preflight_rejects_oversized_file_before_any_write() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pit = make_named_pit(&[("boot", 1, 2, 512, 8)]);
+        let img = tmp.path().join("boot.img");
+        std::fs::write(&img, vec![0u8; 4097]).unwrap();
+        let err = preflight_partition_write(
+            &pit,
+            "boot",
+            img.to_str().unwrap(),
+        )
+        .unwrap_err();
+        assert!(err.contains("capacity"), "{err}");
+        assert!(preflight_partition_write(&pit, "missing", img.to_str().unwrap()).is_err());
+    }
+
+    // --- P1 planner ---
+
+    #[test]
+    fn planner_skips_metadata_and_pit_members() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pit = make_named_pit(&[("boot", 1, 2, 512, 100)]);
+        let staged = vec![
+            staged_file(&tmp, "meta-data/fota.zip", b"zip"),
+            staged_file(&tmp, "meta-data/super_used_size.txt", b"4096"),
+            staged_file(&tmp, "root.pit", b"pit"),
+            staged_file(&tmp, "boot.img", b"bootdata"),
+        ];
+        let plan = build_archive_plan(&pit, &staged, false, false).unwrap();
+        assert_eq!(plan.items.len(), 1);
+        assert_eq!(plan.items[0].partition, "boot");
+        assert_eq!(plan.skipped_metadata.len(), 2);
+        assert_eq!(plan.skipped_pit, vec!["root.pit".to_string()]);
+        assert!(plan.skipped_unknown.is_empty());
+    }
+
+    #[test]
+    fn planner_duplicates_last_wins_with_warning_and_total() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pit = make_named_pit(&[("boot", 1, 2, 512, 100)]);
+        let staged = vec![
+            staged_file(&tmp, "AP/boot.img", b"old"),
+            staged_file(&tmp, "CSC/boot.img", b"newer-image"),
+        ];
+        let plan = build_archive_plan(&pit, &staged, false, false).unwrap();
+        assert_eq!(plan.items.len(), 1);
+        assert_eq!(plan.items[0].member_name, "CSC/boot.img");
+        assert_eq!(plan.total_bytes, 11);
+        assert_eq!(plan.duplicates.len(), 1);
+        assert!(plan.duplicates[0].contains("AP/boot.img"));
+        assert!(plan.duplicates[0].contains("CSC/boot.img"));
+    }
+
+    #[test]
+    fn planner_orders_up_param_last_and_userdata_before_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pit = make_named_pit(&[
+            ("boot", 1, 2, 512, 100),
+            ("userdata", 1, 2, 512, 100),
+            ("up_param", 1, 2, 512, 100),
+        ]);
+        let staged = vec![
+            staged_file(&tmp, "up_param.img", b"u"),
+            staged_file(&tmp, "userdata.img", b"d"),
+            staged_file(&tmp, "boot.img", b"b"),
+        ];
+        let plan = build_archive_plan(&pit, &staged, false, false).unwrap();
+        let names: Vec<&str> = plan.items.iter().map(|i| i.partition.as_str()).collect();
+        assert_eq!(names, vec!["boot", "userdata", "up_param"]);
+    }
+
+    #[test]
+    fn planner_blocks_unresolved_and_respects_allow_unknown() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pit = make_named_pit(&[("boot", 1, 2, 512, 100)]);
+        let staged = vec![staged_file(&tmp, "mystery.img", b"x")];
+        let err = build_archive_plan(&pit, &staged, false, false).unwrap_err();
+        assert!(err.contains("no PIT partition match"), "{err}");
+        let plan = build_archive_plan(&pit, &staged, true, false).unwrap();
+        assert!(plan.items.is_empty());
+        assert_eq!(plan.skipped_unknown, vec!["mystery.img".to_string()]);
+    }
+
+    #[test]
+    fn planner_warns_on_read_only_targets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pit = make_named_pit(&[("BOOTLOADER", 0, 2, 512, 100)]);
+        let staged = vec![staged_file(&tmp, "bootloader.img.lz4", b"raw")];
+        let plan = build_archive_plan(&pit, &staged, false, false).unwrap();
+        assert_eq!(plan.items.len(), 1);
+        assert_eq!(plan.items[0].partition, "BOOTLOADER");
+        assert!(plan.items[0].read_only);
+        assert!(plan.warnings.iter().any(|w| w.contains("read-only")));
+    }
+
+    #[test]
+    fn planner_blocks_oversized_member_unless_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pit = make_named_pit(&[("boot", 1, 2, 512, 8)]); // 4096 bytes
+        let staged = vec![staged_file(&tmp, "boot.img", &vec![0u8; 4097])];
+        let err = build_archive_plan(&pit, &staged, false, false).unwrap_err();
+        assert!(err.contains("capacity"), "{err}");
+        let plan = build_archive_plan(&pit, &staged, false, true).unwrap();
+        assert_eq!(plan.items.len(), 1);
+    }
+
+    #[test]
+    fn planner_reads_ddp_super_used_size_from_prepared_image() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pit = make_named_pit(&[("super", 1, 2, 512, 100)]);
+        let mut raw = vec![0u8; 0x1004];
+        raw[0x400..0x404].copy_from_slice(&1234u32.to_le_bytes());
+        raw[0x1000..0x1004].copy_from_slice(&0x616C_4467u32.to_le_bytes());
+        let staged = vec![staged_file(&tmp, "super.img", &raw)];
+        let plan = build_archive_plan(&pit, &staged, false, false).unwrap();
+        assert_eq!(plan.super_used_size, Some(1234));
+    }
+
+    // --- P1 compressed transfer capability/selection ---
+
+    fn caps_for(compressed: bool, legacy: bool) -> SessionCaps {
+        SessionCaps {
+            packet_size: if legacy { 131072 } else { 1048576 },
+            legacy,
+            compressed,
+            version: 4,
+        }
+    }
+
+    fn lz4_bytes_of(
+        data: &[u8],
+        block_size: lz4_flex::frame::BlockSize,
+        with_content_size: bool,
+    ) -> Vec<u8> {
+        use lz4_flex::frame::{BlockMode, FrameEncoder, FrameInfo};
+        use std::io::Write;
+        let mut info = FrameInfo::default();
+        info.content_size = with_content_size.then_some(data.len() as u64);
+        info.block_size = block_size;
+        info.block_mode = BlockMode::Independent;
+        info.block_checksums = false;
+        info.content_checksum = false;
+        let mut enc = FrameEncoder::with_frame_info(info, Vec::new());
+        enc.write_all(data).unwrap();
+        enc.finish().unwrap()
+    }
+
+    #[test]
+    fn lz4_passthrough_selected_only_when_device_and_frame_qualify() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = vec![b'A'; 2_621_440]; // 2.5 MiB
+        let bytes = lz4_bytes_of(
+            &data,
+            lz4_flex::frame::BlockSize::Max1MB,
+            true,
+        );
+        let path = tmp.path().join("super.img.lz4");
+        std::fs::write(&path, &bytes).unwrap();
+
+        let ok_caps = caps_for(true, false);
+        let (selected, index) =
+            select_lz4_passthrough(&ok_caps, Some(&path), data.len() as u64).unwrap();
+        assert_eq!(selected, path);
+        assert_eq!(index.content_size, data.len() as u64);
+
+        // Device does not advertise compressed transfer.
+        assert!(select_lz4_passthrough(&caps_for(false, false), Some(&path), data.len() as u64)
+            .is_none());
+        // Legacy framing never uses compressed transfer.
+        assert!(select_lz4_passthrough(&caps_for(true, true), Some(&path), data.len() as u64)
+            .is_none());
+        // No LZ4 source (already uncompressed image).
+        assert!(select_lz4_passthrough(&ok_caps, None, data.len() as u64).is_none());
+        // Prepared image differs from frame content (e.g. sparse-expanded).
+        assert!(select_lz4_passthrough(&ok_caps, Some(&path), data.len() as u64 + 1)
+            .is_none());
+        // Frame block size is not the 1 MiB bootloader-required size.
+        let small = lz4_bytes_of(
+            &data[..65536],
+            lz4_flex::frame::BlockSize::Max64KB,
+            true,
+        );
+        let small_path = tmp.path().join("small.img.lz4");
+        std::fs::write(&small_path, &small).unwrap();
+        assert!(select_lz4_passthrough(&ok_caps, Some(&small_path), 65536).is_none());
+        // Missing content-size field cannot pass through.
+        let no_size = lz4_bytes_of(
+            &data,
+            lz4_flex::frame::BlockSize::Max1MB,
+            false,
+        );
+        let no_size_path = tmp.path().join("nosize.img.lz4");
+        std::fs::write(&no_size_path, &no_size).unwrap();
+        assert!(select_lz4_passthrough(&ok_caps, Some(&no_size_path), data.len() as u64)
+            .is_none());
+    }
+
+    // --- P1 protocol command validation / target resolution ---
+
+    #[test]
+    fn sales_code_requires_three_alnum_and_uppercases() {
+        assert_eq!(normalize_sales_code("xaa").unwrap(), *b"XAA");
+        assert_eq!(normalize_sales_code(" XSG ").unwrap(), *b"XSG");
+        assert_eq!(normalize_sales_code("1a2").unwrap(), *b"1A2");
+        for bad in ["", "XA", "XAA1", "XA-", "X A"] {
+            assert!(normalize_sales_code(bad).is_err(), "{bad:?} must be rejected");
+        }
+    }
+
+    #[test]
+    fn target_loc_parsing_validates_format() {
+        assert_eq!(parse_target_loc("04e8:685d@1:2").unwrap(), (0x04e8, 1, 2));
+        assert!(parse_target_loc("04e8:685d").is_err());
+        assert!(parse_target_loc("04e8:685d@1").is_err());
+        assert!(parse_target_loc("04e8:685d@x:2").is_err());
+        assert!(parse_target_loc("04e8:685d@1:y").is_err());
+    }
+
+    fn fake_usb_dev(
+        bus: u8,
+        address: u8,
+        port: &str,
+        configured: bool,
+    ) -> crate::config::DeviceInfo {
+        crate::config::DeviceInfo {
+            vid: 0x04e8,
+            pid: 0x685d,
+            bus,
+            address,
+            product: None,
+            manufacturer: None,
+            serial: None,
+            open_error: None,
+            interfaces: if configured {
+                vec![crate::config::InterfaceInfo {
+                    number: 0,
+                    class: 10,
+                    subclass: 0,
+                    protocol: 0,
+                    endpoints: vec![],
+                }]
+            } else {
+                vec![]
+            },
+            is_samsung: true,
+            configs: 1,
+            active_config: 1,
+            device_class: 0,
+            bcd_usb: 0x200,
+            bcd_device: 0,
+            device_speed: 3,
+            port_numbers: port.to_string(),
+            max_packet_size0: 64,
+            mode: "samsung-odin".to_string(),
+        }
+    }
+
+    #[test]
+    fn locate_device_prefers_port_path_and_configured_entry() {
+        let devices = vec![
+            fake_usb_dev(1, 5, "1-3", true),
+            fake_usb_dev(1, 7, "1-2", false),
+            fake_usb_dev(1, 8, "1-2", true),
+        ];
+        // Captured port path wins even when the original bus:addr now belongs
+        // to another device on a different port.
+        let found = locate_device(&devices, 0x04e8, 1, 5, Some("1-2")).unwrap();
+        assert_eq!(found.address, 8, "prefer configured entry on matching port");
+        // With no port path (first open), exact bus:addr is used.
+        let found = locate_device(&devices, 0x04e8, 1, 5, None).unwrap();
+        assert_eq!(found.address, 5);
+        // Fallback to exact match when the port path no longer exists.
+        let found = locate_device(&devices, 0x04e8, 1, 5, Some("9-9")).unwrap();
+        assert_eq!(found.address, 5);
+        assert!(locate_device(&devices, 0x04e8, 1, 99, Some("9-9")).is_none());
     }
 }
