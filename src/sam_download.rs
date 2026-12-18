@@ -1283,7 +1283,7 @@ fn request_file_flash_compressed(dev: &Device) -> OdinResult<()> {
 
 /// Validate a CSC / sales code: exactly three ASCII alphanumerics, returned
 /// uppercased. The bootloader takes the three characters as three u32s.
-fn normalize_sales_code(code: &str) -> std::result::Result<[u8; 3], String> {
+pub(crate) fn normalize_sales_code(code: &str) -> std::result::Result<[u8; 3], String> {
     let trimmed = code.trim();
     let bytes = trimmed.as_bytes();
     if bytes.len() != 3 || !bytes.iter().all(|b| b.is_ascii_alphanumeric()) {
@@ -2234,6 +2234,144 @@ pub fn odin_send_pit_opts(
         "verified": verified,
         "backup": backup_path,
         "model": new_health.stats.model,
+    })
+    .to_string())
+}
+
+/// Refuse an unconfirmed Odin protocol mutation before USB is touched.
+fn require_odin_confirmation(operation: &str, i_understand: bool, dry_run: bool) -> Result<()> {
+    if !i_understand && !dry_run {
+        return Err(BridgeError::InvalidArgument(format!(
+            "refusing to {operation} without --i-understand. Re-run with --i-understand, \
+             or --dry-run to validate without touching the device"
+        )));
+    }
+    Ok(())
+}
+
+/// Finish a protocol-only Odin session. EndSession is best-effort: the
+/// command itself already succeeded and a wedged close must not turn that
+/// into a false failure.
+fn finish_odin_session(dev: &Device) {
+    if let Err(e) = end_session_v2(dev) {
+        eprintln!("[odin] end_session warning (non-fatal): {e}");
+    }
+}
+
+/// Hardware-erase the userdata partition (0x64/0x07) in its own session.
+///
+/// Destructive: requires `i_understand` unless `dry_run`, which validates
+/// and reports the plan without opening USB.
+pub fn odin_erase_userdata(target: &str, i_understand: bool, dry_run: bool) -> Result<String> {
+    require_odin_confirmation("erase userdata", i_understand, dry_run)?;
+    if dry_run {
+        return Ok(json!({
+            "dry_run": true,
+            "erased": false,
+            "command": "erase-userdata",
+        })
+        .to_string());
+    }
+    eprintln!("[odin] erase userdata (0x64/0x07)");
+    let dev = open_and_handshake(target).map_err(|e| e.to_string())?;
+    begin_session_v2(&dev).map_err(|e| e.to_string())?;
+    let sectors = nand_erase(&dev).map_err(|e| e.to_string())?;
+    finish_odin_session(&dev);
+    Ok(json!({
+        "dry_run": false,
+        "erased": true,
+        "sectors": sectors,
+    })
+    .to_string())
+}
+
+/// Enable T-Flash redirection (0x64/0x08) in its own session.
+///
+/// Safety-relevant: T-Flash can relax partition size checks, so the GUI asks
+/// for confirmation before invoking this. `dry_run` reports the plan without
+/// opening USB.
+pub fn odin_t_flash(target: &str, dry_run: bool) -> Result<String> {
+    if dry_run {
+        return Ok(json!({
+            "dry_run": true,
+            "t_flash": false,
+            "would_enable": true,
+            "command": "t-flash",
+        })
+        .to_string());
+    }
+    eprintln!("[odin] enable T-Flash (0x64/0x08)");
+    let dev = open_and_handshake(target).map_err(|e| e.to_string())?;
+    begin_session_v2(&dev).map_err(|e| e.to_string())?;
+    enable_t_flash(&dev).map_err(|e| e.to_string())?;
+    finish_odin_session(&dev);
+    Ok(json!({
+        "dry_run": false,
+        "t_flash": true,
+    })
+    .to_string())
+}
+
+/// Set the device CSC / sales code (0x64/0x09) in its own session.
+///
+/// The code is validated (exactly three ASCII alphanumerics) before USB is
+/// opened; the write itself requires `i_understand` unless `dry_run`.
+pub fn odin_set_sales_code(
+    target: &str,
+    code: &str,
+    i_understand: bool,
+    dry_run: bool,
+) -> Result<String> {
+    let normalized = normalize_sales_code(code).map_err(BridgeError::InvalidArgument)?;
+    let code = String::from_utf8_lossy(&normalized).to_string();
+    require_odin_confirmation("set the sales code", i_understand, dry_run)?;
+    if dry_run {
+        return Ok(json!({
+            "dry_run": true,
+            "written": false,
+            "sales_code": code,
+            "command": "sales-code",
+        })
+        .to_string());
+    }
+    eprintln!("[odin] set sales code {code} (0x64/0x09)");
+    let dev = open_and_handshake(target).map_err(|e| e.to_string())?;
+    begin_session_v2(&dev).map_err(|e| e.to_string())?;
+    set_sales_code(&dev, &code).map_err(|e| e.to_string())?;
+    finish_odin_session(&dev);
+    Ok(json!({
+        "dry_run": false,
+        "written": true,
+        "sales_code": code,
+    })
+    .to_string())
+}
+
+/// Reboot the device back into download mode (0x67/0x02).
+///
+/// The session terminates on the wire as part of the command; `dry_run`
+/// validates the target and reports the plan without opening USB.
+pub fn odin_reboot_download(target: &str, dry_run: bool) -> Result<String> {
+    if target.trim().is_empty() {
+        return Err(BridgeError::InvalidArgument(
+            "odin_reboot_download requires an explicit target".to_string(),
+        ));
+    }
+    if dry_run {
+        return Ok(json!({
+            "dry_run": true,
+            "reboot_download": false,
+            "command": "reboot-download",
+        })
+        .to_string());
+    }
+    eprintln!("[odin] reboot to download mode (0x67/0x02)");
+    let dev = open_and_handshake(target).map_err(|e| e.to_string())?;
+    begin_session_v2(&dev).map_err(|e| e.to_string())?;
+    reboot_to_download(&dev).map_err(|e| e.to_string())?;
+    Ok(json!({
+        "dry_run": false,
+        "reboot_download": true,
     })
     .to_string())
 }
@@ -3969,5 +4107,49 @@ mod tests {
         let found = locate_device(&devices, 0x04e8, 1, 5, Some("9-9")).unwrap();
         assert_eq!(found.address, 5);
         assert!(locate_device(&devices, 0x04e8, 1, 99, Some("9-9")).is_none());
+    }
+
+    #[test]
+    fn protocol_commands_refuse_without_confirmation_before_usb() {
+        // A bogus target proves validation runs before any USB access.
+        let err = odin_erase_userdata("bogus-target", false, false).unwrap_err();
+        assert!(err.to_string().contains("--i-understand"), "{err}");
+
+        let err = odin_set_sales_code("bogus-target", "XAA", false, false).unwrap_err();
+        assert!(err.to_string().contains("--i-understand"), "{err}");
+    }
+
+    #[test]
+    fn protocol_commands_validate_sales_code_before_usb() {
+        for bad in ["", "XA", "XAA1", "X-A"] {
+            let err = odin_set_sales_code("bogus-target", bad, true, false).unwrap_err();
+            assert!(err.to_string().contains("3 ASCII alphanumeric"), "{bad:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn protocol_dry_runs_validate_without_touching_usb() {
+        let v: serde_json::Value =
+            serde_json::from_str(&odin_erase_userdata("bogus-target", false, true).unwrap()).unwrap();
+        assert_eq!(v["dry_run"], true);
+        assert_eq!(v["erased"], false);
+
+        let v: serde_json::Value =
+            serde_json::from_str(&odin_t_flash("bogus-target", true).unwrap()).unwrap();
+        assert_eq!(v["dry_run"], true);
+        assert_eq!(v["t_flash"], false);
+
+        let v: serde_json::Value =
+            serde_json::from_str(&odin_set_sales_code("bogus-target", "xaa", false, true).unwrap()).unwrap();
+        assert_eq!(v["sales_code"], "XAA");
+        assert_eq!(v["written"], false);
+
+        let v: serde_json::Value =
+            serde_json::from_str(&odin_reboot_download("bogus-target", true).unwrap()).unwrap();
+        assert_eq!(v["dry_run"], true);
+        assert_eq!(v["reboot_download"], false);
+
+        let err = odin_reboot_download("", false).unwrap_err();
+        assert!(err.to_string().contains("explicit target"), "{err}");
     }
 }
