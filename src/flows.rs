@@ -4594,14 +4594,14 @@ pub fn flow_odin_check_tar(tar_path: &str, out: &mut Vec<String>) -> Result<()> 
     out.push(format!("  Archive: {tar}"));
     let workdir = std::env::temp_dir().join(format!("fp_check_tar_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workdir);
-    match crate::fwtar::prepare_archive(&tar, &workdir) {
+    match crate::fwtar::prepare_archive_members(&tar, &workdir) {
         Ok(staged) => {
             out.push(format!(
                 "  md5 trailer: OK, staged {} member(s)",
                 staged.len()
             ));
-            for (name, _) in staged.iter().take(20) {
-                out.push(format!("    - {name}"));
+            for m in staged.iter().take(20) {
+                out.push(format!("    - {}", m.name));
             }
         }
         Err(e) => out.push(format!("  archive INVALID: {e}")),
@@ -8325,7 +8325,7 @@ pub fn flow_odin_preflight(out: &mut Vec<String>) -> Result<()> {
     } else {
         out.push(format!("  1. Archive: {tar}"));
         let workdir = std::env::temp_dir().join(format!("fp_preflight_{}", std::process::id()));
-        match crate::fwtar::prepare_archive(&tar, &workdir) {
+        match crate::fwtar::prepare_archive_members(&tar, &workdir) {
             Ok(staged) => out.push(format!("     md5 + extract: OK ({} members)", staged.len())),
             Err(e) => {
                 out.push(format!("     ARCHIVE INVALID: {e}"));
