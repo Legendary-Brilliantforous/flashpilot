@@ -2882,6 +2882,31 @@ fn is_pit_member(name: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Parse `meta-data/super_used_size.txt` when present: a decimal sector
+/// count used as the dynamic-partition fallback when the raw `super` image
+/// carries no DDP geometry header. Returns `Ok(None)` for other members.
+fn metadata_super_used_size(
+    member: &crate::fwtar::StagedMember,
+) -> std::result::Result<Option<u32>, String> {
+    let basename = std::path::Path::new(&member.name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    if !is_metadata_member(&member.name) || !basename.eq_ignore_ascii_case("super_used_size.txt") {
+        return Ok(None);
+    }
+    let raw = std::fs::read_to_string(&member.prepared)
+        .map_err(|e| format!("cannot read {}: {e}", member.name))?;
+    let text = raw.trim();
+    let value: u32 = text.parse().map_err(|e| {
+        format!(
+            "invalid {} value {text:?}: {e}",
+            member.name
+        )
+    })?;
+    Ok((value > 0).then_some(value))
+}
+
 /// One resolved, validated archive member ready to flash.
 #[derive(Debug, Clone)]
 struct PlannedFlash {
@@ -2925,8 +2950,20 @@ fn build_archive_plan(
 ) -> std::result::Result<ArchiveFlashPlan, String> {
     let mut plan = ArchiveFlashPlan::default();
     let mut blocking: Vec<String> = Vec::new();
+    let mut metadata_super_value: Option<u32> = None;
     for member in staged {
         if is_metadata_member(&member.name) {
+            match metadata_super_used_size(member) {
+                Ok(Some(value)) => {
+                    eprintln!(
+                        "[archive] {}: super_used_size metadata = {value}",
+                        member.name
+                    );
+                    metadata_super_value = Some(value);
+                }
+                Ok(None) => {}
+                Err(e) => blocking.push(format!("{}: {e}", member.name)),
+            }
             eprintln!("[archive] skipping metadata member: {}", member.name);
             plan.skipped_metadata.push(member.name.clone());
             continue;
@@ -3009,12 +3046,23 @@ fn build_archive_plan(
         }
     });
     plan.total_bytes = plan.items.iter().map(|i| i.size).sum();
-    plan.super_used_size = plan
+    let embedded = plan
         .items
         .iter()
         .find(|i| i.partition.eq_ignore_ascii_case("super"))
         .and_then(|i| crate::fwtar::super_used_size_from_raw(&i.prepared))
         .filter(|v| *v > 0);
+    plan.super_used_size = match (embedded, metadata_super_value) {
+        (Some(value), _) => {
+            eprintln!("[plan] super_used_size={value} (embedded DDP header)");
+            Some(value)
+        }
+        (None, Some(value)) => {
+            eprintln!("[plan] super_used_size={value} (metadata fallback)");
+            Some(value)
+        }
+        (None, None) => None,
+    };
     Ok(plan)
 }
 
@@ -3716,6 +3764,52 @@ mod tests {
         let staged = vec![staged_file(&tmp, "super.img", &raw)];
         let plan = build_archive_plan(&pit, &staged, false, false).unwrap();
         assert_eq!(plan.super_used_size, Some(1234));
+    }
+
+    #[test]
+    fn planner_uses_metadata_super_used_size_as_fallback_and_skips_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pit = make_named_pit(&[("super", 1, 2, 512, 100)]);
+        // A plain image with no DDP geometry magic at 0x1000.
+        let raw = vec![0u8; 0x1004];
+        let staged = vec![
+            staged_file(&tmp, "super.img", &raw),
+            staged_file(&tmp, "meta-data/super_used_size.txt", b"4321\n"),
+        ];
+        let plan = build_archive_plan(&pit, &staged, false, false).unwrap();
+        assert_eq!(plan.super_used_size, Some(4321));
+        assert_eq!(plan.items.len(), 1);
+        assert!(plan
+            .skipped_metadata
+            .iter()
+            .any(|n| n == "meta-data/super_used_size.txt"));
+    }
+
+    #[test]
+    fn planner_prefers_embedded_ddp_size_over_metadata() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pit = make_named_pit(&[("super", 1, 2, 512, 100)]);
+        let mut raw = vec![0u8; 0x1004];
+        raw[0x400..0x404].copy_from_slice(&1234u32.to_le_bytes());
+        raw[0x1000..0x1004].copy_from_slice(&0x616C_4467u32.to_le_bytes());
+        let staged = vec![
+            staged_file(&tmp, "super.img", &raw),
+            staged_file(&tmp, "meta-data/super_used_size.txt", b"4321"),
+        ];
+        let plan = build_archive_plan(&pit, &staged, false, false).unwrap();
+        assert_eq!(plan.super_used_size, Some(1234));
+    }
+
+    #[test]
+    fn planner_blocks_malformed_metadata_super_used_size() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pit = make_named_pit(&[("boot", 1, 2, 512, 100)]);
+        let staged = vec![
+            staged_file(&tmp, "boot.img", b"boot"),
+            staged_file(&tmp, "meta-data/super_used_size.txt", b"not-a-number"),
+        ];
+        let err = build_archive_plan(&pit, &staged, false, false).unwrap_err();
+        assert!(err.contains("super_used_size.txt"), "{err}");
     }
 
     // --- P1 compressed transfer capability/selection ---
