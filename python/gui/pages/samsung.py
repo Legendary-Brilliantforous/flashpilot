@@ -600,10 +600,17 @@ class SamsungPageMixin:
         sc_row.addWidget(self.sales_code_edit, 1)
         sc_run = _adv_run(
             "odin_sales_code", "Apply",
-            "Change the CSC / sales code on the device (needs a matching CSC archive)"
+            "Change the CSC / sales code on the device via ADB (needs a matching CSC archive)"
         )
         sc_run.setMinimumWidth(64)
         sc_row.addWidget(sc_run)
+        sc_odin_run = _adv_run(
+            "odin_set_sales_code", "Apply (Download)",
+            "Set the 3-character CSC / sales code over the native Odin protocol "
+            "(Download mode; requires confirmation)"
+        )
+        sc_odin_run.setMinimumWidth(112)
+        sc_row.addWidget(sc_odin_run)
         a_lay.addLayout(sc_row)
 
         # multi-partition specs -> one row
@@ -664,3 +671,32 @@ class SamsungPageMixin:
         vb_run.setMinimumWidth(64)
         vb_row.addWidget(vb_run)
         a_lay.addLayout(vb_row)
+
+        # protocol-only Download-mode operations
+        ops_row = QHBoxLayout()
+        ops_label = QLabel(self.tr("Odin ops"))
+        ops_label.setStyleSheet(f"color: {C['accent_hi']}; font-weight: 800; min-width: 70px; font-size: 11px;")
+        ops_row.addWidget(ops_label)
+        tflash_run = _adv_run(
+            "odin_t_flash", "T-Flash",
+            "Enable T-Flash redirection over the native Odin protocol "
+            "(Download mode; requires confirmation)"
+        )
+        tflash_run.setMinimumWidth(64)
+        ops_row.addWidget(tflash_run)
+        reboot_dl_run = _adv_run(
+            "odin_reboot_download", "Reboot Download",
+            "Reboot the device back into download mode over the native Odin protocol"
+        )
+        reboot_dl_run.setMinimumWidth(64)
+        ops_row.addWidget(reboot_dl_run)
+        erase_userdata_run = _adv_run(
+            "odin_erase_userdata", "Erase Userdata",
+            "DESTRUCTIVE: hardware-erase the userdata partition over the native "
+            "Odin protocol. Wipes all user data; type ERASE to confirm."
+        )
+        erase_userdata_run.setStyleSheet(_btn_danger())
+        erase_userdata_run.setMinimumWidth(64)
+        ops_row.addWidget(erase_userdata_run)
+        ops_row.addStretch(1)
+        a_lay.addLayout(ops_row)
