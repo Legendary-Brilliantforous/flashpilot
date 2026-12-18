@@ -8,6 +8,7 @@
 //!   chunk types: RAW(0xCAC1), FILL(0xCAC2), DONT_CARE(0xCAC3), CRC32(0xCAC4)
 
 use crate::error::{BridgeError, Result};
+use std::io::{self, Read, Write};
 
 pub const SPARSE_MAGIC: u32 = 0xED26FF3A;
 const CT_RAW: u16 = 0xCAC1;
@@ -22,91 +23,176 @@ pub fn is_sparse(data: &[u8]) -> bool {
 
 /// Expand a sparse image in memory to the raw output image.
 pub fn expand(data: &[u8]) -> Result<Vec<u8>> {
-    if !is_sparse(data) {
+    let mut input = data;
+    let mut out = Vec::new();
+    expand_reader(&mut input, &mut out)?;
+    Ok(out)
+}
+
+const COPY_BUF: usize = 64 * 1024;
+
+fn sparse_truncated(what: &str) -> BridgeError {
+    BridgeError::InvalidArgument(format!("sparse {what} truncated"))
+}
+
+fn read_exact_sparse<R: Read>(src: &mut R, buf: &mut [u8], what: &str) -> Result<()> {
+    src.read_exact(buf).map_err(|e| {
+        if e.kind() == io::ErrorKind::UnexpectedEof {
+            sparse_truncated(what)
+        } else {
+            BridgeError::Io(format!("read sparse {what}: {e}"))
+        }
+    })
+}
+
+fn skip_exact<R: Read>(src: &mut R, mut remaining: u64, what: &str) -> Result<()> {
+    let mut buf = [0u8; COPY_BUF];
+    while remaining > 0 {
+        let want = remaining.min(buf.len() as u64) as usize;
+        read_exact_sparse(src, &mut buf[..want], what)?;
+        remaining -= want as u64;
+    }
+    Ok(())
+}
+
+fn copy_exact<R: Read, W: Write>(
+    src: &mut R,
+    dst: &mut W,
+    mut remaining: u64,
+    what: &str,
+) -> Result<()> {
+    let mut buf = [0u8; COPY_BUF];
+    while remaining > 0 {
+        let want = remaining.min(buf.len() as u64) as usize;
+        read_exact_sparse(src, &mut buf[..want], what)?;
+        dst.write_all(&buf[..want])
+            .map_err(|e| BridgeError::Io(format!("write sparse {what}: {e}")))?;
+        remaining -= want as u64;
+    }
+    Ok(())
+}
+
+fn write_zeros<W: Write>(dst: &mut W, mut remaining: u64) -> Result<()> {
+    let zeros = [0u8; COPY_BUF];
+    while remaining > 0 {
+        let n = remaining.min(zeros.len() as u64) as usize;
+        dst.write_all(&zeros[..n])
+            .map_err(|e| BridgeError::Io(format!("write sparse DONT_CARE: {e}")))?;
+        remaining -= n as u64;
+    }
+    Ok(())
+}
+
+fn write_fill<W: Write>(dst: &mut W, fill: &[u8; 4], mut remaining: u64) -> Result<()> {
+    let mut buf = [0u8; COPY_BUF];
+    for (i, b) in buf.iter_mut().enumerate() {
+        *b = fill[i % 4];
+    }
+    while remaining > 0 {
+        let n = remaining.min(buf.len() as u64) as usize;
+        dst.write_all(&buf[..n])
+            .map_err(|e| BridgeError::Io(format!("write sparse FILL: {e}")))?;
+        remaining -= n as u64;
+    }
+    Ok(())
+}
+
+/// Streaming sparse-image expansion: reads the sparse stream chunk by chunk
+/// and writes the raw image to `dst` without ever materialising the whole
+/// expanded image in memory. Validates every chunk/header bound before
+/// writing that chunk's bytes.
+pub fn expand_reader<R: Read, W: Write>(mut src: R, dst: &mut W) -> Result<()> {
+    let mut header = [0u8; 28];
+    read_exact_sparse(&mut src, &mut header, "header")?;
+    let magic = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
+    if magic != SPARSE_MAGIC {
         return Err(BridgeError::InvalidArgument("not a sparse image".into()));
     }
-    let hexword = |off: usize| -> Result<u32> {
-        data.get(off..off + 4)
-            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-            .ok_or_else(|| BridgeError::InvalidArgument("sparse header truncated".into()))
-    };
-    let hw = |off: usize| -> Result<u16> {
-        data.get(off..off + 2)
-            .map(|b| u16::from_le_bytes([b[0], b[1]]))
-            .ok_or_else(|| BridgeError::InvalidArgument("sparse header truncated".into()))
-    };
-
-    let file_hdr_sz = hw(8)? as usize;
-    let chunk_hdr_sz = hw(10)? as usize;
-    let blk_sz = hexword(12)? as usize;
-    let total_chunks = hexword(20)? as usize;
-
+    let hw = |off: usize| u16::from_le_bytes([header[off], header[off + 1]]);
+    let file_hdr_sz = hw(8) as usize;
+    let chunk_hdr_sz = hw(10) as usize;
+    let blk_sz = u32::from_le_bytes([header[12], header[13], header[14], header[15]]) as usize;
+    let total_chunks = u32::from_le_bytes([header[20], header[21], header[22], header[23]]);
     if blk_sz == 0 || blk_sz > (1 << 26) {
         return Err(BridgeError::InvalidArgument(
             "insane sparse block size".into(),
         ));
     }
-
-    let mut out: Vec<u8> = Vec::new();
-    let mut off = file_hdr_sz;
+    if file_hdr_sz < header.len() || chunk_hdr_sz < 12 {
+        return Err(BridgeError::InvalidArgument(
+            "invalid sparse header sizes".into(),
+        ));
+    }
+    if file_hdr_sz > header.len() {
+        skip_exact(&mut src, (file_hdr_sz - header.len()) as u64, "header")?;
+    }
+    let mut chunk_hdr = vec![0u8; chunk_hdr_sz];
     for _ in 0..total_chunks {
-        if off + chunk_hdr_sz > data.len() {
-            return Err(BridgeError::InvalidArgument(
-                "sparse chunk truncated".into(),
-            ));
-        }
-        let ctype = hw(off)?;
-        let chunk_sz = hexword(off + 4)? as usize; // blocks this chunk produces
-        let total_sz = hexword(off + 8)? as usize; // bytes this chunk occupies on disk
-        let payload = off + chunk_hdr_sz;
-        let next = off + total_sz;
-        if next > data.len() {
+        read_exact_sparse(&mut src, &mut chunk_hdr, "chunk")?;
+        let ctype = u16::from_le_bytes([chunk_hdr[0], chunk_hdr[1]]);
+        let chunk_sz =
+            u32::from_le_bytes([chunk_hdr[4], chunk_hdr[5], chunk_hdr[6], chunk_hdr[7]]) as u64;
+        let total_sz =
+            u32::from_le_bytes([chunk_hdr[8], chunk_hdr[9], chunk_hdr[10], chunk_hdr[11]])
+                as u64;
+        if total_sz < chunk_hdr_sz as u64 {
             return Err(BridgeError::InvalidArgument("sparse chunk overrun".into()));
         }
+        let payload_len = total_sz - chunk_hdr_sz as u64;
+        let out_len = chunk_sz
+            .checked_mul(blk_sz as u64)
+            .ok_or_else(|| BridgeError::InvalidArgument("sparse chunk size overflow".into()))?;
         match ctype {
             CT_RAW => {
-                let n = chunk_sz * blk_sz;
-                if payload + n > data.len() {
+                if payload_len < out_len {
                     return Err(BridgeError::InvalidArgument("sparse RAW overrun".into()));
                 }
-                out.extend_from_slice(&data[payload..payload + n]);
+                copy_exact(&mut src, dst, out_len, "RAW")?;
+                skip_exact(&mut src, payload_len - out_len, "RAW")?;
             }
             CT_FILL => {
-                if payload + 4 > data.len() {
+                if payload_len < 4 {
                     return Err(BridgeError::InvalidArgument("sparse FILL overrun".into()));
                 }
-                let fill = &data[payload..payload + 4];
-                let n = chunk_sz * blk_sz;
-                let mut buf = Vec::with_capacity(n);
-                while buf.len() < n {
-                    buf.extend_from_slice(fill);
-                }
-                buf.truncate(n);
-                out.extend_from_slice(&buf);
+                let mut fill = [0u8; 4];
+                read_exact_sparse(&mut src, &mut fill, "FILL")?;
+                write_fill(dst, &fill, out_len)?;
+                skip_exact(&mut src, payload_len - 4, "FILL")?;
             }
             CT_DONT_CARE => {
-                out.resize(out.len() + chunk_sz * blk_sz, 0);
+                write_zeros(dst, out_len)?;
+                skip_exact(&mut src, payload_len, "DONT_CARE")?;
             }
-            CT_CRC32 => {}
+            CT_CRC32 => {
+                skip_exact(&mut src, payload_len, "CRC32")?;
+            }
             other => {
                 return Err(BridgeError::InvalidArgument(format!(
                     "unknown sparse chunk type 0x{other:04x}"
                 )));
             }
         }
-        off = next;
     }
-    Ok(out)
+    Ok(())
 }
 
-/// Expand sparse file → raw file (out file removed on failure).
+/// Expand sparse file → raw file, streaming chunk by chunk. The output file
+/// is removed if validation or I/O fails part-way through.
 pub fn expand_file(src: &str, dst: &str) -> Result<()> {
-    let data = std::fs::read(src).map_err(|e| BridgeError::Io(format!("read {src}: {e}")))?;
-    if !is_sparse(&data) {
-        return Err(BridgeError::InvalidArgument(format!("{src}: not sparse")));
+    let input = std::fs::File::open(src).map_err(|e| BridgeError::Io(format!("read {src}: {e}")))?;
+    let output =
+        std::fs::File::create(dst).map_err(|e| BridgeError::Io(format!("write {dst}: {e}")))?;
+    let result = {
+        let mut reader = io::BufReader::new(input);
+        let mut writer = io::BufWriter::new(output);
+        let r = expand_reader(&mut reader, &mut writer)
+            .and_then(|_| writer.flush().map_err(|e| BridgeError::Io(format!("write {dst}: {e}"))));
+        r
+    };
+    if result.is_err() {
+        let _ = std::fs::remove_file(dst);
     }
-    let raw = expand(&data)?;
-    std::fs::write(dst, &raw).map_err(|e| BridgeError::Io(format!("write {dst}: {e}")))
+    result
 }
 
 #[cfg(test)]
@@ -161,5 +247,58 @@ mod tests {
     fn rejects_non_sparse() {
         assert!(expand(b"not sparse").is_err());
         assert!(!is_sparse(b"not sparse"));
+    }
+
+    #[test]
+    fn streaming_expand_file_matches_in_memory_and_cleans_up_on_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let good = sparse_fixture();
+        let src = tmp.path().join("sparse.img");
+        let dst = tmp.path().join("raw.img");
+        std::fs::write(&src, &good).unwrap();
+        expand_file(src.to_str().unwrap(), dst.to_str().unwrap()).unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), expand(&good).unwrap());
+
+        // A truncated chunk must fail and must not leave a partial output.
+        let bad = tmp.path().join("bad.img");
+        let bad_dst = tmp.path().join("bad.raw");
+        std::fs::write(&bad, &good[..good.len() - 10]).unwrap();
+        assert!(expand_file(bad.to_str().unwrap(), bad_dst.to_str().unwrap()).is_err());
+        assert!(!bad_dst.exists(), "partial sparse output was left behind");
+    }
+
+    #[test]
+    fn streaming_expand_handles_large_fill_and_holes() {
+        // A 4 MiB DONT_CARE + FILL image would be wasteful to assert in the
+        // old in-memory path; the streaming path writes it in fixed chunks.
+        let mut d = Vec::new();
+        let blocks = 1024u32;
+        let blk_sz = 4096u32;
+        d.extend_from_slice(&SPARSE_MAGIC.to_le_bytes());
+        d.extend_from_slice(&1u16.to_le_bytes());
+        d.extend_from_slice(&0u16.to_le_bytes());
+        d.extend_from_slice(&28u16.to_le_bytes());
+        d.extend_from_slice(&12u16.to_le_bytes());
+        d.extend_from_slice(&blk_sz.to_le_bytes());
+        d.extend_from_slice(&(blocks * 2).to_le_bytes());
+        d.extend_from_slice(&2u32.to_le_bytes());
+        d.extend_from_slice(&0u32.to_le_bytes());
+        // DONT_CARE: 4 MiB of zeros.
+        d.extend_from_slice(&CT_DONT_CARE.to_le_bytes());
+        d.extend_from_slice(&0u16.to_le_bytes());
+        d.extend_from_slice(&blocks.to_le_bytes());
+        d.extend_from_slice(&12u32.to_le_bytes());
+        // FILL: 4 MiB of 0xA5A5A5A5.
+        d.extend_from_slice(&CT_FILL.to_le_bytes());
+        d.extend_from_slice(&0u16.to_le_bytes());
+        d.extend_from_slice(&blocks.to_le_bytes());
+        d.extend_from_slice(&16u32.to_le_bytes());
+        d.extend_from_slice(&0xA5A5A5A5u32.to_le_bytes());
+        let mut r = d.as_slice();
+        let mut out = Vec::new();
+        expand_reader(&mut r, &mut out).unwrap();
+        assert_eq!(out.len(), 8 * 1024 * 1024);
+        assert!(out[..4 * 1024 * 1024].iter().all(|&b| b == 0));
+        assert!(out[4 * 1024 * 1024..].iter().all(|&b| b == 0xA5));
     }
 }
