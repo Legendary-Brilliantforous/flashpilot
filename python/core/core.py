@@ -237,6 +237,10 @@ _flow_objs["odin_pit_tools"] = _RustFlow("odin_pit_tools", "PIT tools (dump/comp
 _flow_objs["odin_flash_partition"] = _RustFlow("odin_flash_partition", "Flash single partition (raw)")
 _flow_objs["odin_flash_multi"] = _RustFlow("odin_flash_multi", "Flash multiple partitions (native Odin)")
 _flow_objs["odin_send_pit"] = _RustFlow("odin_send_pit", "Send PIT to device (repartition)")
+_flow_objs["odin_erase_userdata"] = _RustFlow("odin_erase_userdata", "Erase userdata (factory reset)")
+_flow_objs["odin_t_flash"] = _RustFlow("odin_t_flash", "Enable T-Flash redirection")
+_flow_objs["odin_set_sales_code"] = _RustFlow("odin_set_sales_code", "Set sales code via Odin (CSC)")
+_flow_objs["odin_reboot_download"] = _RustFlow("odin_reboot_download", "Reboot to download mode (Odin)")
 _flow_objs["odin_vbmeta"] = _RustFlow("odin_vbmeta", "VBMETA / AVB signature control")
 _flow_objs["drk_repair"] = _RustFlow("drk_repair", "DRK repair (BL+CP reflash guide)")
 _flow_objs["reboot_normal"] = _RustFlow("reboot_normal", "reboot normally")
@@ -348,7 +352,7 @@ JOBS = {
     "Flash Firmware": {
         "ADB": ["odin_preflight", "odin_advanced_flash", "odin_flash_tar", "odin_check_tar", "odin_efs_backup", "odin_efs_restore", "odin_sales_code", "odin_flash_tar", "odin_check_tar", "odin_sales_code", "odin_efs_backup", "odin_efs_restore"],
         "MTP": ["odin_preflight", "odin_advanced_flash", "odin_flash_tar", "odin_check_tar", "odin_list_devices", "odin_list_devices"],
-        "Download mode": ["odin_preflight", "odin_advanced_flash", "odin_flash_tar", "odin_check_tar", "odin_list_devices", "odin_pit_tools", "odin_flash_partition", "odin_flash_multi", "odin_send_pit", "odin_vbmeta", "drk_repair", "reboot_normal", "drk_repair", "odin_pit_tools", "odin_flash_partition", "odin_flash_multi", "odin_send_pit", "odin_preflight"],
+        "Download mode": ["odin_preflight", "odin_advanced_flash", "odin_flash_tar", "odin_check_tar", "odin_list_devices", "odin_pit_tools", "odin_flash_partition", "odin_flash_multi", "odin_send_pit", "odin_erase_userdata", "odin_t_flash", "odin_set_sales_code", "odin_reboot_download", "odin_vbmeta", "drk_repair", "reboot_normal", "drk_repair", "odin_pit_tools", "odin_flash_partition", "odin_flash_multi", "odin_send_pit", "odin_preflight"],
         "Samsung BROM": ["odin_preflight", "odin_advanced_flash", "odin_flash_tar", "odin_check_tar", "odin_list_devices", "odin_pit_tools", "odin_flash_partition", "odin_flash_multi", "odin_send_pit", "odin_vbmeta"],
         "MTK": ["mtk_auth_flash", "mtk_auth_flash"],
         "MTK BROM": ["mtk_auth_flash"],
