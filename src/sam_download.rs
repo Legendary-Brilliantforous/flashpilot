@@ -2483,6 +2483,49 @@ fn preflight_partition_write(
     Ok((entry, total))
 }
 
+/// True when a PIT entry names the dynamic-partition `super` target, either
+/// by partition name or by its flash filename.
+fn is_super_pit_entry(entry: &crate::pit::PitEntry) -> bool {
+    entry.name.eq_ignore_ascii_case("super")
+        || entry.flash_filename.eq_ignore_ascii_case("super.img")
+}
+
+/// One standalone image resolved against the PIT and prepared for flashing.
+#[derive(Debug)]
+struct PreparedStandalonePartition {
+    partition: String,
+    entry: crate::pit::PitEntry,
+    image: crate::fwtar::PreparedStandaloneImage,
+    super_used_size: Option<u32>,
+}
+
+/// Preflight a standalone partition image: resolve its PIT entry, prepare it
+/// (LZ4/zstd decompression + sparse expansion into temp staging), check PIT
+/// capacity against the prepared raw size, and capture DDP `super_used_size`
+/// only for `super` targets.
+fn prepare_standalone_partition(
+    pit: &[u8],
+    partition: &str,
+    image_file: &str,
+    index: usize,
+) -> std::result::Result<PreparedStandalonePartition, String> {
+    let entry = resolve_pit_entry(pit, partition)?;
+    let image = crate::fwtar::prepare_standalone_image(Path::new(image_file), index)
+        .map_err(|e| e.to_string())?;
+    check_partition_capacity(&entry, image.size, skip_size_check())?;
+    let super_used_size = if is_super_pit_entry(&entry) {
+        crate::fwtar::super_used_size_from_raw(&image.prepared).filter(|v| *v > 0)
+    } else {
+        None
+    };
+    Ok(PreparedStandalonePartition {
+        partition: partition.to_string(),
+        entry,
+        image,
+        super_used_size,
+    })
+}
+
 /// Maximum decompressed bytes per compressed LZ4 slice. Samsung bootloaders
 /// stage one slice at a time; the reference streaming limit is 30 MiB.
 const MAX_LZ4_SLICE_DECOMPRESSED: u64 = 30 * 1024 * 1024;
@@ -2671,6 +2714,7 @@ fn flash_lz4_partition(
 /// Flash one raw image to a partition. Assumes an active session (begin already
 /// done); does request_file_flash + sequences + reset_flash_count, matching
 /// odin4's per-partition behavior. Returns number of sequences sent.
+#[allow(dead_code)]
 fn flash_one_partition(
     dev: &Device,
     pit: &[u8],
@@ -2856,8 +2900,9 @@ pub fn odin_flash_partition(
     image_file: &str,
 ) -> Result<String> {
     let pit = std::fs::read(pit_file).map_err(|e| format!("read pit: {e}"))?;
-    let (_, total_u64) = preflight_partition_write(&pit, partition, image_file)
+    let item = prepare_standalone_partition(&pit, partition, image_file, 0)
         .map_err(|e| e.to_string())?;
+    let total_u64 = item.image.size;
     let total: usize = total_u64
         .try_into()
         .map_err(|_| format!("{partition}: image too large for this host"))?;
@@ -2871,14 +2916,29 @@ pub fn odin_flash_partition(
     );
 
     set_total_bytes(&dev, total_u64).map_err(|e| e.to_string())?;
-    let is_large = matches!(partition, "super" | "system" | "userdata");
-    let sequences = flash_one_partition(
+    if caps.version >= 3 {
+        if let Some(used) = item.super_used_size {
+            if used > 0 {
+                eprintln!("[flash] DDP super size check (0x6a/0x00): used_size={used}");
+                check_super_size(&dev, used)
+                    .map_err(|e| format!("DDP super size check failed: {e}"))?;
+            }
+        }
+    }
+    let is_large = matches!(
+        item.entry.name.to_ascii_lowercase().as_str(),
+        "super" | "system" | "userdata"
+    );
+    let prepared_path = item.image.prepared.to_string_lossy().to_string();
+    let sequences = flash_one_partition_ext(
         &dev,
         &pit,
         partition,
-        image_file,
+        &prepared_path,
         &caps,
         is_large,
+        true,
+        item.image.lz4_source.as_deref(),
     )
     .map_err(|e| e.to_string())?;
 
@@ -2913,11 +2973,15 @@ pub fn odin_flash_multi(
 ) -> Result<String> {
     let pit = std::fs::read(pit_file).map_err(|e| format!("read pit: {e}"))?;
 
+    let mut prepared_items: Vec<PreparedStandalonePartition> = Vec::with_capacity(files.len());
     let mut total_bytes = 0u64;
-    for (partition, image_file) in files {
-        let (_, sz) = preflight_partition_write(&pit, partition, image_file)
+    for (index, (partition, image_file)) in files.iter().enumerate() {
+        let item = prepare_standalone_partition(&pit, partition, image_file, index)
             .map_err(|e| format!("{partition}: {e}"))?;
-        total_bytes += sz;
+        total_bytes = total_bytes
+            .checked_add(item.image.size)
+            .ok_or_else(|| format!("{partition}: total bytes overflow"))?;
+        prepared_items.push(item);
     }
 
     let dev = open_and_handshake(target).map_err(|e| e.to_string())?;
@@ -2937,25 +3001,45 @@ pub fn odin_flash_multi(
     set_total_bytes(&dev, total_bytes).map_err(|e| e.to_string())?;
     eprintln!("[flash] set_total_bytes ok ({total_bytes} bytes total)");
 
+    // Last super entry wins, even when its image has no embedded DDP used size.
+    let super_used = prepared_items
+        .iter()
+        .rev()
+        .find(|item| is_super_pit_entry(&item.entry))
+        .and_then(|item| item.super_used_size);
+    if caps.version >= 3 {
+        if let Some(used) = super_used {
+            if used > 0 {
+                eprintln!("[flash] DDP super size check (0x6a/0x00): used_size={used}");
+                check_super_size(&dev, used)
+                    .map_err(|e| format!("DDP super size check failed: {e}"))?;
+            }
+        }
+    }
+
     let mut results = Vec::new();
-    for (idx, (partition, image_file)) in files.iter().enumerate() {
-        let is_large = matches!(*partition, "super" | "system" | "userdata");
+    for (idx, item) in prepared_items.iter().enumerate() {
+        let is_large = matches!(
+            item.entry.name.to_ascii_lowercase().as_str(),
+            "super" | "system" | "userdata"
+        );
         // is_last=1 only on the session's true final partition (live-device
         // finding: per-partition is_last closes the flash context and the
         // NEXT commit fails -5).
-        let session_last = idx + 1 == files.len();
+        let session_last = idx + 1 == prepared_items.len();
+        let prepared_path = item.image.prepared.to_string_lossy().to_string();
         let sequences = flash_one_partition_ext(
             &dev,
             &pit,
-            partition,
-            image_file,
+            &item.partition,
+            &prepared_path,
             &caps,
             is_large,
             session_last,
-            None,
+            item.image.lz4_source.as_deref(),
         )
         .map_err(|e| e.to_string())?;
-        results.push((partition.to_string(), sequences));
+        results.push((item.partition.clone(), sequences));
     }
 
     if let Err(e) = end_session_v2(&dev) {
@@ -4151,5 +4235,238 @@ mod tests {
 
         let err = odin_reboot_download("", false).unwrap_err();
         assert!(err.to_string().contains("explicit target"), "{err}");
+    }
+
+    // --- standalone image preflight ---
+
+    fn sparse_raw_image(blk_sz: u32, data: &[u8]) -> Vec<u8> {
+        assert!(blk_sz > 0 && data.len() % blk_sz as usize == 0);
+        let blocks = (data.len() / blk_sz as usize) as u32;
+        let mut d = Vec::new();
+        d.extend_from_slice(&0xED26FF3Au32.to_le_bytes());
+        d.extend_from_slice(&1u16.to_le_bytes());
+        d.extend_from_slice(&0u16.to_le_bytes());
+        d.extend_from_slice(&28u16.to_le_bytes());
+        d.extend_from_slice(&12u16.to_le_bytes());
+        d.extend_from_slice(&blk_sz.to_le_bytes());
+        d.extend_from_slice(&blocks.to_le_bytes());
+        d.extend_from_slice(&1u32.to_le_bytes());
+        d.extend_from_slice(&0u32.to_le_bytes());
+        d.extend_from_slice(&0xCAC1u16.to_le_bytes());
+        d.extend_from_slice(&0u16.to_le_bytes());
+        d.extend_from_slice(&blocks.to_le_bytes());
+        d.extend_from_slice(&(12u32 + data.len() as u32).to_le_bytes());
+        d.extend_from_slice(data);
+        d
+    }
+
+    fn sparse_dont_care_image(blk_sz: u32, blocks: u32) -> Vec<u8> {
+        let mut d = Vec::new();
+        d.extend_from_slice(&0xED26FF3Au32.to_le_bytes());
+        d.extend_from_slice(&1u16.to_le_bytes());
+        d.extend_from_slice(&0u16.to_le_bytes());
+        d.extend_from_slice(&28u16.to_le_bytes());
+        d.extend_from_slice(&12u16.to_le_bytes());
+        d.extend_from_slice(&blk_sz.to_le_bytes());
+        d.extend_from_slice(&blocks.to_le_bytes());
+        d.extend_from_slice(&1u32.to_le_bytes());
+        d.extend_from_slice(&0u32.to_le_bytes());
+        d.extend_from_slice(&0xCAC3u16.to_le_bytes()); // DONT_CARE
+        d.extend_from_slice(&0u16.to_le_bytes());
+        d.extend_from_slice(&blocks.to_le_bytes());
+        d.extend_from_slice(&12u32.to_le_bytes());
+        d
+    }
+
+    fn ddp_raw_8192() -> Vec<u8> {
+        let mut raw = vec![0u8; 8192];
+        raw[0x400..0x404].copy_from_slice(&4096u32.to_le_bytes());
+        raw[0x1000..0x1004].copy_from_slice(&0x616C_4467u32.to_le_bytes());
+        raw
+    }
+
+    #[test]
+    fn is_super_pit_entry_matches_name_and_flash_filename_case_insensitively() {
+        let pit = make_named_pit(&[("SUPER", 1, 2, 512, 100), ("boot", 1, 2, 512, 100)]);
+        let upper = resolve_pit_entry(&pit, "SUPER").unwrap();
+        assert!(is_super_pit_entry(&upper));
+
+        let mut lower_name = upper.clone();
+        lower_name.name = "super".to_string();
+        lower_name.flash_filename = "dynamic.bin".to_string();
+        assert!(is_super_pit_entry(&lower_name));
+
+        let mut by_flash = upper.clone();
+        by_flash.name = "dynamic".to_string();
+        by_flash.flash_filename = "SuPeR.ImG".to_string();
+        assert!(is_super_pit_entry(&by_flash));
+
+        let mut lower_flash = upper.clone();
+        lower_flash.name = "dynamic".to_string();
+        lower_flash.flash_filename = "super.img".to_string();
+        assert!(is_super_pit_entry(&lower_flash));
+
+        let boot = resolve_pit_entry(&pit, "boot").unwrap();
+        assert!(!is_super_pit_entry(&boot));
+    }
+
+    #[test]
+    fn standalone_preflight_prepares_raw_and_captures_super_ddp_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pit = make_named_pit(&[("boot", 1, 2, 512, 100), ("super", 1, 2, 512, 1000)]);
+
+        let boot_src = tmp.path().join("boot.img");
+        std::fs::write(&boot_src, b"rawboot").unwrap();
+        let boot = prepare_standalone_partition(&pit, "boot", boot_src.to_str().unwrap(), 0)
+            .unwrap();
+        assert_eq!(boot.partition, "boot");
+        assert_eq!(boot.image.prepared, boot_src);
+        assert!(boot.image.lz4_source.is_none());
+        assert_eq!(boot.image.size, 7);
+        assert!(boot.super_used_size.is_none());
+
+        // A DDP image targeting a non-super partition must not capture used size.
+        let boot_ddp = tmp.path().join("boot_ddp.img");
+        std::fs::write(&boot_ddp, ddp_raw_8192()).unwrap();
+        let boot_ddp = prepare_standalone_partition(
+            &pit,
+            "boot",
+            boot_ddp.to_str().unwrap(),
+            1,
+        )
+        .unwrap();
+        assert_eq!(boot_ddp.image.size, 8192);
+        assert!(boot_ddp.super_used_size.is_none());
+
+        let super_src = tmp.path().join("super.img");
+        std::fs::write(&super_src, ddp_raw_8192()).unwrap();
+        let super_item =
+            prepare_standalone_partition(&pit, "super", super_src.to_str().unwrap(), 2)
+                .unwrap();
+        assert_eq!(super_item.image.prepared, super_src);
+        assert_eq!(super_item.image.size, 8192);
+        assert_eq!(super_item.super_used_size, Some(4096));
+    }
+
+    #[test]
+    fn standalone_preflight_lz4_uses_decompressed_size_and_passthrough() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = vec![b'A'; 2_621_440]; // 2.5 MiB
+        let frame = lz4_bytes_of(&data, lz4_flex::frame::BlockSize::Max1MB, true);
+        let src = tmp.path().join("boot.img.lz4");
+        std::fs::write(&src, &frame).unwrap();
+
+        let pit = make_named_pit(&[("boot", 1, 2, 512, 5200)]); // ~2.66 MB capacity
+        let item =
+            prepare_standalone_partition(&pit, "boot", src.to_str().unwrap(), 0).unwrap();
+        assert_eq!(item.image.lz4_source.as_deref(), Some(src.as_path()));
+        assert_ne!(item.image.prepared, src);
+        assert_eq!(item.image.size, data.len() as u64);
+        assert_eq!(
+            std::fs::metadata(&item.image.prepared).unwrap().len(),
+            data.len() as u64
+        );
+        assert!(select_lz4_passthrough(
+            &caps_for(true, false),
+            item.image.lz4_source.as_deref(),
+            item.image.size,
+        )
+        .is_some());
+        let staged = item.image.prepared.clone();
+        drop(item);
+        assert!(!staged.exists());
+        assert!(src.exists());
+
+        // 64 KiB block frame decompresses but is not eligible for passthrough.
+        let small_data = vec![b'B'; 65536];
+        let small_frame =
+            lz4_bytes_of(&small_data, lz4_flex::frame::BlockSize::Max64KB, true);
+        let small_src = tmp.path().join("boot_small.img.lz4");
+        std::fs::write(&small_src, &small_frame).unwrap();
+        let pit_small = make_named_pit(&[("boot", 1, 2, 512, 200)]);
+        let small = prepare_standalone_partition(
+            &pit_small,
+            "boot",
+            small_src.to_str().unwrap(),
+            1,
+        )
+        .unwrap();
+        assert_eq!(small.image.lz4_source.as_deref(), Some(small_src.as_path()));
+        assert_eq!(small.image.size, 65536);
+        assert!(select_lz4_passthrough(
+            &caps_for(true, false),
+            small.image.lz4_source.as_deref(),
+            small.image.size,
+        )
+        .is_none());
+
+        // Capacity check must see the decompressed size, not the compressed file.
+        let cap_data = vec![b'C'; 8192];
+        let cap_frame =
+            lz4_bytes_of(&cap_data, lz4_flex::frame::BlockSize::Max64KB, true);
+        let cap_src = tmp.path().join("boot_capacity.img.lz4");
+        std::fs::write(&cap_src, &cap_frame).unwrap();
+        assert!(
+            std::fs::metadata(&cap_src).unwrap().len() < 4096,
+            "compressed frame should be smaller than the tiny partition"
+        );
+        let pit_tiny = make_named_pit(&[("boot", 1, 2, 512, 8)]); // 4096 bytes
+        let err =
+            prepare_standalone_partition(&pit_tiny, "boot", cap_src.to_str().unwrap(), 2)
+                .unwrap_err();
+        assert!(err.contains("capacity"), "{err}");
+    }
+
+    #[test]
+    fn standalone_preflight_sparse_expands_and_checks_expanded_size() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Sparse DONT_CARE: 40 bytes on disk, 8192 logical bytes expanded.
+        let sparse_src = tmp.path().join("system.img");
+        let sparse_bytes = sparse_dont_care_image(4096, 2);
+        assert_eq!(sparse_bytes.len(), 40);
+        std::fs::write(&sparse_src, &sparse_bytes).unwrap();
+
+        let pit_tiny = make_named_pit(&[("system", 1, 2, 512, 8)]); // 4096 bytes
+        let err = prepare_standalone_partition(
+            &pit_tiny,
+            "system",
+            sparse_src.to_str().unwrap(),
+            0,
+        )
+        .unwrap_err();
+        assert!(err.contains("capacity"), "{err}");
+
+        let pit_ok = make_named_pit(&[("system", 1, 2, 512, 16)]); // 8192 bytes
+        let item =
+            prepare_standalone_partition(&pit_ok, "system", sparse_src.to_str().unwrap(), 1)
+                .unwrap();
+        assert_eq!(item.image.size, 8192);
+        assert!(item.image.lz4_source.is_none());
+        assert_ne!(item.image.prepared, sparse_src);
+        let expanded = std::fs::read(&item.image.prepared).unwrap();
+        assert_eq!(expanded.len(), 8192);
+        assert_ne!(
+            u32::from_le_bytes(expanded[0..4].try_into().unwrap()),
+            0xED26FF3A
+        );
+
+        // Sparse-wrapped DDP super image reports embedded used size.
+        let ddp_sparse = sparse_raw_image(4096, &ddp_raw_8192());
+        let super_src = tmp.path().join("super_sparse.img");
+        std::fs::write(&super_src, &ddp_sparse).unwrap();
+        let pit_super = make_named_pit(&[("super", 1, 2, 512, 100)]);
+        let super_item = prepare_standalone_partition(
+            &pit_super,
+            "super",
+            super_src.to_str().unwrap(),
+            2,
+        )
+        .unwrap();
+        assert_eq!(super_item.image.size, 8192);
+        assert_eq!(super_item.super_used_size, Some(4096));
+        let staged = super_item.image.prepared.clone();
+        drop(super_item);
+        assert!(!staged.exists());
+        assert!(super_src.exists());
     }
 }
