@@ -173,6 +173,40 @@ pub fn has_md5_trailer(path: &str) -> bool {
     locate_md5_trailer(path).map(|o| o.is_some()).unwrap_or(false)
 }
 
+/// Trailer handling shared by staging and streaming archive paths: a `.md5`
+/// name always demands a valid trailer; a plain `.tar` that happens to carry
+/// one is verified too, but falls back to "plain archive" when the tail
+/// merely looks trailer-ish (old behaviour: plain tars were never
+/// digest-gated). Returns the verified payload length when bounded by a
+/// trailer.
+fn resolve_tar_payload_len(tar_path: &str) -> Result<Option<u64>> {
+    let ext_is_md5 = Path::new(tar_path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|ext| ext.eq_ignore_ascii_case("md5"))
+        .unwrap_or(false);
+    let located = locate_md5_trailer(tar_path)?;
+    match located {
+        Some(t) => match verify_payload_md5(tar_path, t.payload_len, &t.md5_hex) {
+            Ok(md5) => {
+                eprintln!("[archive] tar.md5 trailer verified: {md5}");
+                Ok(Some(t.payload_len))
+            }
+            Err(e) if ext_is_md5 => Err(e),
+            Err(e) => {
+                eprintln!("[archive] ignoring trailer-like tail on a plain tar ({e})");
+                Ok(None)
+            }
+        },
+        None if ext_is_md5 => Err(BridgeError::Firmware(
+            crate::error::FirmwareError::ArchiveError(format!(
+                "{tar_path}: .tar.md5 has no valid MD5 trailer (damaged download?)"
+            )),
+        )),
+        None => Ok(None),
+    }
+}
+
 /// Strip the appended md5 trailer and write the pure tar payload to a
 /// uniquely named cache file under the system temp dir (never a shared
 /// `<stem>.tar`, so concurrent runs and stale files cannot collide).
@@ -239,6 +273,8 @@ pub struct TarMember {
     pub path: String,
     /// Stored member size in bytes.
     pub size: u64,
+    /// Offset of the member's data within the archive file.
+    pub offset: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -269,13 +305,52 @@ fn index_archive_reader<R: Read>(reader: R) -> Result<ArchiveIndex> {
         if name.ends_with('/') {
             continue;
         }
+        // Same traversal guard as extraction: indexing must never accept a
+        // hostile member that extraction would reject.
+        let member_path = std::path::Path::new(&name);
+        if member_path.is_absolute()
+            || member_path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(BridgeError::Firmware(
+                crate::error::FirmwareError::ArchiveError(format!(
+                    "tar member escapes staging dir: {name}"
+                )),
+            ));
+        }
         let size = e
             .header()
             .size()
             .map_err(|e| BridgeError::Io(e.to_string()))?;
-        members.push(TarMember { path: name, size });
+        let offset = e.raw_file_position();
+        members.push(TarMember {
+            path: name,
+            size,
+            offset,
+        });
     }
     Ok(ArchiveIndex { members })
+}
+
+fn validate_index_bounds(index: &ArchiveIndex, len: u64, source: &str) -> Result<()> {
+    for m in &index.members {
+        let end = m.offset.checked_add(m.size).ok_or_else(|| {
+            BridgeError::Firmware(crate::error::FirmwareError::ArchiveError(format!(
+                "{source}: tar member {} offset overflow",
+                m.path
+            )))
+        })?;
+        if end > len {
+            return Err(BridgeError::Firmware(
+                crate::error::FirmwareError::ArchiveError(format!(
+                    "{source}: tar member {} extends past end of archive ({end} > {len})",
+                    m.path
+                )),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Read-only TAR index: validates every member header (ustar/GNU/PAX, base
@@ -284,7 +359,13 @@ fn index_archive_reader<R: Read>(reader: R) -> Result<ArchiveIndex> {
 /// here - before any device is touched or any byte staged.
 pub fn index_archive(path: &str) -> Result<ArchiveIndex> {
     let f = File::open(path).map_err(|e| BridgeError::Io(format!("{path}: {e}")))?;
-    index_archive_reader(f)
+    let file_len = f
+        .metadata()
+        .map_err(|e| BridgeError::Io(format!("{path}: {e}")))?
+        .len();
+    let index = index_archive_reader(f)?;
+    validate_index_bounds(&index, file_len, path)?;
+    Ok(index)
 }
 
 /// Extract a tar reader into `out_dir` (creating directories as needed) and
@@ -427,33 +508,7 @@ pub fn stage_archive(tar_path: &str, out_dir: &Path) -> Result<Vec<StagedMember>
     // plain `.tar` that happens to carry one is verified too, but falls
     // back to "plain archive" when the tail merely looks trailer-ish (old
     // behaviour: plain tars were never digest-gated).
-    let ext_is_md5 = Path::new(tar_path)
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|ext| ext.eq_ignore_ascii_case("md5"))
-        .unwrap_or(false);
-    let located = locate_md5_trailer(tar_path)?;
-    let payload_len = match located {
-        Some(t) => match verify_payload_md5(tar_path, t.payload_len, &t.md5_hex) {
-            Ok(md5) => {
-                eprintln!("[archive] tar.md5 trailer verified: {md5}");
-                Some(t.payload_len)
-            }
-            Err(e) if ext_is_md5 => return Err(e),
-            Err(e) => {
-                eprintln!("[archive] ignoring trailer-like tail on a plain tar ({e})");
-                None
-            }
-        },
-        None if ext_is_md5 => {
-            return Err(BridgeError::Firmware(
-                crate::error::FirmwareError::ArchiveError(format!(
-                    "{tar_path}: .tar.md5 has no valid MD5 trailer (damaged download?)"
-                )),
-            ));
-        }
-        None => None,
-    };
+    let payload_len = resolve_tar_payload_len(tar_path)?;
 
     // Read-only index first: reject renamed zips / corrupt headers before
     // extracting a single byte to disk. When an MD5 trailer was verified the
@@ -544,6 +599,622 @@ pub fn prepare_archive(tar_path: &str, out_dir: &Path) -> Result<Vec<(String, Pa
         .collect())
 }
 
+/// Fixed-size streaming buffer for decompression/sparse passes.
+const STREAM_COPY_BUF: usize = 64 * 1024;
+
+/// Where a prepared member's raw image bytes come from.
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub enum MemberStorage {
+    /// The member is read directly from its archive range on demand, with
+    /// decompression/sparse expansion applied by [`open_prepared_reader`].
+    ArchiveRange { archive: String, offset: u64 },
+    /// Legacy fallback path: the member was extracted/prepared on disk.
+    StagedFile {
+        prepared: PathBuf,
+        lz4_source: Option<PathBuf>,
+    },
+}
+
+/// How a member's archive range is encoded.
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub enum MemberEncoding {
+    Raw,
+    Lz4Indexed { index: Lz4FrameIndex },
+    Lz4Stream,
+    Zstd,
+}
+
+/// A firmware archive member described without extracting its payload to
+/// disk. All validation happens during preparation so corrupt members fail
+/// before any USB/device work begins.
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct PreparedArchiveMember {
+    pub name: String,
+    pub stored_size: u64,
+    /// Decompressed + sparse-expanded size.
+    pub prepared_size: u64,
+    pub encoding: MemberEncoding,
+    /// Stored member name ends with `.lz4` (case-insensitive).
+    pub lz4_source: bool,
+    pub sparse: Option<crate::sparse::SparseInfo>,
+    /// DDP used size from the prepared prefix (nonzero only).
+    pub super_used_size: Option<u32>,
+    pub storage: MemberStorage,
+}
+
+struct ArchiveRange<'a> {
+    path: &'a str,
+    offset: u64,
+    size: u64,
+}
+
+impl<'a> ArchiveRange<'a> {
+    fn open(&self) -> Result<io::Take<File>> {
+        let mut f = File::open(self.path)
+            .map_err(|e| BridgeError::Io(format!("{}: {e}", self.path)))?;
+        f.seek(SeekFrom::Start(self.offset))
+            .map_err(|e| BridgeError::Io(format!("{}: {e}", self.path)))?;
+        Ok(f.take(self.size))
+    }
+}
+
+struct CountingReader<R> {
+    inner: R,
+    count: u64,
+}
+
+impl<R> CountingReader<R> {
+    fn new(inner: R) -> Self {
+        Self { inner, count: 0 }
+    }
+}
+
+impl<R: Read> Read for CountingReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.count = self.count.checked_add(n as u64).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "decompressed size overflow")
+        })?;
+        Ok(n)
+    }
+}
+
+fn read_up_to<R: Read>(r: &mut R, max_len: usize) -> io::Result<Vec<u8>> {
+    let mut buf = vec![0u8; max_len];
+    let mut got = 0usize;
+    while got < max_len {
+        match r.read(&mut buf[got..]) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    buf.truncate(got);
+    Ok(buf)
+}
+
+/// Read `r` to EOF, returning the total decompressed byte count and the first
+/// `max_prefix` bytes (prepended by `initial_prefix` already read elsewhere).
+fn read_stream_count_capture<R: Read>(
+    r: &mut R,
+    initial_prefix: &[u8],
+    max_prefix: usize,
+) -> io::Result<(u64, Vec<u8>)> {
+    let mut prefix = Vec::with_capacity(max_prefix);
+    let take = initial_prefix.len().min(max_prefix);
+    prefix.extend_from_slice(&initial_prefix[..take]);
+    let mut count = initial_prefix.len() as u64;
+    let mut buf = [0u8; STREAM_COPY_BUF];
+    loop {
+        let n = match r.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        count = count.checked_add(n as u64).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "decompressed size overflow")
+        })?;
+        if prefix.len() < max_prefix {
+            let take = (max_prefix - prefix.len()).min(n);
+            prefix.extend_from_slice(&buf[..take]);
+        }
+    }
+    Ok((count, prefix))
+}
+
+fn drain_to_sink<R: Read>(r: &mut R) -> io::Result<u64> {
+    let mut buf = [0u8; STREAM_COPY_BUF];
+    let mut total = 0u64;
+    loop {
+        let n = match r.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        total = total.checked_add(n as u64).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "decompressed size overflow")
+        })?;
+    }
+    Ok(total)
+}
+
+fn lz4_range_decoder(
+    range: io::Take<File>,
+) -> lz4_flex::frame::FrameDecoder<BufReader<io::Take<File>>> {
+    lz4_flex::frame::FrameDecoder::new(BufReader::new(range))
+}
+
+/// First `DDP_PREFIX_LEN` logical bytes of a sparse stream, expanded on the
+/// fly, yielding its DDP used size if present.
+fn expanded_sparse_prefix<R: Read>(label: &str, reader: &mut R) -> Result<Option<u32>> {
+    let (sr, _info) = crate::sparse::SparseReader::new(&mut *reader)
+        .map_err(|e| BridgeError::InvalidArgument(format!("{label}: {e}")))?;
+    let mut limited = sr.take(DDP_PREFIX_LEN as u64);
+    let prefix = read_up_to(&mut limited, DDP_PREFIX_LEN)
+        .map_err(|e| BridgeError::InvalidArgument(format!("{label}: {e}")))?;
+    Ok(ddp_used_size_from_prefix(&prefix))
+}
+
+/// Stream a sparse stream's full expanded output to a sink while counting it
+/// and capturing its leading `DDP_PREFIX_LEN` bytes.
+fn expand_sparse_count_capture<R: Read>(
+    label: &str,
+    reader: &mut R,
+    info: crate::sparse::SparseInfo,
+) -> Result<Option<u32>> {
+    let mut expanded_count: u64 = 0;
+    let mut prefix = Vec::with_capacity(DDP_PREFIX_LEN);
+    {
+        let (mut sr, sr_info) = crate::sparse::SparseReader::new(&mut *reader)
+            .map_err(|e| BridgeError::InvalidArgument(format!("{label}: {e}")))?;
+        if sr_info != info {
+            return Err(BridgeError::InvalidArgument(format!(
+                "{label}: sparse header changed between passes"
+            )));
+        }
+        let mut buf = [0u8; STREAM_COPY_BUF];
+        loop {
+            let n = match sr.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    return Err(BridgeError::InvalidArgument(format!("{label}: {e}")));
+                }
+            };
+            expanded_count = expanded_count.checked_add(n as u64).ok_or_else(|| {
+                BridgeError::InvalidArgument(format!("{label}: expanded size overflow"))
+            })?;
+            if prefix.len() < DDP_PREFIX_LEN {
+                let take = (DDP_PREFIX_LEN - prefix.len()).min(n);
+                prefix.extend_from_slice(&buf[..take]);
+            }
+        }
+    }
+    if expanded_count != info.expanded_size {
+        return Err(BridgeError::InvalidArgument(format!(
+            "{label}: expanded length {expanded_count} does not match sparse header {}",
+            info.expanded_size
+        )));
+    }
+    Ok(ddp_used_size_from_prefix(&prefix))
+}
+
+fn validate_sparse_decompressed_stream<R: Read>(
+    label: &str,
+    info: crate::sparse::SparseInfo,
+    counting: &mut CountingReader<R>,
+    expected_decompressed: u64,
+) -> Result<()> {
+    let validated = crate::sparse::validate_reader(&mut *counting)
+        .map_err(|e| BridgeError::InvalidArgument(format!("{label}: {e}")))?;
+    if validated != info {
+        return Err(BridgeError::InvalidArgument(format!(
+            "{label}: sparse header changed between passes"
+        )));
+    }
+    drain_to_sink(counting)
+        .map_err(|e| BridgeError::InvalidArgument(format!("{label}: {e}")))?;
+    if counting.count != expected_decompressed {
+        return Err(BridgeError::InvalidArgument(format!(
+            "{label}: decompressed length {} does not match declared content size {expected_decompressed}",
+            counting.count
+        )));
+    }
+    Ok(())
+}
+
+type AnalyzedMember = (
+    MemberEncoding,
+    u64,
+    Option<crate::sparse::SparseInfo>,
+    Option<u32>,
+);
+
+fn analyze_raw_member(
+    archive: &str,
+    member: &TarMember,
+    range: &ArchiveRange,
+) -> Result<AnalyzedMember> {
+    let mut r = range.open()?;
+    let prefix = read_up_to(&mut r, DDP_PREFIX_LEN)
+        .map_err(|e| BridgeError::Io(format!("{archive}: read {}: {e}", member.path)))?;
+    if crate::sparse::is_sparse(&prefix) {
+        let info = crate::sparse::parse_header(&prefix).ok_or_else(|| {
+            BridgeError::InvalidArgument(format!(
+                "sparse member {}: invalid sparse header",
+                member.path
+            ))
+        })?;
+        let validated = crate::sparse::validate_reader(range.open()?).map_err(|e| {
+            BridgeError::InvalidArgument(format!("sparse member {}: {e}", member.path))
+        })?;
+        if validated != info {
+            return Err(BridgeError::InvalidArgument(format!(
+                "sparse member {}: header changed between passes",
+                member.path
+            )));
+        }
+        let label = format!("sparse member {}", member.path);
+        let mut pr = range.open()?;
+        let super_used_size = expanded_sparse_prefix(&label, &mut pr)?;
+        Ok((
+            MemberEncoding::Raw,
+            info.expanded_size,
+            Some(info),
+            super_used_size,
+        ))
+    } else {
+        let super_used_size = if member.size >= DDP_PREFIX_LEN as u64 {
+            ddp_used_size_from_prefix(&prefix)
+        } else {
+            None
+        };
+        Ok((MemberEncoding::Raw, member.size, None, super_used_size))
+    }
+}
+
+fn analyze_lz4_member(
+    archive: &str,
+    member: &TarMember,
+    range: &ArchiveRange,
+) -> Result<AnalyzedMember> {
+    let path = Path::new(archive);
+    match lz4_frame_index_range(path, member.offset, member.size) {
+        Ok(index) => {
+            let content_size = index.content_size;
+            let probe_len = content_size.min(28) as usize;
+            let mut probe = lz4_range_decoder(range.open()?);
+            let probe_prefix = read_up_to(&mut probe, probe_len)
+                .map_err(|e| BridgeError::InvalidArgument(format!("lz4 {}: {e}", member.path)))?;
+            let (sparse, prepared_size, super_used_size) =
+                if crate::sparse::is_sparse(&probe_prefix) {
+                    let info = crate::sparse::parse_header(&probe_prefix).ok_or_else(|| {
+                        BridgeError::InvalidArgument(format!(
+                            "lz4 sparse {}: invalid sparse header",
+                            member.path
+                        ))
+                    })?;
+                    let label = format!("lz4 sparse member {}", member.path);
+                    let mut counting = CountingReader::new(lz4_range_decoder(range.open()?));
+                    validate_sparse_decompressed_stream(
+                        &label,
+                        info,
+                        &mut counting,
+                        content_size,
+                    )?;
+                    let mut pr = lz4_range_decoder(range.open()?);
+                    let super_used_size = expanded_sparse_prefix(&label, &mut pr)?;
+                    (Some(info), info.expanded_size, super_used_size)
+                } else {
+                    let mut decoder = lz4_range_decoder(range.open()?);
+                    let (count, prefix) =
+                        read_stream_count_capture(&mut decoder, &[], DDP_PREFIX_LEN).map_err(
+                            |e| BridgeError::InvalidArgument(format!("lz4 {}: {e}", member.path)),
+                        )?;
+                    if count != content_size {
+                        return Err(BridgeError::InvalidArgument(format!(
+                            "lz4 {}: decompressed length {count} does not match declared content size {content_size}",
+                            member.path
+                        )));
+                    }
+                    let super_used_size = if count >= DDP_PREFIX_LEN as u64 {
+                        ddp_used_size_from_prefix(&prefix)
+                    } else {
+                        None
+                    };
+                    (None, content_size, super_used_size)
+                };
+            Ok((
+                MemberEncoding::Lz4Indexed { index },
+                prepared_size,
+                sparse,
+                super_used_size,
+            ))
+        }
+        Err(_index_err) => {
+            let label = format!("lz4 member {}", member.path);
+            let mut decoder = lz4_range_decoder(range.open()?);
+            let probe_prefix = read_up_to(&mut decoder, 28)
+                .map_err(|e| BridgeError::InvalidArgument(format!("{label}: {e}")))?;
+            let (sparse, prepared_size, super_used_size) =
+                if crate::sparse::is_sparse(&probe_prefix) {
+                    let info = crate::sparse::parse_header(&probe_prefix).ok_or_else(|| {
+                        BridgeError::InvalidArgument(format!(
+                            "{label}: invalid sparse header"
+                        ))
+                    })?;
+                    let mut counting = CountingReader::new(lz4_range_decoder(range.open()?));
+                    let super_used_size =
+                        expand_sparse_count_capture(&label, &mut counting, info)?;
+                    drain_to_sink(&mut counting)
+                        .map_err(|e| BridgeError::InvalidArgument(format!("{label}: {e}")))?;
+                    (Some(info), info.expanded_size, super_used_size)
+                } else {
+                    let (count, prefix) = read_stream_count_capture(
+                        &mut decoder,
+                        &probe_prefix,
+                        DDP_PREFIX_LEN,
+                    )
+                    .map_err(|e| BridgeError::InvalidArgument(format!("{label}: {e}")))?;
+                    let super_used_size = if count >= DDP_PREFIX_LEN as u64 {
+                        ddp_used_size_from_prefix(&prefix)
+                    } else {
+                        None
+                    };
+                    (None, count, super_used_size)
+                };
+            Ok((
+                MemberEncoding::Lz4Stream,
+                prepared_size,
+                sparse,
+                super_used_size,
+            ))
+        }
+    }
+}
+
+fn analyze_zstd_member(
+    _archive: &str,
+    member: &TarMember,
+    range: &ArchiveRange,
+) -> Result<AnalyzedMember> {
+    let label = format!("zstd member {}", member.path);
+    let mut decoder = zstd::stream::read::Decoder::new(BufReader::new(range.open()?))
+        .map_err(|e| BridgeError::InvalidArgument(format!("{label}: {e}")))?;
+    let probe_prefix = read_up_to(&mut decoder, 28)
+        .map_err(|e| BridgeError::InvalidArgument(format!("{label}: {e}")))?;
+    let (sparse, prepared_size, super_used_size) = if crate::sparse::is_sparse(&probe_prefix) {
+        let info = crate::sparse::parse_header(&probe_prefix).ok_or_else(|| {
+            BridgeError::InvalidArgument(format!("{label}: invalid sparse header"))
+        })?;
+        let mut counting = CountingReader::new(
+            zstd::stream::read::Decoder::new(BufReader::new(range.open()?))
+                .map_err(|e| BridgeError::InvalidArgument(format!("{label}: {e}")))?,
+        );
+        let super_used_size = expand_sparse_count_capture(&label, &mut counting, info)?;
+        drain_to_sink(&mut counting)
+            .map_err(|e| BridgeError::InvalidArgument(format!("{label}: {e}")))?;
+        (Some(info), info.expanded_size, super_used_size)
+    } else {
+        let (count, prefix) =
+            read_stream_count_capture(&mut decoder, &probe_prefix, DDP_PREFIX_LEN)
+                .map_err(|e| BridgeError::InvalidArgument(format!("{label}: {e}")))?;
+        let super_used_size = if count >= DDP_PREFIX_LEN as u64 {
+            ddp_used_size_from_prefix(&prefix)
+        } else {
+            None
+        };
+        (None, count, super_used_size)
+    };
+    Ok((MemberEncoding::Zstd, prepared_size, sparse, super_used_size))
+}
+
+fn analyze_archive_member(archive: &str, member: &TarMember) -> Result<PreparedArchiveMember> {
+    let name = member.path.clone();
+    let lname = name.to_ascii_lowercase();
+    let is_lz4 = lname.ends_with(".lz4");
+    let is_zstd = lname.ends_with(".zst") || lname.ends_with(".zstd");
+    let range = ArchiveRange {
+        path: archive,
+        offset: member.offset,
+        size: member.size,
+    };
+    let (encoding, prepared_size, sparse, super_used_size) = if is_lz4 {
+        analyze_lz4_member(archive, member, &range)?
+    } else if is_zstd {
+        analyze_zstd_member(archive, member, &range)?
+    } else {
+        analyze_raw_member(archive, member, &range)?
+    };
+    Ok(PreparedArchiveMember {
+        name,
+        stored_size: member.size,
+        prepared_size,
+        encoding,
+        lz4_source: is_lz4,
+        sparse,
+        super_used_size,
+        storage: MemberStorage::ArchiveRange {
+            archive: archive.to_string(),
+            offset: member.offset,
+        },
+    })
+}
+
+fn is_regular_seekable_file(path: &str) -> bool {
+    let meta = match fs::metadata(path) {
+        Ok(m) => m,
+        Err(_) => return false,
+    };
+    if !meta.file_type().is_file() {
+        return false;
+    }
+    match File::open(path).and_then(|mut f| f.seek(SeekFrom::Start(0))) {
+        Ok(_) => true,
+        Err(_) => false,
+    }
+}
+
+/// Describe and validate every archive member without extracting to disk
+/// when `tar_path` is a regular seekable file. Non-regular inputs (pipes,
+/// devices, etc.) fall back to [`stage_archive`] into `fallback_workdir`.
+#[allow(dead_code)]
+pub fn prepare_archive_members(
+    tar_path: &str,
+    fallback_workdir: &Path,
+) -> Result<Vec<PreparedArchiveMember>> {
+    if !is_regular_seekable_file(tar_path) {
+        let staged = stage_archive(tar_path, fallback_workdir)?;
+        return Ok(staged
+            .into_iter()
+            .map(|m| {
+                let lz4_source_flag = m.name.to_ascii_lowercase().ends_with(".lz4");
+                let super_used_size =
+                    super_used_size_from_raw(&m.prepared).filter(|v| *v > 0);
+                PreparedArchiveMember {
+                    name: m.name,
+                    stored_size: m.size,
+                    prepared_size: m.size,
+                    encoding: MemberEncoding::Raw,
+                    lz4_source: lz4_source_flag,
+                    sparse: None,
+                    super_used_size,
+                    storage: MemberStorage::StagedFile {
+                        prepared: m.prepared,
+                        lz4_source: m.lz4_source,
+                    },
+                }
+            })
+            .collect());
+    }
+
+    let payload_len = resolve_tar_payload_len(tar_path)?;
+    let index = match payload_len {
+        Some(len) => {
+            let f = File::open(tar_path)
+                .map_err(|e| BridgeError::Io(format!("{tar_path}: {e}")))?;
+            let index = index_archive_reader(BufReader::new(f).take(len))?;
+            validate_index_bounds(&index, len, tar_path)?;
+            index
+        }
+        None => index_archive(tar_path)?,
+    };
+    if index.members.is_empty() {
+        return Err(BridgeError::Firmware(
+            crate::error::FirmwareError::ArchiveError(format!(
+                "{tar_path}: archive contains no files"
+            )),
+        ));
+    }
+
+    let results: Vec<std::result::Result<PreparedArchiveMember, BridgeError>> =
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = index
+                .members
+                .iter()
+                .map(|m| {
+                    let m = m.clone();
+                    let archive = tar_path.to_string();
+                    scope.spawn(move || analyze_archive_member(&archive, &m))
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join().unwrap_or_else(|panic| {
+                        Err(BridgeError::Firmware(
+                            crate::error::FirmwareError::ArchiveError(format!(
+                                "member preparation panicked: {panic:?}"
+                            )),
+                        ))
+                    })
+                })
+                .collect()
+        });
+    let mut prepared = Vec::with_capacity(results.len());
+    for r in results {
+        prepared.push(r?);
+    }
+    Ok(prepared)
+}
+
+/// Open a streaming reader producing the member's prepared raw image bytes.
+#[allow(dead_code)]
+pub fn open_prepared_reader(member: &PreparedArchiveMember) -> Result<Box<dyn Read>> {
+    match &member.storage {
+        MemberStorage::StagedFile { prepared, .. } => {
+            let f = File::open(prepared)
+                .map_err(|e| BridgeError::Io(format!("{prepared:?}: {e}")))?;
+            Ok(Box::new(f))
+        }
+        MemberStorage::ArchiveRange { archive, offset } => {
+            let mut f = File::open(archive)
+                .map_err(|e| BridgeError::Io(format!("{archive}: {e}")))?;
+            f.seek(SeekFrom::Start(*offset))
+                .map_err(|e| BridgeError::Io(format!("{archive}: {e}")))?;
+            let range = f.take(member.stored_size);
+            let reader: Box<dyn Read> = match &member.encoding {
+                MemberEncoding::Raw => Box::new(range),
+                MemberEncoding::Lz4Indexed { .. } | MemberEncoding::Lz4Stream => {
+                    Box::new(lz4_flex::frame::FrameDecoder::new(BufReader::new(range)))
+                }
+                MemberEncoding::Zstd => {
+                    let dec = zstd::stream::read::Decoder::new(BufReader::new(range))
+                        .map_err(|e| BridgeError::InvalidArgument(format!("zstd: {e}")))?;
+                    Box::new(dec)
+                }
+            };
+            if member.sparse.is_some() {
+                let (sparse, _) = crate::sparse::SparseReader::new(reader).map_err(|e| {
+                    BridgeError::InvalidArgument(format!("sparse {}: {e}", member.name))
+                })?;
+                Ok(Box::new(sparse))
+            } else {
+                Ok(reader)
+            }
+        }
+    }
+}
+
+/// Read a prepared member's entire contents, refusing to truncate when it is
+/// larger than `max_len`.
+#[allow(dead_code)]
+pub fn read_prepared_bytes(member: &PreparedArchiveMember, max_len: usize) -> Result<Vec<u8>> {
+    let limit = max_len.checked_add(1).ok_or_else(|| {
+        BridgeError::InvalidArgument(format!(
+            "prepared member {} size limit overflow",
+            member.name
+        ))
+    })?;
+    let mut reader = open_prepared_reader(member)?;
+    let mut data = Vec::new();
+    let mut buf = [0u8; 8192];
+    while data.len() < limit {
+        let want = (limit - data.len()).min(buf.len());
+        let n = reader.read(&mut buf[..want]).map_err(|e| {
+            BridgeError::Io(format!("read prepared member {}: {e}", member.name))
+        })?;
+        if n == 0 {
+            break;
+        }
+        data.extend_from_slice(&buf[..n]);
+    }
+    if data.len() > max_len {
+        return Err(BridgeError::InvalidArgument(format!(
+            "prepared member {} exceeds size limit of {max_len} bytes",
+            member.name
+        )));
+    }
+    Ok(data)
+}
+
 /// LZ4 frame header constraints a bootloader's compressed-transfer path
 /// accepts: frame version 1, independent blocks, no block checksums, no
 /// dictionary, and an explicit content size.
@@ -599,13 +1270,33 @@ pub fn lz4_frame_index(path: &Path) -> Result<Lz4FrameIndex> {
         .metadata()
         .map_err(|e| BridgeError::Io(e.to_string()))?
         .len();
+    let label = format!("{path:?}");
+    lz4_frame_index_reader(&mut f, file_len, &label)
+}
+
+/// Index an LZ4 frame of `frame_len` bytes starting at the reader's current
+/// position. Returned block offsets and `file_len` are relative to the frame
+/// start (0-based).
+fn lz4_frame_index_reader<R: Read + Seek>(
+    f: &mut R,
+    frame_len: u64,
+    label: &str,
+) -> Result<Lz4FrameIndex> {
+    let base = f
+        .stream_position()
+        .map_err(|e| BridgeError::Io(e.to_string()))?;
+    if frame_len < 15 {
+        return Err(BridgeError::InvalidArgument(format!(
+            "lz4 header {label}: failed to fill whole buffer"
+        )));
+    }
     let mut header = [0u8; 15];
     f.read_exact(&mut header)
-        .map_err(|e| BridgeError::InvalidArgument(format!("lz4 header {path:?}: {e}")))?;
+        .map_err(|e| BridgeError::InvalidArgument(format!("lz4 header {label}: {e}")))?;
     let magic = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
     if magic != LZ4_FRAME_MAGIC {
         return Err(BridgeError::InvalidArgument(format!(
-            "{path:?}: not an LZ4 frame (magic 0x{magic:08x})"
+            "{label}: not an LZ4 frame (magic 0x{magic:08x})"
         )));
     }
     let flg = header[4];
@@ -613,7 +1304,7 @@ pub fn lz4_frame_index(path: &Path) -> Result<Lz4FrameIndex> {
     let version = (flg >> 6) & 0x03;
     if version != 1 {
         return Err(BridgeError::InvalidArgument(format!(
-            "{path:?}: unsupported LZ4 frame version {version}"
+            "{label}: unsupported LZ4 frame version {version}"
         )));
     }
     let block_independence = flg & 0x20 != 0;
@@ -623,17 +1314,17 @@ pub fn lz4_frame_index(path: &Path) -> Result<Lz4FrameIndex> {
     let dict_id = flg & 0x01 != 0;
     if !block_independence {
         return Err(BridgeError::InvalidArgument(format!(
-            "{path:?}: LZ4 linked blocks are not accepted for passthrough"
+            "{label}: LZ4 linked blocks are not accepted for passthrough"
         )));
     }
     if block_checksum || dict_id {
         return Err(BridgeError::InvalidArgument(format!(
-            "{path:?}: LZ4 block checksums/dictionary are not accepted for passthrough"
+            "{label}: LZ4 block checksums/dictionary are not accepted for passthrough"
         )));
     }
     if !content_size_flag {
         return Err(BridgeError::InvalidArgument(format!(
-            "{path:?}: LZ4 frame has no content size"
+            "{label}: LZ4 frame has no content size"
         )));
     }
     let block_max_size = match (bd >> 4) & 0x07 {
@@ -643,7 +1334,7 @@ pub fn lz4_frame_index(path: &Path) -> Result<Lz4FrameIndex> {
         7 => 4 * 1024 * 1024,
         other => {
             return Err(BridgeError::InvalidArgument(format!(
-                "{path:?}: invalid LZ4 block size code {other}"
+                "{label}: invalid LZ4 block size code {other}"
             )))
         }
     };
@@ -652,7 +1343,7 @@ pub fn lz4_frame_index(path: &Path) -> Result<Lz4FrameIndex> {
     ]);
     if content_size == 0 {
         return Err(BridgeError::InvalidArgument(format!(
-            "{path:?}: LZ4 frame declares zero content"
+            "{label}: LZ4 frame declares zero content"
         )));
     }
     // Header layout: magic(4) FLG(1) BD(1) contentSize(8) [dictID] HC(1).
@@ -660,12 +1351,15 @@ pub fn lz4_frame_index(path: &Path) -> Result<Lz4FrameIndex> {
     let mut offset: u64 = 15;
     let mut blocks = Vec::new();
     loop {
-        if offset + 4 > file_len {
+        if offset.checked_add(4).map_or(true, |end| end > frame_len) {
             return Err(BridgeError::InvalidArgument(format!(
-                "{path:?}: truncated LZ4 block table"
+                "{label}: truncated LZ4 block table"
             )));
         }
-        f.seek(SeekFrom::Start(offset))
+        let abs = base.checked_add(offset).ok_or_else(|| {
+            BridgeError::InvalidArgument(format!("{label}: LZ4 block offset overflow"))
+        })?;
+        f.seek(SeekFrom::Start(abs))
             .map_err(|e| BridgeError::Io(e.to_string()))?;
         let mut sz = [0u8; 4];
         f.read_exact(&mut sz)
@@ -678,13 +1372,13 @@ pub fn lz4_frame_index(path: &Path) -> Result<Lz4FrameIndex> {
         let stored_len = field & 0x7FFF_FFFF;
         if stored_len == 0 {
             return Err(BridgeError::InvalidArgument(format!(
-                "{path:?}: LZ4 block with zero stored length"
+                "{label}: LZ4 block with zero stored length"
             )));
         }
         let uncompressed = field & 0x8000_0000 != 0;
         if uncompressed && stored_len as u64 > block_max_size {
             return Err(BridgeError::InvalidArgument(format!(
-                "{path:?}: uncompressed LZ4 block larger than its block size"
+                "{label}: uncompressed LZ4 block larger than its block size"
             )));
         }
         blocks.push(Lz4Block {
@@ -694,24 +1388,24 @@ pub fn lz4_frame_index(path: &Path) -> Result<Lz4FrameIndex> {
         });
         offset = offset
             .checked_add(4 + stored_len as u64)
-            .ok_or_else(|| BridgeError::InvalidArgument(format!("{path:?}: LZ4 block overflow")))?;
-        if offset > file_len {
+            .ok_or_else(|| BridgeError::InvalidArgument(format!("{label}: LZ4 block overflow")))?;
+        if offset > frame_len {
             return Err(BridgeError::InvalidArgument(format!(
-                "{path:?}: LZ4 block exceeds file size"
+                "{label}: LZ4 block exceeds file size"
             )));
         }
     }
     if content_checksum {
         offset += 4;
     }
-    if offset != file_len {
+    if offset != frame_len {
         return Err(BridgeError::InvalidArgument(format!(
-            "{path:?}: LZ4 frame length mismatch (parsed {offset} of {file_len} bytes)"
+            "{label}: LZ4 frame length mismatch (parsed {offset} of {frame_len} bytes)"
         )));
     }
     if blocks.is_empty() {
         return Err(BridgeError::InvalidArgument(format!(
-            "{path:?}: LZ4 frame has no blocks"
+            "{label}: LZ4 frame has no blocks"
         )));
     }
     // Every block except the last decompresses to exactly block_max_size.
@@ -720,7 +1414,7 @@ pub fn lz4_frame_index(path: &Path) -> Result<Lz4FrameIndex> {
         || blocks.len() as u64 * block_max_size < content_size
     {
         return Err(BridgeError::InvalidArgument(format!(
-            "{path:?}: LZ4 content size {content_size} is inconsistent with {} block(s) of {block_max_size} bytes",
+            "{label}: LZ4 content size {content_size} is inconsistent with {} block(s) of {block_max_size} bytes",
             blocks.len()
         )));
     }
@@ -728,8 +1422,30 @@ pub fn lz4_frame_index(path: &Path) -> Result<Lz4FrameIndex> {
         content_size,
         block_max_size,
         blocks,
-        file_len,
+        file_len: frame_len,
     })
+}
+
+/// Index an LZ4 frame stored inside a larger file at `[offset, offset + len)`.
+/// Returned block offsets and `file_len` are relative to the frame start.
+pub fn lz4_frame_index_range(path: &Path, offset: u64, len: u64) -> Result<Lz4FrameIndex> {
+    let mut f = File::open(path).map_err(|e| BridgeError::Io(format!("{path:?}: {e}")))?;
+    let file_len = f
+        .metadata()
+        .map_err(|e| BridgeError::Io(e.to_string()))?
+        .len();
+    let end = offset.checked_add(len).ok_or_else(|| {
+        BridgeError::InvalidArgument(format!("{path:?}: LZ4 frame range overflow"))
+    })?;
+    if end > file_len {
+        return Err(BridgeError::InvalidArgument(format!(
+            "{path:?}: LZ4 frame range {offset}+{len} exceeds file size {file_len}"
+        )));
+    }
+    f.seek(SeekFrom::Start(offset))
+        .map_err(|e| BridgeError::Io(e.to_string()))?;
+    let label = format!("{path:?} @ {offset}");
+    lz4_frame_index_reader(&mut f, len, &label)
 }
 
 /// True when this frame can be streamed to a bootloader that advertises
@@ -1760,5 +2476,374 @@ mod tests {
         let src = tmp.path().join("bad.img.lz4");
         fs::write(&src, b"not an lz4 frame").unwrap();
         assert!(prepare_standalone_image(&src, 0).is_err());
+    }
+
+    fn multi_tar(members: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut b = tar::Builder::new(Vec::new());
+        for (name, body) in members {
+            let mut h = tar::Header::new_ustar();
+            h.set_path(name).unwrap();
+            h.set_size(body.len() as u64);
+            h.set_mode(0o644);
+            h.set_cksum();
+            b.append(&h, *body).unwrap();
+        }
+        b.into_inner().unwrap()
+    }
+
+    fn read_all_member(member: &PreparedArchiveMember) -> Vec<u8> {
+        let mut r = open_prepared_reader(member).unwrap();
+        let mut out = Vec::new();
+        r.read_to_end(&mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn prepare_archive_members_streams_all_member_kinds_without_staging() {
+        let tmp = tempfile::tempdir().unwrap();
+        let raw = (0..4096u32).map(|i| (i % 251) as u8).collect::<Vec<_>>();
+        let lz4_payload = (0..70_000u32).map(|i| (i % 239) as u8).collect::<Vec<_>>();
+        let lz4 = lz4_bytes_of(
+            &lz4_payload,
+            lz4_flex::frame::BlockSize::Max64KB,
+            true,
+        );
+        let zst_payload = (0..5000u32).map(|i| (i % 199) as u8).collect::<Vec<_>>();
+        let zst = zstd::stream::encode_all(zst_payload.as_slice(), 3).unwrap();
+        let sparse_raw = vec![b'S'; 8192];
+        let sparse = sparse_raw_fixture(4096, &sparse_raw);
+        let metadata = b"8192";
+
+        let tar_bytes = multi_tar(&[
+            ("boot.img.lz4", &lz4),
+            ("vendor.img.zst", &zst),
+            ("super.img", &sparse),
+            ("raw.img", &raw),
+            ("meta-data/super_used_size.txt", metadata),
+        ]);
+        let path = tmp.path().join("fw.tar");
+        fs::write(&path, &tar_bytes).unwrap();
+        let archive = path.to_string_lossy().to_string();
+        let workdir = tmp.path().join("fallback-stage");
+        let prepared = prepare_archive_members(&archive, &workdir).unwrap();
+        assert!(
+            !workdir.exists(),
+            "streaming prepare must not create/extract into fallback workdir"
+        );
+        let names: Vec<&str> = prepared.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "boot.img.lz4",
+                "vendor.img.zst",
+                "super.img",
+                "raw.img",
+                "meta-data/super_used_size.txt"
+            ]
+        );
+        for m in &prepared {
+            assert!(matches!(
+                &m.storage,
+                MemberStorage::ArchiveRange { archive: a, .. } if a == &archive
+            ));
+        }
+
+        let boot = &prepared[0];
+        assert!(matches!(boot.encoding, MemberEncoding::Lz4Indexed { .. }));
+        assert!(boot.lz4_source);
+        assert_eq!(boot.stored_size, lz4.len() as u64);
+        assert_eq!(boot.prepared_size, lz4_payload.len() as u64);
+        assert!(boot.sparse.is_none());
+        assert_eq!(read_all_member(boot), lz4_payload);
+
+        let vendor = &prepared[1];
+        assert!(matches!(vendor.encoding, MemberEncoding::Zstd));
+        assert!(!vendor.lz4_source);
+        assert_eq!(vendor.prepared_size, zst_payload.len() as u64);
+        assert_eq!(read_all_member(vendor), zst_payload);
+
+        let super_member = &prepared[2];
+        assert!(matches!(super_member.encoding, MemberEncoding::Raw));
+        assert!(!super_member.lz4_source);
+        assert_eq!(super_member.prepared_size, sparse_raw.len() as u64);
+        let info = super_member.sparse.expect("sparse info missing");
+        assert_eq!(info.expanded_size, sparse_raw.len() as u64);
+        assert_eq!(read_all_member(super_member), sparse_raw);
+
+        let raw_member = &prepared[3];
+        assert!(matches!(raw_member.encoding, MemberEncoding::Raw));
+        assert_eq!(raw_member.prepared_size, raw.len() as u64);
+        assert_eq!(read_all_member(raw_member), raw);
+
+        let meta_member = &prepared[4];
+        assert_eq!(
+            read_prepared_bytes(meta_member, 64 * 1024).unwrap(),
+            metadata
+        );
+        assert_eq!(
+            read_prepared_bytes(meta_member, metadata.len()).unwrap(),
+            metadata
+        );
+        let err = read_prepared_bytes(meta_member, metadata.len() - 1).unwrap_err();
+        assert!(
+            matches!(err, BridgeError::InvalidArgument(_)),
+            "unexpected error {err}"
+        );
+    }
+
+    #[test]
+    fn prepare_archive_members_verifies_md5_trailer_and_bounds_payload() {
+        let tmp = tempfile::tempdir().unwrap();
+        let raw = tar_payload("boot.img", b"bootdata");
+        let md5 = to_hex(&Md5::digest(&raw));
+        let mut full = raw.clone();
+        full.extend_from_slice(format!("{md5}  fw.tar\n").as_bytes());
+        let path = tmp.path().join("fw.tar.md5");
+        fs::write(&path, &full).unwrap();
+        let archive = path.to_string_lossy().to_string();
+        let workdir = tmp.path().join("stage");
+        let prepared = prepare_archive_members(&archive, &workdir).unwrap();
+        assert!(!workdir.exists());
+        assert_eq!(prepared.len(), 1);
+        assert_eq!(prepared[0].name, "boot.img");
+        assert_eq!(prepared[0].prepared_size, 8);
+        assert_eq!(read_all_member(&prepared[0]), b"bootdata");
+        assert!(matches!(
+            prepared[0].storage,
+            MemberStorage::ArchiveRange { .. }
+        ));
+
+        // Tampering with the payload must fail pre-USB validation.
+        let mut bad = full.clone();
+        bad[600] ^= 0xFF;
+        let bad_path = tmp.path().join("bad.tar.md5");
+        fs::write(&bad_path, &bad).unwrap();
+        assert!(prepare_archive_members(&bad_path.to_string_lossy(), &workdir).is_err());
+        assert!(!workdir.exists());
+    }
+
+    #[test]
+    fn prepare_archive_members_detects_ddp_super_used_size() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut raw = vec![0u8; 8192];
+        raw[0x400..0x404].copy_from_slice(&4096u32.to_le_bytes());
+        raw[0x1000..0x1004].copy_from_slice(&0x616C_4467u32.to_le_bytes());
+        let sparse = sparse_raw_fixture(4096, &raw);
+        let lz4_raw = lz4_bytes_of(&raw, lz4_flex::frame::BlockSize::Max64KB, true);
+        let lz4_sparse = lz4_bytes_of(&sparse, lz4_flex::frame::BlockSize::Max64KB, true);
+        let zst_sparse = zstd::stream::encode_all(sparse.as_slice(), 3).unwrap();
+        let tar_bytes = multi_tar(&[
+            ("super_raw.img", &raw),
+            ("super_sparse.img", &sparse),
+            ("super_lz4.img.lz4", &lz4_raw),
+            ("super_lz4_sparse.img.lz4", &lz4_sparse),
+            ("super_zst_sparse.img.zst", &zst_sparse),
+        ]);
+        let path = tmp.path().join("fw.tar");
+        fs::write(&path, &tar_bytes).unwrap();
+        let prepared = prepare_archive_members(
+            &path.to_string_lossy(),
+            &tmp.path().join("unused-stage"),
+        )
+        .unwrap();
+        for m in &prepared {
+            assert_eq!(
+                m.super_used_size,
+                Some(4096),
+                "{}: missing DDP used size",
+                m.name
+            );
+            assert_eq!(m.prepared_size, raw.len() as u64, "{}", m.name);
+            assert_eq!(read_all_member(m), raw, "{}", m.name);
+        }
+        assert!(prepared[0].sparse.is_none());
+        assert!(prepared[1].sparse.is_some());
+        assert!(matches!(
+            prepared[2].encoding,
+            MemberEncoding::Lz4Indexed { .. }
+        ));
+        assert!(prepared[2].sparse.is_none());
+        assert!(matches!(
+            prepared[3].encoding,
+            MemberEncoding::Lz4Indexed { .. }
+        ));
+        assert!(prepared[3].sparse.is_some());
+        assert!(matches!(prepared[4].encoding, MemberEncoding::Zstd));
+        assert!(prepared[4].sparse.is_some());
+    }
+
+    #[test]
+    fn lz4_range_index_is_frame_relative_and_bounds_checked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = vec![b'A'; 1_572_864]; // 1.5 MiB -> two 1 MiB blocks
+        let lz4_bytes = lz4_bytes_of(&data, lz4_flex::frame::BlockSize::Max1MB, true);
+        let tar_bytes = multi_tar(&[
+            ("prefix.bin", &vec![b'P'; 777]),
+            ("boot.img.lz4", &lz4_bytes),
+        ]);
+        let path = tmp.path().join("fw.tar");
+        fs::write(&path, &tar_bytes).unwrap();
+        let prepared = prepare_archive_members(
+            &path.to_string_lossy(),
+            &tmp.path().join("unused-stage"),
+        )
+        .unwrap();
+        let lz4_member = &prepared[1];
+        let member_offset = match &lz4_member.storage {
+            MemberStorage::ArchiveRange { offset, .. } => *offset,
+            other => panic!("unexpected storage {other:?}"),
+        };
+        assert!(member_offset > 0);
+        let index = match &lz4_member.encoding {
+            MemberEncoding::Lz4Indexed { index } => index.clone(),
+            other => panic!("unexpected encoding {other:?}"),
+        };
+        assert_eq!(index.content_size, data.len() as u64);
+        assert_eq!(index.block_max_size, LZ4_PASSTHROUGH_BLOCK_SIZE);
+        assert_eq!(index.file_len, lz4_bytes.len() as u64);
+        assert_eq!(index.blocks.len(), 2);
+        assert_eq!(index.blocks[0].offset, 15, "offsets must be frame-relative");
+
+        // A standalone file index produces the same frame-relative offsets.
+        let standalone = tmp.path().join("boot.img.lz4");
+        fs::write(&standalone, &lz4_bytes).unwrap();
+        let file_index = lz4_frame_index(&standalone).unwrap();
+        assert_eq!(file_index.content_size, index.content_size);
+        assert_eq!(file_index.file_len, index.file_len);
+        assert_eq!(
+            file_index.blocks.iter().map(|b| b.offset).collect::<Vec<_>>(),
+            index.blocks.iter().map(|b| b.offset).collect::<Vec<_>>()
+        );
+
+        let range_index =
+            lz4_frame_index_range(&path, member_offset, lz4_bytes.len() as u64).unwrap();
+        assert_eq!(range_index.content_size, index.content_size);
+        assert_eq!(range_index.file_len, index.file_len);
+        assert_eq!(
+            range_index
+                .blocks
+                .iter()
+                .map(|b| (b.offset, b.stored_len))
+                .collect::<Vec<_>>(),
+            index
+                .blocks
+                .iter()
+                .map(|b| (b.offset, b.stored_len))
+                .collect::<Vec<_>>()
+        );
+
+        // Passthrough slices read via archive offset + frame-relative offset
+        // must be byte-identical to the frame bytes.
+        let archive_bytes = fs::read(&path).unwrap();
+        let slices = lz4_passthrough_slices(&index, LZ4_PASSTHROUGH_BLOCK_SIZE);
+        assert_eq!(slices.len(), 2);
+        let mut reassembled = Vec::new();
+        for s in &slices {
+            let start = member_offset as usize + s.offset as usize;
+            let end = start + s.stored_len as usize;
+            reassembled.extend_from_slice(&archive_bytes[start..end]);
+        }
+        assert_eq!(
+            reassembled,
+            &lz4_bytes[15..lz4_bytes.len() - 4],
+            "slice reads do not match the frame payload"
+        );
+
+        let archive_len = archive_bytes.len() as u64;
+        assert!(lz4_frame_index_range(&path, archive_len, 1).is_err());
+        assert!(lz4_frame_index_range(&path, archive_len - 10, 11).is_err());
+        assert!(lz4_frame_index_range(&path, u64::MAX, 1).is_err());
+        assert!(
+            lz4_frame_index_range(
+                &path,
+                member_offset,
+                lz4_bytes.len() as u64 + 4
+            )
+            .is_err(),
+            "trailing bytes in the range must be rejected as length mismatch"
+        );
+    }
+
+    #[test]
+    fn prepare_archive_members_lz4_stream_without_content_size() {
+        let tmp = tempfile::tempdir().unwrap();
+        let payload = (0..9000u32).map(|i| (i % 247) as u8).collect::<Vec<_>>();
+        let stream_frame =
+            lz4_bytes_of(&payload, lz4_flex::frame::BlockSize::Max64KB, false);
+        let sparse_raw = vec![b'S'; 8192];
+        let sparse = sparse_raw_fixture(4096, &sparse_raw);
+        let sparse_frame =
+            lz4_bytes_of(&sparse, lz4_flex::frame::BlockSize::Max64KB, false);
+        let tar_bytes = multi_tar(&[
+            ("boot.img.lz4", &stream_frame),
+            ("super_sparse.img.lz4", &sparse_frame),
+        ]);
+        let path = tmp.path().join("fw.tar");
+        fs::write(&path, &tar_bytes).unwrap();
+        let prepared = prepare_archive_members(
+            &path.to_string_lossy(),
+            &tmp.path().join("unused-stage"),
+        )
+        .unwrap();
+        let boot = &prepared[0];
+        assert!(matches!(boot.encoding, MemberEncoding::Lz4Stream));
+        assert!(boot.lz4_source);
+        assert_eq!(boot.prepared_size, payload.len() as u64);
+        assert_eq!(read_all_member(boot), payload);
+
+        let sparse_member = &prepared[1];
+        assert!(matches!(
+            sparse_member.encoding,
+            MemberEncoding::Lz4Stream
+        ));
+        let info = sparse_member.sparse.expect("sparse info missing");
+        assert_eq!(info.expanded_size, sparse_raw.len() as u64);
+        assert_eq!(sparse_member.prepared_size, sparse_raw.len() as u64);
+        assert_eq!(read_all_member(sparse_member), sparse_raw);
+    }
+
+    #[test]
+    fn prepare_archive_members_rejects_corrupt_members_without_staging() {
+        let tmp = tempfile::tempdir().unwrap();
+        let valid_sparse = sparse_raw_fixture(4096, &vec![b'S'; 8192]);
+        let truncated_sparse = valid_sparse[..valid_sparse.len() - 100].to_vec();
+        let mut bad_sparse_header = crate::sparse::SPARSE_MAGIC.to_le_bytes().to_vec();
+        bad_sparse_header.extend_from_slice(&[0u8; 8]);
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("bad.img.lz4", b"not an lz4 frame".to_vec()),
+            ("bad.img.zst", b"not a zstd frame".to_vec()),
+            ("bad_sparse.img", truncated_sparse),
+            ("bad_sparse_header.img", bad_sparse_header),
+        ];
+        for (i, (name, body)) in cases.iter().enumerate() {
+            let tar_bytes = multi_tar(&[(name, body.as_slice())]);
+            let path = tmp.path().join(format!("fw{i}.tar"));
+            fs::write(&path, &tar_bytes).unwrap();
+            let workdir = tmp.path().join(format!("stage{i}"));
+            let err = prepare_archive_members(&path.to_string_lossy(), &workdir)
+                .expect_err(&format!("{name} must be rejected"));
+            assert!(
+                matches!(err, BridgeError::InvalidArgument(_)),
+                "{name}: unexpected error {err}"
+            );
+            assert!(
+                !workdir.exists(),
+                "{name}: regular archive fell back to staging"
+            );
+        }
+    }
+
+    #[test]
+    fn prepare_archive_members_rejects_traversal_member() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = make_raw_tar(&tmp, "../escape.img", "evil.tar");
+        let workdir = tmp.path().join("stage");
+        let err = prepare_archive_members(&p, &workdir).unwrap_err();
+        assert!(
+            matches!(err, BridgeError::Firmware(FirmwareError::ArchiveError(_))),
+            "unexpected {err}"
+        );
+        assert!(!workdir.exists());
+        assert!(!tmp.path().join("escape.img").exists());
     }
 }
