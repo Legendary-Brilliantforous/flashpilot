@@ -37,12 +37,12 @@
  "gated_count": 418,
  "gated_triples_sha256": "c89accef0ab188c339ca32c5a494e8d20d456d83b57c448639d8b9d665637d75",
  "gated_unique_triples": 61,
- "core_flows": 116,
+ "core_flows": 120,
  "action_meta": 62,
  "pages": {
   "samsung": {
-   "widgets": 488,
-   "buttons": 226,
+   "widgets": 493,
+   "buttons": 230,
    "acts": [
     "_qr_generator",
     "adb_enable",
@@ -55,7 +55,7 @@
     "pac_pack",
     "screen_lock"
    ],
-   "btn_sha": "2907dbbaecccb92b"
+   "btn_sha": "8cd5d066b8c50ee4"
   },
   "dev_apple": {
    "widgets": 65,
