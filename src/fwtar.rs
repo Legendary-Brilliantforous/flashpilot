@@ -592,6 +592,7 @@ pub fn stage_archive(tar_path: &str, out_dir: &Path) -> Result<Vec<StagedMember>
 
 /// Stage a full firmware archive and return `(member_name, prepared_path)`
 /// pairs in archive order. Compatibility wrapper over [`stage_archive`].
+#[allow(dead_code)]
 pub fn prepare_archive(tar_path: &str, out_dir: &Path) -> Result<Vec<(String, PathBuf)>> {
     Ok(stage_archive(tar_path, out_dir)?
         .into_iter()
