@@ -3819,31 +3819,10 @@ pub fn flow_detect(out: &mut Vec<String>) -> Result<()> {
 /// `download_mode_info` — Odin handshake + device PIT dump (native engine).
 pub fn flow_download_mode_info(target: &str, out: &mut Vec<String>) -> Result<()> {
     out.push("DOWNLOAD MODE INFO - Odin protocol".to_string());
-    // Resolve the target: explicit wins, else the first download-mode device.
-    let target = if !target.is_empty() {
-        target.to_string()
-    } else {
-        let devices = crate::usb::collect_devices(Some(0x04E8))
-            .map_err(|e| BridgeError::Io(e.to_string()))?;
-        let dl: Vec<_> = devices
-            .iter()
-            .filter(|d| crate::usb::SAMSUNG_ODIN_PIDS.contains(&d.pid))
-            .collect();
-        if dl.is_empty() {
-            out.push("PHONE: enter download mode (power off, hold Volume Down +".to_string());
-            out.push("  Power, then press Volume Up to 'Downloading...'), keep it".to_string());
-            out.push("  plugged in.".to_string());
-            return Err(BridgeError::DeviceState(
-                crate::error::DeviceStateError::NotInDownloadMode,
-            ));
-        }
-        let d = dl[0];
-        out.push(format!(
-            "  USB: 04e8:{:04x} bus={} addr={}",
-            d.pid, d.bus, d.address
-        ));
-        format!("{:04x}:{:04x}@{}:{}", d.vid, d.pid, d.bus, d.address)
-    };
+    // Resolve the target: explicit wins, else auto-select the only
+    // download-mode device (refuse when several are present).
+    let target = require_download_target(target, out)?;
+    out.push(format!("  USB: {target}"));
     match crate::sam_download::odin_connect(&target) {
         Ok(text) => out.push(format!(
             "  handshake: OK  ({})",
@@ -4526,29 +4505,9 @@ pub fn flow_odin_flash_tar(target: &str, tar_path: &str, out: &mut Vec<String>) 
         found
     };
     out.push(format!("  Archive: {tar}"));
-    // Device: explicit target wins, else the first download-mode device.
-    let target_owned = target.to_string();
-    let target = if !target_owned.is_empty() {
-        target_owned
-    } else {
-        let devices = crate::usb::collect_devices(Some(0x04E8))
-            .map_err(|e| BridgeError::Io(e.to_string()))?;
-        let dl: Vec<_> = devices
-            .iter()
-            .filter(|d| crate::usb::SAMSUNG_ODIN_PIDS.contains(&d.pid))
-            .collect();
-        if dl.is_empty() {
-            out.push("  No Samsung phone in download mode - put it in download mode".to_string());
-            out.push(
-                "  (power off, Volume Down + Power, Volume Up to continue) and rerun.".to_string(),
-            );
-            return Err(BridgeError::DeviceState(
-                crate::error::DeviceStateError::NotInDownloadMode,
-            ));
-        }
-        let d = dl[0];
-        format!("{:04x}:{:04x}@{}:{}", d.vid, d.pid, d.bus, d.address)
-    };
+    // Device: explicit target wins, else auto-select the only download-mode
+    // device (refuse when several are present).
+    let target = require_download_target(target, out)?;
     out.push(format!("  Device: {target}"));
     out.push("  Flashing (native engine: md5 -> stage -> PIT gate -> flash) ...".to_string());
     match crate::sam_download::odin_flash_tar(&target, &tar, false, true) {
@@ -5096,10 +5055,18 @@ fn find_combo_tar(out: &mut Vec<String>) -> Option<String> {
     None
 }
 
-fn first_download_device(out: &mut Vec<String>) -> Option<String> {
-    let devices = crate::usb::collect_devices(Some(0x04E8))
-        .map_err(|e| BridgeError::Io(e.to_string()))
-        .ok()?;
+/// Resolve a download-mode target for device-touching flows: an explicit
+/// target wins; with exactly one download-mode device it is auto-selected
+/// and named in the transcript; with several, every candidate is listed and
+/// the caller must pin one; with none, the usual download-mode guidance is
+/// shown. Mirrors the "more than one device" refusal pattern of adb.
+fn require_download_target(target: &str, out: &mut Vec<String>) -> Result<String> {
+    let target = target.trim();
+    if !target.is_empty() {
+        return Ok(target.to_string());
+    }
+    let devices =
+        crate::usb::collect_devices(Some(0x04E8)).map_err(|e| BridgeError::Io(e.to_string()))?;
     let dl: Vec<_> = devices
         .iter()
         .filter(|d| crate::usb::SAMSUNG_ODIN_PIDS.contains(&d.pid))
@@ -5108,12 +5075,30 @@ fn first_download_device(out: &mut Vec<String>) -> Option<String> {
         out.push("PHONE: enter download mode (power off, hold Volume Down + Power,".to_string());
         out.push("  then press Volume Up to the 'Downloading...' screen 04e8:685d),".to_string());
         out.push("  keep it plugged in.".to_string());
-        return None;
+        return Err(BridgeError::DeviceState(
+            crate::error::DeviceStateError::NotInDownloadMode,
+        ));
     }
-    let d = dl[0];
-    Some(format!(
-        "{:04x}:{:04x}@{}:{}",
-        d.vid, d.pid, d.bus, d.address
+    if dl.len() == 1 {
+        let d = dl[0];
+        let transport = format!("{:04x}:{:04x}@{}:{}", d.vid, d.pid, d.bus, d.address);
+        out.push(format!("  Device: {transport} (only download-mode device)"));
+        return Ok(transport);
+    }
+    for d in &dl {
+        out.push(format!(
+            "  {:04x}:{:04x} bus={} addr={} (download mode)",
+            d.vid, d.pid, d.bus, d.address
+        ));
+    }
+    out.push(
+        "  Multiple download-mode devices present - pin one with \
+         --target vid:pid@bus:addr (or --serial)."
+            .to_string(),
+    );
+    Err(BridgeError::InvalidArgument(
+        "multiple download-mode devices present; pin one with --target vid:pid@bus:addr (or --serial)"
+            .into(),
     ))
 }
 
@@ -5123,9 +5108,10 @@ struct DownloadMatch {
     serial: String,
 }
 
-/// Resolve the Odin target. An unpinned run keeps the legacy first-device
-/// behaviour; a pinned target must match exactly one download-mode device and
-/// never silently falls back to another phone.
+/// Resolve the Odin target. An unpinned run auto-selects when exactly one
+/// download-mode device is present and refuses when several are (pin one with
+/// --target/--serial); a pinned target must match exactly one download-mode
+/// device and never silently falls back to another phone.
 fn resolve_download_device(target: &str, out: &mut Vec<String>) -> Result<DownloadMatch> {
     let devices =
         crate::usb::collect_devices(Some(0x04E8)).map_err(|e| BridgeError::Io(e.to_string()))?;
@@ -5144,7 +5130,27 @@ fn resolve_download_device(target: &str, out: &mut Vec<String>) -> Result<Downlo
 
     let target = target.trim();
     if target.is_empty() {
+        if dl.len() > 1 {
+            for d in &dl {
+                out.push(format!(
+                    "  {:04x}:{:04x} bus={} addr={} (download mode)",
+                    d.vid, d.pid, d.bus, d.address
+                ));
+            }
+            out.push(
+                "  Multiple download-mode devices present - pin one with \
+                 --target vid:pid@bus:addr (or --serial)."
+                    .to_string(),
+            );
+            return Err(BridgeError::InvalidArgument(
+                "multiple download-mode devices present; pin one with --target vid:pid@bus:addr (or --serial)".into(),
+            ));
+        }
         let d = dl[0];
+        out.push(format!(
+            "  Device: {:04x}:{:04x}@{}:{} (only download-mode device)",
+            d.vid, d.pid, d.bus, d.address
+        ));
         return Ok(DownloadMatch {
             transport: format!("{:04x}:{:04x}@{}:{}", d.vid, d.pid, d.bus, d.address),
             serial: crate::usb::filtering::normalize_serial(d.serial.as_deref()),
@@ -7478,19 +7484,7 @@ pub fn flow_efs_restore(serial_want: &str, backup: &str, out: &mut Vec<String>) 
 /// PIT (native engine; --file = the firmware PIT).
 pub fn flow_odin_pit_tools(target: &str, fw_pit: &str, out: &mut Vec<String>) -> Result<()> {
     out.push("PIT TOOLS (DUMP / COMPARE)".to_string());
-    let target_owned = target.to_string();
-    let target = if !target_owned.is_empty() {
-        target_owned
-    } else {
-        match first_download_device(out) {
-            Some(t) => t,
-            None => {
-                return Err(BridgeError::DeviceState(
-                    crate::error::DeviceStateError::NotInDownloadMode,
-                ))
-            }
-        }
-    };
+    let target = require_download_target(target, out)?;
     out.push(format!("  Target: {target}"));
     match crate::sam_download::odin_pit(&target, None) {
         Ok(text) => out.push(format!("  device PIT: {}", &text[..text.len().min(200)])),
@@ -7526,19 +7520,7 @@ pub fn flow_odin_flash_partition(
         ));
     }
     let (partition, image) = spec.split_once('=').unwrap();
-    let target_owned = target.to_string();
-    let target = if !target_owned.is_empty() {
-        target_owned
-    } else {
-        match first_download_device(out) {
-            Some(t) => t,
-            None => {
-                return Err(BridgeError::DeviceState(
-                    crate::error::DeviceStateError::NotInDownloadMode,
-                ))
-            }
-        }
-    };
+    let target = require_download_target(target, out)?;
     out.push(format!(
         "  Target: {target}  flashing {partition} <- {image}"
     ));
@@ -7588,19 +7570,7 @@ pub fn flow_odin_flash_multi(
             "no partition=image entries".to_string(),
         ));
     }
-    let target_owned = target.to_string();
-    let target = if !target_owned.is_empty() {
-        target_owned
-    } else {
-        match first_download_device(out) {
-            Some(t) => t,
-            None => {
-                return Err(BridgeError::DeviceState(
-                    crate::error::DeviceStateError::NotInDownloadMode,
-                ))
-            }
-        }
-    };
+    let target = require_download_target(target, out)?;
     out.push(format!(
         "  Target: {target}  flashing {} partition(s)",
         entries.len()
@@ -7648,19 +7618,7 @@ pub fn flow_odin_send_pit(
             "--i-understand required to repartition (or --dry-run to inspect only)".to_string(),
         ));
     }
-    let target_owned = target.to_string();
-    let target = if !target_owned.is_empty() {
-        target_owned
-    } else {
-        match first_download_device(out) {
-            Some(t) => t,
-            None => {
-                return Err(BridgeError::DeviceState(
-                    crate::error::DeviceStateError::NotInDownloadMode,
-                ))
-            }
-        }
-    };
+    let target = require_download_target(target, out)?;
     out.push(format!(
         "  Target: {target}  PIT: {pit}{}",
         if dry_run { "  (dry-run)" } else { "" }
@@ -7704,18 +7662,7 @@ pub fn flow_odin_erase_userdata(
             "--i-understand required to erase userdata (or --dry-run to validate only)".to_string(),
         ));
     }
-    let target = if !target.is_empty() {
-        target.to_string()
-    } else {
-        match first_download_device(out) {
-            Some(t) => t,
-            None => {
-                return Err(BridgeError::DeviceState(
-                    crate::error::DeviceStateError::NotInDownloadMode,
-                ))
-            }
-        }
-    };
+    let target = require_download_target(target, out)?;
     out.push(format!(
         "  Target: {target}{}",
         if dry_run { "  (dry-run)" } else { "" }
@@ -7743,18 +7690,7 @@ pub fn flow_odin_t_flash(
 ) -> Result<()> {
     out.push("ENABLE T-FLASH (Odin protocol)".to_string());
     out.push("  WARNING: T-Flash changes the bootloader's next-flash behaviour and can relax size checks.".to_string());
-    let target = if !target.is_empty() {
-        target.to_string()
-    } else {
-        match first_download_device(out) {
-            Some(t) => t,
-            None => {
-                return Err(BridgeError::DeviceState(
-                    crate::error::DeviceStateError::NotInDownloadMode,
-                ))
-            }
-        }
-    };
+    let target = require_download_target(target, out)?;
     out.push(format!(
         "  Target: {target}{}",
         if dry_run { "  (dry-run)" } else { "" }
@@ -7796,18 +7732,7 @@ pub fn flow_odin_set_sales_code(
     let normalized = crate::sam_download::normalize_sales_code(code)
         .map_err(BridgeError::InvalidArgument)?;
     let code = String::from_utf8_lossy(&normalized).to_string();
-    let target = if !target.is_empty() {
-        target.to_string()
-    } else {
-        match first_download_device(out) {
-            Some(t) => t,
-            None => {
-                return Err(BridgeError::DeviceState(
-                    crate::error::DeviceStateError::NotInDownloadMode,
-                ))
-            }
-        }
-    };
+    let target = require_download_target(target, out)?;
     out.push(format!(
         "  Target: {target}  Code: {code}{}",
         if dry_run { "  (dry-run)" } else { "" }
@@ -7835,18 +7760,7 @@ pub fn flow_odin_reboot_download(
 ) -> Result<()> {
     out.push("REBOOT TO DOWNLOAD MODE (Odin protocol)".to_string());
     out.push("  Rebooting ends the current Odin session and re-enters download mode.".to_string());
-    let target = if !target.is_empty() {
-        target.to_string()
-    } else {
-        match first_download_device(out) {
-            Some(t) => t,
-            None => {
-                return Err(BridgeError::DeviceState(
-                    crate::error::DeviceStateError::NotInDownloadMode,
-                ))
-            }
-        }
-    };
+    let target = require_download_target(target, out)?;
     out.push(format!(
         "  Target: {target}{}",
         if dry_run { "  (dry-run)" } else { "" }
@@ -8335,8 +8249,8 @@ pub fn flow_odin_preflight(out: &mut Vec<String>) -> Result<()> {
         let _ = std::fs::remove_dir_all(&workdir);
     }
     // 2. PIT health
-    match first_download_device(out) {
-        Some(target) => {
+    match require_download_target("", out) {
+        Ok(target) => {
             out.push(format!("  2. Device: {target} (download mode)"));
             match crate::sam_download::odin_pit(&target, None) {
                 Ok(text) => out.push(format!("     PIT: {} bytes (read OK)", text.len())),
@@ -8346,7 +8260,13 @@ pub fn flow_odin_preflight(out: &mut Vec<String>) -> Result<()> {
                 }
             }
         }
-        None => {
+        Err(BridgeError::InvalidArgument(_)) => {
+            out.push(
+                "  2. Device: (multiple download-mode devices - pin one; PIT check skipped)"
+                    .to_string(),
+            );
+        }
+        Err(_) => {
             out.push("  2. Device: (not in download mode — PIT check skipped)".to_string());
         }
     }
@@ -8839,17 +8759,7 @@ pub fn flow_odin_advanced_flash(target: &str, out: &mut Vec<String>) -> Result<(
         out.push("  EFS clear requested (ODIN_EFS_CLEAR / ODIN4_ERASE_NV)".to_string());
     }
 
-    let mut target_owned = target.to_string();
-    if target_owned.is_empty() {
-        target_owned = match first_download_device(out) {
-            Some(t) => t,
-            None => {
-                return Err(BridgeError::DeviceState(
-                    crate::error::DeviceStateError::NotInDownloadMode,
-                ))
-            }
-        };
-    }
+    let target_owned = require_download_target(target, out)?;
     out.push(format!(
         "  Target: {target_owned}  slots: {}",
         slots
