@@ -155,6 +155,136 @@ impl Device {
         let _ = self.handle.clear_halt(self.in_ep);
         let _ = self.handle.clear_halt(self.out_ep);
     }
+
+    /// Raw USB control write (LOKE handshake path). Interface index is
+    /// always 0; the error surfaces as the plain libusb error string.
+    fn control_write(
+        &self,
+        rt: u8,
+        req: u8,
+        value: u16,
+        data: &[u8],
+        timeout: Duration,
+    ) -> OdinResult<()> {
+        self.handle
+            .write_control(rt, req, value, 0, data, timeout)
+            .map(|_| ())
+            .map_err(OdinError::from)
+    }
+
+    /// Raw USB control read (LOKE handshake path). Interface index is
+    /// always 0; returns the first `n` transferred bytes.
+    fn control_read(
+        &self,
+        rt: u8,
+        req: u8,
+        value: u16,
+        len: usize,
+        timeout: Duration,
+    ) -> OdinResult<Vec<u8>> {
+        let mut buf = vec![0u8; len];
+        let n = self
+            .handle
+            .read_control(rt, req, value, 0, &mut buf, timeout)
+            .map_err(OdinError::from)?;
+        buf.truncate(n);
+        Ok(buf)
+    }
+
+    /// Direct endpoint bulk read (MTK download-agent raw PIT path). Fills
+    /// up to `buf.len()` bytes and returns how many arrived.
+    fn read_bulk_ep(&self, buf: &mut [u8], timeout: Duration) -> OdinResult<usize> {
+        self.handle
+            .read_bulk(self.in_ep, buf, timeout)
+            .map_err(OdinError::from)
+    }
+}
+
+/// Transport seam between the Odin framing/session layer and the USB device.
+/// `Device` is the real implementation; tests script a mock so the protocol
+/// ladder, session negotiation, flash geometry and PIT transfer are all
+/// verifiable without hardware. Monomorphized generics only - the hot path
+/// keeps zero runtime overhead.
+trait OdinTransport {
+    fn send_raw(&self, data: &[u8]) -> OdinResult<()>;
+    fn send_raw_fast(&self, data: &[u8]) -> OdinResult<()>;
+    fn recv_raw(&self, len: usize, timeout: u64) -> OdinResult<Vec<u8>>;
+    /// Only the concrete `open_and_handshake` recovery ladder resets the port
+    /// (on the real `Device`, via the inherent method); the trait keeps the
+    /// seam so mocks can record resets symmetrically with `clear_halt_pair`.
+    #[allow(dead_code)]
+    fn reset_port(&self) -> bool;
+    fn clear_halt_pair(&self);
+    /// Raw USB control transfer (used only by the LOKE control handshake).
+    fn control_write(
+        &self,
+        rt: u8,
+        req: u8,
+        value: u16,
+        data: &[u8],
+        timeout: Duration,
+    ) -> OdinResult<()>;
+    fn control_read(
+        &self,
+        rt: u8,
+        req: u8,
+        value: u16,
+        len: usize,
+        timeout: Duration,
+    ) -> OdinResult<Vec<u8>>;
+    /// Direct endpoint bulk read (used only by the MTK download-agent raw PIT read).
+    fn read_bulk_ep(&self, buf: &mut [u8], timeout: Duration) -> OdinResult<usize>;
+}
+
+/// The real transport delegates to the inherent `Device` methods - the
+/// single source of wire logic, no duplication.
+impl OdinTransport for Device {
+    fn send_raw(&self, data: &[u8]) -> OdinResult<()> {
+        Device::send_raw(self, data)
+    }
+    fn send_raw_fast(&self, data: &[u8]) -> OdinResult<()> {
+        Device::send_raw_fast(self, data)
+    }
+    fn recv_raw(&self, len: usize, timeout: u64) -> OdinResult<Vec<u8>> {
+        Device::recv_raw(self, len, timeout)
+    }
+    fn reset_port(&self) -> bool {
+        Device::reset_port(self)
+    }
+    fn clear_halt_pair(&self) {
+        Device::clear_halt_pair(self)
+    }
+    fn control_write(
+        &self,
+        rt: u8,
+        req: u8,
+        value: u16,
+        data: &[u8],
+        timeout: Duration,
+    ) -> OdinResult<()> {
+        Device::control_write(self, rt, req, value, data, timeout)
+    }
+    fn control_read(
+        &self,
+        rt: u8,
+        req: u8,
+        value: u16,
+        len: usize,
+        timeout: Duration,
+    ) -> OdinResult<Vec<u8>> {
+        Device::control_read(self, rt, req, value, len, timeout)
+    }
+    fn read_bulk_ep(&self, buf: &mut [u8], timeout: Duration) -> OdinResult<usize> {
+        Device::read_bulk_ep(self, buf, timeout)
+    }
+}
+
+/// One structured recovery-ladder event, emitted as a JSON line so the
+/// GUI/bench can record every reset/claim/handshake step (alongside the
+/// human-readable lines).
+fn recovery_event(step: &str, ok: bool, detail: &str) {
+    let detail = detail.replace('\\', "\\\\").replace('"', "\\\"");
+    eprintln!("[recovery] {{\"step\":\"{step}\",\"ok\":{ok},\"detail\":\"{detail}\"}}");
 }
 
 /// Open the device and reach LOKE handshake, resilient to wedged sessions.
@@ -173,7 +303,8 @@ fn open_and_handshake(target: &str) -> OdinResult<Device> {
         match open_device_with_port(target, port_path.as_deref()) {
             Ok(dev) => {
                 port_path = dev.port_path.clone();
-                match dev.handshake() {
+                recovery_event("open", true, &format!("attempt {attempt}"));
+                match handshake(&dev) {
                     Ok(()) => return Ok(dev),
                     Err(e) => {
                         last_err = e.to_string();
@@ -181,9 +312,20 @@ fn open_and_handshake(target: &str) -> OdinResult<Device> {
                         // Clear any halted endpoints before escalating: one
                         // EPIPE otherwise makes every later bulk write fail.
                         dev.clear_halt_pair();
-                        if !crate::error::cancel_requested() && attempt < 2 && dev.reset_port() {
-                            eprintln!("[open] USB port reset issued; waiting for re-enumeration...");
-                            std::thread::sleep(Duration::from_millis(1800));
+                        if !crate::error::cancel_requested() && attempt < 2 {
+                            if dev.reset_port() {
+                                recovery_event(
+                                    "port_reset",
+                                    true,
+                                    "USB port reset issued; waiting for re-enumeration",
+                                );
+                                eprintln!(
+                                    "[open] USB port reset issued; waiting for re-enumeration..."
+                                );
+                                std::thread::sleep(Duration::from_millis(1800));
+                            } else {
+                                recovery_event("port_reset", false, "USB port reset failed");
+                            }
                         }
                         // dev dropped here -> handle closed before reopen
                     }
@@ -193,6 +335,7 @@ fn open_and_handshake(target: &str) -> OdinResult<Device> {
                 // Device may be re-enumerating after our own reset: wait+retry.
                 last_err = e.to_string();
                 eprintln!("[open] device not found (attempt {attempt}): {e}");
+                recovery_event("open", false, &format!("attempt {attempt}"));
                 if attempt < 2 {
                     std::thread::sleep(Duration::from_millis(1200));
                 }
@@ -276,6 +419,11 @@ fn open_device_with_port(target: &str, port_path: Option<&str>) -> OdinResult<De
             .find(|d| d.bus_number() == bus && d.address() == addr)
         {
             if let Ok(h) = d.open() {
+                recovery_event(
+                    "set_config_1",
+                    true,
+                    "unconfigured device: issuing set_config(1)",
+                );
                 let _ = h.set_active_configuration(1);
                 std::thread::sleep(std::time::Duration::from_millis(600));
             }
@@ -283,8 +431,14 @@ fn open_device_with_port(target: &str, port_path: Option<&str>) -> OdinResult<De
         let devices2 = usb::collect_devices(Some(0x04e8))?;
         // The device can re-enumerate with a new address after set_config:
         // resolve by physical port path as well.
-        target_dev = locate_device(&devices2, vid, bus, addr, port_path.as_deref())
-            .cloned()
+        let reenumerated =
+            locate_device(&devices2, vid, bus, addr, port_path.as_deref()).cloned();
+        recovery_event(
+            "reenumerate",
+            reenumerated.is_some(),
+            "device lookup after set_config(1) on unconfigured device",
+        );
+        target_dev = reenumerated
             .ok_or_else(|| {
                 OdinError(
                     "device still unconfigured after set_config(1) - replug cable, re-enter Download Mode"
@@ -349,11 +503,18 @@ fn open_device_with_port(target: &str, port_path: Option<&str>) -> OdinResult<De
     // and set_active_configuration fails with EBUSY ("Resource busy") while
     // any driver is bound. auto-detach only applies at claim time, which is
     // too late for the set_config call below.
+    let mut detached = 0usize;
     for i in &target_dev.interfaces {
         if handle.kernel_driver_active(i.number).unwrap_or(false) {
             let _ = handle.detach_kernel_driver(i.number);
+            detached += 1;
         }
     }
+    recovery_event(
+        "detach_drivers",
+        true,
+        &format!("{detached} kernel driver(s) detached before set_config"),
+    );
     // Some download-mode enumerations come up unconfigured (config value 0);
     // libusb refuses to claim interfaces until a configuration is active.
     // Setting configuration 1 before claiming mirrors what Windows' usbccgp
@@ -365,8 +526,12 @@ fn open_device_with_port(target: &str, port_path: Option<&str>) -> OdinResult<De
         .map(|c| c != 1)
         .unwrap_or(true);
     if need_config {
-        if let Err(e) = handle.set_active_configuration(1) {
-            eprintln!("[odin] set_active_configuration(1): {e}");
+        match handle.set_active_configuration(1) {
+            Ok(()) => recovery_event("set_config_1", true, "configuration 1 activated"),
+            Err(e) => {
+                recovery_event("set_config_1", false, &format!("set_config(1): {e}"));
+                eprintln!("[odin] set_active_configuration(1): {e}");
+            }
         }
     }
     // Claim with retries: cdc_acm/ModemManager can re-bind the CDC ACM
@@ -375,13 +540,23 @@ fn open_device_with_port(target: &str, port_path: Option<&str>) -> OdinResult<De
     // of failing on the first EBUSY.
     let mut last_err = String::from("claim iface: unknown");
     for attempt in 0..4 {
+        let mut detached = 0usize;
         for i in &target_dev.interfaces {
             if handle.kernel_driver_active(i.number).unwrap_or(false) {
                 let _ = handle.detach_kernel_driver(i.number);
+                detached += 1;
             }
+        }
+        if detached > 0 {
+            recovery_event(
+                "detach_drivers",
+                true,
+                &format!("claim retry {attempt}: {detached} kernel driver(s) detached"),
+            );
         }
         match handle.claim_interface(iface.number) {
             Ok(()) => {
+                recovery_event("claim_interface", true, &format!("attempt {attempt}"));
                 return Ok(Device {
                     handle,
                     in_ep,
@@ -390,6 +565,11 @@ fn open_device_with_port(target: &str, port_path: Option<&str>) -> OdinResult<De
                 });
             }
             Err(e) => {
+                recovery_event(
+                    "claim_interface",
+                    false,
+                    &format!("attempt {attempt}: {e}"),
+                );
                 last_err = format!("claim iface: {e}");
                 if attempt < 3 {
                     std::thread::sleep(std::time::Duration::from_millis(250));
@@ -453,333 +633,332 @@ impl Device {
         Ok(buf)
     }
 
-    /// Handshake: send "ODIN", expect "LOKE".
-    ///
-    /// Real-device finding: a process that exits mid-session (or a desynced
-    /// probe) leaves Loke believing a session is still active - it then
-    /// IGNORES the next "ODIN" until the USB device re-enumerates. Recovery
-    /// used to require unplug/replug. We instead send a blind EndSession
-    /// (0x67/0x00) between retry rounds, which unwedges the bootloader
-    /// without touching the cable.
-    fn handshake(&self) -> OdinResult<()> {
-        // Ladder (cheap, non-destructive steps first):
-        //   1. classic bulk "ODIN" probe (with one blind EndSession rescue);
-        //   2. clear a halted endpoint pair (EPIPE) - one stall otherwise
-        //      makes every later bulk call fail;
-        //   3. the LOKE control-transfer handshake (0x40/0x01 wValue 0x0200
-        //      "ODIN", 0xC0/0x01 read 4 bytes) some bootloaders answer when
-        //      their bulk path is deaf;
-        //   4. blind EndSession + RebootToDownload (0x67/0x00, 0x67/0x02) to
-        //      force a fresh download-mode epoch, then a final bulk probe.
-        if self.handshake_bulk(2).is_ok() {
-            return Ok(());
+}
+
+/// Handshake: send "ODIN", expect "LOKE".
+///
+/// Real-device finding: a process that exits mid-session (or a desynced
+/// probe) leaves Loke believing a session is still active - it then
+/// IGNORES the next "ODIN" until the USB device re-enumerates. Recovery
+/// used to require unplug/replug. We instead send a blind EndSession
+/// (0x67/0x00) between retry rounds, which unwedges the bootloader
+/// without touching the cable.
+fn handshake<T: OdinTransport>(dev: &T) -> OdinResult<()> {
+    // Ladder (cheap, non-destructive steps first):
+    //   1. classic bulk "ODIN" probe (with one blind EndSession rescue);
+    //   2. clear a halted endpoint pair (EPIPE) - one stall otherwise
+    //      makes every later bulk call fail;
+    //   3. the LOKE control-transfer handshake (0x40/0x01 wValue 0x0200
+    //      "ODIN", 0xC0/0x01 read 4 bytes) some bootloaders answer when
+    //      their bulk path is deaf;
+    //   4. blind EndSession + RebootToDownload (0x67/0x00, 0x67/0x02) to
+    //      force a fresh download-mode epoch, then a final bulk probe.
+    let bulk_ok = handshake_bulk(dev, 2).is_ok();
+    recovery_event("bulk_probe", bulk_ok, "ODIN bulk probe (2 rounds)");
+    if bulk_ok {
+        return Ok(());
+    }
+    eprintln!("[handshake] bulk probe failed; clearing endpoint halt and retrying");
+    dev.clear_halt_pair();
+    recovery_event("clear_halt", true, "bulk endpoint halt cleared");
+    std::thread::sleep(Duration::from_millis(120));
+    if handshake_bulk(dev, 1).is_ok() {
+        return Ok(());
+    }
+    eprintln!("[handshake] bulk still silent; trying LOKE control handshake");
+    let control_ok = handshake_control(dev, ).is_ok();
+    recovery_event("control_handshake", control_ok, "LOKE control-transfer handshake");
+    if control_ok {
+        return Ok(());
+    }
+    eprintln!("[handshake] control handshake failed; issuing blind EndSession + reboot-to-download");
+    let _ = send_control(dev, CTRL_END_SESSION, &CLOSE_END_SESSION.to_le_bytes());
+    std::thread::sleep(Duration::from_millis(300));
+    let _ = send_control(dev, CTRL_END_SESSION, &CLOSE_REBOOT_TO_DOWNLOAD.to_le_bytes());
+    recovery_event("reboot_rescue", true, "blind EndSession + RebootToDownload sent");
+    std::thread::sleep(Duration::from_millis(600));
+    for _ in 0..4 {
+        if dev.recv_raw(512, 1).is_err() {
+            break;
         }
-        eprintln!("[handshake] bulk probe failed; clearing endpoint halt and retrying");
-        self.clear_halt_pair();
-        std::thread::sleep(Duration::from_millis(120));
-        if self.handshake_bulk(1).is_ok() {
-            return Ok(());
-        }
-        eprintln!("[handshake] bulk still silent; trying LOKE control handshake");
-        if self.handshake_control().is_ok() {
-            return Ok(());
-        }
-        eprintln!("[handshake] control handshake failed; issuing blind EndSession + reboot-to-download");
-        let _ = self.send_control(CTRL_END_SESSION, &CLOSE_END_SESSION.to_le_bytes());
-        std::thread::sleep(Duration::from_millis(300));
-        let _ = self.send_control(CTRL_END_SESSION, &CLOSE_REBOOT_TO_DOWNLOAD.to_le_bytes());
-        std::thread::sleep(Duration::from_millis(600));
-        for _ in 0..4 {
-            if self.recv_raw(512, 1).is_err() {
-                break;
-            }
-        }
-        if self.handshake_bulk(2).is_ok() {
-            return Ok(());
-        }
-        err(
-            "Loke is not responding (handshake silent). Unplug the cable, wait 3 seconds, \
+    }
+    let final_ok = handshake_bulk(dev, 2).is_ok();
+    recovery_event("final_probe", final_ok, "bulk probe after reboot rescue");
+    if final_ok {
+        return Ok(());
+    }
+    err(
+        "Loke is not responding (handshake silent). Unplug the cable, wait 3 seconds, \
 re-enter Download Mode (Vol Down + Vol Up + cable), then press Flash again - the flash \
 resumes automatically.",
-        )
-    }
+    )
+}
 
-    /// Bulk "ODIN" -> "LOKE" probe. `rounds` > 1 inserts a blind EndSession
-    /// rescue before the second round to unwedge a session left open by a
-    /// previous process.
-    fn handshake_bulk(&self, rounds: usize) -> OdinResult<()> {
-        for round in 0..rounds {
-            if round > 0 {
-                eprintln!("[handshake] rescue: sending blind EndSession");
-                let _ = self.send_control(CTRL_END_SESSION, &CLOSE_END_SESSION.to_le_bytes());
-                std::thread::sleep(Duration::from_millis(300));
-                // Drain any stale frames the rescue shook loose.
-                for _ in 0..4 {
-                    if self.recv_raw(512, 1).is_err() {
-                        break;
-                    }
-                }
-            }
-            // Drain any leftover frames from a previous session before ODIN.
+/// Bulk "ODIN" -> "LOKE" probe. `rounds` > 1 inserts a blind EndSession
+/// rescue before the second round to unwedge a session left open by a
+/// previous process.
+fn handshake_bulk<T: OdinTransport>(dev: &T, rounds: usize) -> OdinResult<()> {
+    for round in 0..rounds {
+        if round > 0 {
+            eprintln!("[handshake] rescue: sending blind EndSession");
+            recovery_event("end_session_rescue", true, "blind EndSession sent between rounds");
+            let _ = send_control(dev, CTRL_END_SESSION, &CLOSE_END_SESSION.to_le_bytes());
+            std::thread::sleep(Duration::from_millis(300));
+            // Drain any stale frames the rescue shook loose.
             for _ in 0..4 {
-                let r = self.recv_raw(512, 1);
-                match r {
-                    Ok(_) => continue,
-                    Err(_) => break, // no pending data
-                }
-            }
-            let mut last_recv_err: Option<String> = None;
-            let mut write_failed = false;
-            for attempt in 0..2 {
-                match self.send_raw_fast(b"ODIN") {
-                    Ok(_) => {}
-                    Err(e) => {
-                        // A stalled OUT endpoint means the firmware is deaf:
-                        // retrying is pointless - escalate to port reset.
-                        eprintln!("[handshake] send error attempt {attempt}: {e}");
-                        write_failed = true;
-                        break;
-                    }
-                }
-                match self.recv_raw(7, 3) {
-                    Ok(resp) if resp.get(..4) == Some(b"LOKE") => return Ok(()),
-                    Ok(resp) => {
-                        eprintln!(
-                            "[handshake] attempt {attempt}: got {:?}, retrying",
-                            resp.iter()
-                                .map(|b| format!("{:02x}", b))
-                                .collect::<Vec<_>>()
-                                .join(" ")
-                        );
-                    }
-                    Err(e) => {
-                        last_recv_err = Some(e.to_string());
-                        eprintln!("[handshake] recv error attempt {attempt}: {e}");
-                    }
-                }
-                std::thread::sleep(Duration::from_millis(80 * (attempt as u64 + 1)));
-            }
-            if write_failed {
-                return err("handshake: OUT endpoint stalled (device needs reset)");
-            }
-            if round == 0 && last_recv_err.is_some() {
-                continue; // one rescue round before giving up
-            }
-        }
-        err("handshake: no LOKE response")
-    }
-
-    /// LOKE control-transfer handshake: control write 0x40/0x01 wValue 0x0200
-    /// with "ODIN", then control read 0xC0/0x01 expecting "LOKE". Some
-    /// bootloaders answer this path when their bulk endpoint stays silent.
-    fn handshake_control(&self) -> OdinResult<()> {
-        let mut last: Option<String> = None;
-        for attempt in 0..2 {
-            if attempt > 0 {
-                std::thread::sleep(Duration::from_millis(120));
-            }
-            if let Err(e) = self.handle.write_control(
-                0x40,
-                0x01,
-                0x0200,
-                0,
-                b"ODIN",
-                Duration::from_secs(2),
-            ) {
-                last = Some(format!("control write: {e}"));
-                continue;
-            }
-            let mut buf = [0u8; 4];
-            match self
-                .handle
-                .read_control(0xC0, 0x01, 0, 0, &mut buf, Duration::from_secs(3))
-            {
-                Ok(n) if n >= 4 && &buf[..4] == b"LOKE" => return Ok(()),
-                Ok(n) => last = Some(format!("control read: {n} byte(s), not LOKE")),
-                Err(e) => last = Some(format!("control read: {e}")),
-            }
-        }
-        err(format!(
-            "control handshake failed: {}",
-            last.unwrap_or_else(|| "unknown".into())
-        ))
-    }
-
-    /// Pack a little-endian u32 control frame of the given type + payload.
-    fn control_frame(control_type: u32, payload: &[u8]) -> Vec<u8> {
-        let mut frame = vec![0u8; PACKET_SIZE];
-        frame[0..4].copy_from_slice(&control_type.to_le_bytes());
-        for (i, chunk) in payload.chunks(4).enumerate() {
-            let mut u = [0u8; 4];
-            u.copy_from_slice(chunk);
-            frame[4 + i * 4..8 + i * 4].copy_from_slice(&u);
-        }
-        frame
-    }
-
-    fn send_control(&self, control_type: u32, payload: &[u8]) -> OdinResult<()> {
-        let frame = Self::control_frame(control_type, payload);
-        self.send_raw(&frame)
-    }
-
-    fn recv_response(&self, expected_type: u32, timeout: u64) -> OdinResult<Vec<u8>> {
-        let resp = self.recv_raw(8, timeout)?;
-        if resp.len() < 4 {
-            return err("short response");
-        }
-        let rtype = u32::from_le_bytes([resp[0], resp[1], resp[2], resp[3]]);
-        if rtype != expected_type {
-            return err(format!("unexpected response type 0x{:x}", rtype));
-        }
-        Ok(resp)
-    }
-
-    fn begin_session(&self) -> OdinResult<u32> {
-        self.send_control(CTRL_SESSION, &0u32.to_le_bytes())?;
-        let resp = self.recv_response(RESP_SESSION, 15)?;
-        Ok(u32::from_le_bytes([resp[4], resp[5], resp[6], resp[7]]))
-    }
-
-    fn end_session(&self) -> OdinResult<()> {
-        // kRequestEndSession = 0 (EndSessionPacket) - send end session control
-        self.send_control(CTRL_END_SESSION, &0u32.to_le_bytes())?;
-        Ok(())
-    }
-
-    fn request_pit_dump(&self) -> OdinResult<u32> {
-        self.send_control(CTRL_PIT_FILE, &PIT_REQUEST_DUMP.to_le_bytes())?;
-        let resp = self.recv_response(RESP_PIT_FILE, 15)?;
-        let size = u32::from_le_bytes([resp[4], resp[5], resp[6], resp[7]]);
-        Ok(size)
-    }
-
-    fn request_pit_part(&self, index: u32) -> OdinResult<Vec<u8>> {
-        let mut payload = Vec::new();
-        payload.extend_from_slice(&PIT_REQUEST_PART.to_le_bytes());
-        payload.extend_from_slice(&index.to_le_bytes());
-        self.send_control(CTRL_PIT_FILE, &payload)?;
-        self.recv_raw(RECV_PART_SIZE, 15)
-    }
-
-    fn end_pit_transfer(&self) -> OdinResult<()> {
-        self.send_control(CTRL_PIT_FILE, &PIT_REQUEST_END.to_le_bytes())?;
-        // Read the device's end-transfer verification response. Leaving it
-        // queued poisons the NEXT operation in the same session: the stale
-        // {0x65,...} frame gets consumed as PIT data (live-device finding -
-        // second pit-dump came back 16 KB of shifted garbage).
-        let _ = self.recv_raw(512, 5)?;
-        Ok(())
-    }
-
-    fn dump_pit(&self) -> OdinResult<Vec<u8>> {
-        let mut size = self.request_pit_dump()? as usize;
-        if size > PIT_MAX_BYTES {
-            // Implausible size: some firmwares return a raw ack instead of a
-            // byte count. Ignore it and fall through to the streaming path,
-            // which stops once the header magic + entry count are satisfied.
-            eprintln!("[pit] implausible PIT size {size}, switching to streaming read");
-            size = 0;
-        }
-        let mut pit = Vec::with_capacity(size.max(4096));
-        if size == 0 {
-            // Fallback for bootloaders that ACK the dump request without a
-            // size: stream chunks until we can validate magic + entry count
-            // or the device goes quiet.
-            let mut idle = 0u32;
-            while idle < 3 {
-                match self.request_pit_part(pit.len().div_ceil(RECV_PART_SIZE) as u32) {
-                    Ok(part) if !part.is_empty() => {
-                        idle = 0;
-                        pit.extend_from_slice(&part);
-                        if pit.len() >= 8
-                            && u32::from_le_bytes([pit[0], pit[1], pit[2], pit[3]]) == 0x12349876
-                        {
-                            let count =
-                                u32::from_le_bytes([pit[4], pit[5], pit[6], pit[7]]) as usize;
-                            let need =
-                                crate::pit::HEADER_SIZE + count * crate::pit::ENTRY_SIZE;
-                            if count > 0 && count <= 512 && pit.len() >= need.min(PIT_MAX_BYTES) {
-                                break;
-                            }
-                        }
-                    }
-                    Ok(_) => idle += 1,
-                    Err(e) => {
-                        eprintln!("[pit] streaming read stopped: {e}");
-                        break;
-                    }
-                }
-            }
-        } else {
-            let transfer_count = size.div_ceil(RECV_PART_SIZE);
-            for i in 0..transfer_count {
-                let part = self.request_pit_part(i as u32)?;
-                pit.extend_from_slice(&part);
-                if pit.len() >= size {
+                if dev.recv_raw(512, 1).is_err() {
                     break;
                 }
             }
         }
-        if pit.is_empty() {
-            return err("PIT dump refused (size 0, no streamed data)");
-        }
-        // Trim to the exact PIT length when the header is valid; otherwise
-        // keep whatever arrived (caller-side parsers re-validate).
-        if pit.len() >= 8 && u32::from_le_bytes([pit[0], pit[1], pit[2], pit[3]]) == 0x12349876 {
-            let count = u32::from_le_bytes([pit[4], pit[5], pit[6], pit[7]]) as usize;
-            let need = crate::pit::HEADER_SIZE + count * crate::pit::ENTRY_SIZE;
-            if count <= 512 && pit.len() > need {
-                pit.truncate(need);
+        // Drain any leftover frames from a previous session before ODIN.
+        for _ in 0..4 {
+            let r = dev.recv_raw(512, 1);
+            match r {
+                Ok(_) => continue,
+                Err(_) => break, // no pending data
             }
-        } else if size > 0 && pit.len() > size {
-            pit.truncate(size);
         }
-        self.end_pit_transfer()?;
-        Ok(pit)
+        let mut last_recv_err: Option<String> = None;
+        let mut write_failed = false;
+        for attempt in 0..2 {
+            match dev.send_raw_fast(b"ODIN") {
+                Ok(_) => {}
+                Err(e) => {
+                    // A stalled OUT endpoint means the firmware is deaf:
+                    // retrying is pointless - escalate to port reset.
+                    eprintln!("[handshake] send error attempt {attempt}: {e}");
+                    write_failed = true;
+                    break;
+                }
+            }
+            match dev.recv_raw(7, 3) {
+                Ok(resp) if resp.get(..4) == Some(b"LOKE") => return Ok(()),
+                Ok(resp) => {
+                    eprintln!(
+                        "[handshake] attempt {attempt}: got {:?}, retrying",
+                        resp.iter()
+                            .map(|b| format!("{:02x}", b))
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    );
+                }
+                Err(e) => {
+                    last_recv_err = Some(e.to_string());
+                    eprintln!("[handshake] recv error attempt {attempt}: {e}");
+                }
+            }
+            std::thread::sleep(Duration::from_millis(80 * (attempt as u64 + 1)));
+        }
+        if write_failed {
+            return err("handshake: OUT endpoint stalled (device needs reset)");
+        }
+        if round == 0 && last_recv_err.is_some() {
+            continue; // one rescue round before giving up
+        }
     }
+    err("handshake: no LOKE response")
+}
 
-    /// Device info extraction (cmd 0x69): dump model/serial/region/carrier.
-    /// 0x69/0x00 -> size, 0x69/0x01 + index -> 500-byte block, 0x69/0x02 -> end.
-    fn dump_device_info(&self) -> OdinResult<Vec<u8>> {
-        self.send_control(CTRL_DEVINFO, &0u32.to_le_bytes())?;
-        let resp = self.recv_raw(8, 15)?;
-        if resp.len() < 8 {
-            return err("short device-info response");
+/// LOKE control-transfer handshake: control write 0x40/0x01 wValue 0x0200
+/// with "ODIN", then control read 0xC0/0x01 expecting "LOKE". Some
+/// bootloaders answer this path when their bulk endpoint stays silent.
+fn handshake_control<T: OdinTransport>(dev: &T) -> OdinResult<()> {
+    let mut last: Option<String> = None;
+    for attempt in 0..2 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(120));
         }
-        let rtype = u32::from_le_bytes([resp[0], resp[1], resp[2], resp[3]]);
-        let size = u32::from_le_bytes([resp[4], resp[5], resp[6], resp[7]]);
-        if rtype != CTRL_DEVINFO {
-            return err(format!("unexpected 0x69 response type 0x{:x}", rtype));
+        if let Err(e) = dev.control_write(0x40, 0x01, 0x0200, b"ODIN", Duration::from_secs(2)) {
+            last = Some(format!("control write: {e}"));
+            continue;
         }
-        let size = size as usize;
-        if size == 0 || size > 0x100000 {
-            return err(format!("unexpected device-info size {size}"));
+        match dev.control_read(0xC0, 0x01, 0, 4, Duration::from_secs(3)) {
+            Ok(resp) if resp.len() >= 4 && &resp[..4] == b"LOKE" => return Ok(()),
+            Ok(resp) => last = Some(format!("control read: {} byte(s), not LOKE", resp.len())),
+            Err(e) => last = Some(format!("control read: {e}")),
         }
-        let mut data = Vec::with_capacity(size);
+    }
+    err(format!(
+        "control handshake failed: {}",
+        last.unwrap_or_else(|| "unknown".into())
+    ))
+}
+
+/// Pack a little-endian u32 control frame of the given type + payload.
+fn control_frame(control_type: u32, payload: &[u8]) -> Vec<u8> {
+    let mut frame = vec![0u8; PACKET_SIZE];
+    frame[0..4].copy_from_slice(&control_type.to_le_bytes());
+    for (i, chunk) in payload.chunks(4).enumerate() {
+        let mut u = [0u8; 4];
+        u.copy_from_slice(chunk);
+        frame[4 + i * 4..8 + i * 4].copy_from_slice(&u);
+    }
+    frame
+}
+
+fn send_control<T: OdinTransport>(dev: &T, control_type: u32, payload: &[u8]) -> OdinResult<()> {
+    let frame = control_frame(control_type, payload);
+    dev.send_raw(&frame)
+}
+
+fn recv_response<T: OdinTransport>(dev: &T, expected_type: u32, timeout: u64) -> OdinResult<Vec<u8>> {
+    let resp = dev.recv_raw(8, timeout)?;
+    if resp.len() < 4 {
+        return err("short response");
+    }
+    let rtype = u32::from_le_bytes([resp[0], resp[1], resp[2], resp[3]]);
+    if rtype != expected_type {
+        return err(format!("unexpected response type 0x{:x}", rtype));
+    }
+    Ok(resp)
+}
+
+fn begin_session<T: OdinTransport>(dev: &T) -> OdinResult<u32> {
+    send_control(dev, CTRL_SESSION, &0u32.to_le_bytes())?;
+    let resp = recv_response(dev, RESP_SESSION, 15)?;
+    Ok(u32::from_le_bytes([resp[4], resp[5], resp[6], resp[7]]))
+}
+
+fn end_session<T: OdinTransport>(dev: &T) -> OdinResult<()> {
+    // kRequestEndSession = 0 (EndSessionPacket) - send end session control
+    send_control(dev, CTRL_END_SESSION, &0u32.to_le_bytes())?;
+    Ok(())
+}
+
+fn request_pit_dump<T: OdinTransport>(dev: &T) -> OdinResult<u32> {
+    send_control(dev, CTRL_PIT_FILE, &PIT_REQUEST_DUMP.to_le_bytes())?;
+    let resp = recv_response(dev, RESP_PIT_FILE, 15)?;
+    let size = u32::from_le_bytes([resp[4], resp[5], resp[6], resp[7]]);
+    Ok(size)
+}
+
+fn request_pit_part<T: OdinTransport>(dev: &T, index: u32) -> OdinResult<Vec<u8>> {
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&PIT_REQUEST_PART.to_le_bytes());
+    payload.extend_from_slice(&index.to_le_bytes());
+    send_control(dev, CTRL_PIT_FILE, &payload)?;
+    dev.recv_raw(RECV_PART_SIZE, 15)
+}
+
+fn end_pit_transfer<T: OdinTransport>(dev: &T) -> OdinResult<()> {
+    send_control(dev, CTRL_PIT_FILE, &PIT_REQUEST_END.to_le_bytes())?;
+    // Read the device's end-transfer verification response. Leaving it
+    // queued poisons the NEXT operation in the same session: the stale
+    // {0x65,...} frame gets consumed as PIT data (live-device finding -
+    // second pit-dump came back 16 KB of shifted garbage).
+    let _ = dev.recv_raw(512, 5)?;
+    Ok(())
+}
+
+fn dump_pit<T: OdinTransport>(dev: &T) -> OdinResult<Vec<u8>> {
+    let mut size = request_pit_dump(dev, )? as usize;
+    if size > PIT_MAX_BYTES {
+        // Implausible size: some firmwares return a raw ack instead of a
+        // byte count. Ignore it and fall through to the streaming path,
+        // which stops once the header magic + entry count are satisfied.
+        eprintln!("[pit] implausible PIT size {size}, switching to streaming read");
+        size = 0;
+    }
+    let mut pit = Vec::with_capacity(size.max(4096));
+    if size == 0 {
+        // Fallback for bootloaders that ACK the dump request without a
+        // size: stream chunks until we can validate magic + entry count
+        // or the device goes quiet.
+        let mut idle = 0u32;
+        while idle < 3 {
+            match request_pit_part(dev, pit.len().div_ceil(RECV_PART_SIZE) as u32) {
+                Ok(part) if !part.is_empty() => {
+                    idle = 0;
+                    pit.extend_from_slice(&part);
+                    if pit.len() >= 8
+                        && u32::from_le_bytes([pit[0], pit[1], pit[2], pit[3]]) == 0x12349876
+                    {
+                        let count =
+                            u32::from_le_bytes([pit[4], pit[5], pit[6], pit[7]]) as usize;
+                        let need =
+                            crate::pit::HEADER_SIZE + count * crate::pit::ENTRY_SIZE;
+                        if count > 0 && count <= 512 && pit.len() >= need.min(PIT_MAX_BYTES) {
+                            break;
+                        }
+                    }
+                }
+                Ok(_) => idle += 1,
+                Err(e) => {
+                    eprintln!("[pit] streaming read stopped: {e}");
+                    break;
+                }
+            }
+        }
+    } else {
         let transfer_count = size.div_ceil(RECV_PART_SIZE);
         for i in 0..transfer_count {
-            let mut payload = Vec::new();
-            payload.extend_from_slice(&1u32.to_le_bytes());
-            payload.extend_from_slice(&(i as u32).to_le_bytes());
-            self.send_control(CTRL_DEVINFO, &payload)?;
-            let part = self.recv_raw(RECV_PART_SIZE, 15)?;
-            data.extend_from_slice(&part);
-            if data.len() >= size {
+            let part = request_pit_part(dev, i as u32)?;
+            pit.extend_from_slice(&part);
+            if pit.len() >= size {
                 break;
             }
         }
-        data.truncate(size);
-        self.send_control(CTRL_DEVINFO, &2u32.to_le_bytes())?;
-        Ok(data)
     }
+    if pit.is_empty() {
+        return err("PIT dump refused (size 0, no streamed data)");
+    }
+    // Trim to the exact PIT length when the header is valid; otherwise
+    // keep whatever arrived (caller-side parsers re-validate).
+    if pit.len() >= 8 && u32::from_le_bytes([pit[0], pit[1], pit[2], pit[3]]) == 0x12349876 {
+        let count = u32::from_le_bytes([pit[4], pit[5], pit[6], pit[7]]) as usize;
+        let need = crate::pit::HEADER_SIZE + count * crate::pit::ENTRY_SIZE;
+        if count <= 512 && pit.len() > need {
+            pit.truncate(need);
+        }
+    } else if size > 0 && pit.len() > size {
+        pit.truncate(size);
+    }
+    end_pit_transfer(dev, )?;
+    Ok(pit)
+}
 
-    /// Device type query (0x64/0x01): returns the model string.
-    fn request_device_type(&self) -> OdinResult<Vec<u8>> {
+/// Device info extraction (cmd 0x69): dump model/serial/region/carrier.
+/// 0x69/0x00 -> size, 0x69/0x01 + index -> 500-byte block, 0x69/0x02 -> end.
+fn dump_device_info<T: OdinTransport>(dev: &T) -> OdinResult<Vec<u8>> {
+    send_control(dev, CTRL_DEVINFO, &0u32.to_le_bytes())?;
+    let resp = dev.recv_raw(8, 15)?;
+    if resp.len() < 8 {
+        return err("short device-info response");
+    }
+    let rtype = u32::from_le_bytes([resp[0], resp[1], resp[2], resp[3]]);
+    let size = u32::from_le_bytes([resp[4], resp[5], resp[6], resp[7]]);
+    if rtype != CTRL_DEVINFO {
+        return err(format!("unexpected 0x69 response type 0x{:x}", rtype));
+    }
+    let size = size as usize;
+    if size == 0 || size > 0x100000 {
+        return err(format!("unexpected device-info size {size}"));
+    }
+    let mut data = Vec::with_capacity(size);
+    let transfer_count = size.div_ceil(RECV_PART_SIZE);
+    for i in 0..transfer_count {
         let mut payload = Vec::new();
         payload.extend_from_slice(&1u32.to_le_bytes());
-        self.send_control(CTRL_SESSION, &payload)?;
-        self.recv_raw(1024, 15)
+        payload.extend_from_slice(&(i as u32).to_le_bytes());
+        send_control(dev, CTRL_DEVINFO, &payload)?;
+        let part = dev.recv_raw(RECV_PART_SIZE, 15)?;
+        data.extend_from_slice(&part);
+        if data.len() >= size {
+            break;
+        }
     }
+    data.truncate(size);
+    send_control(dev, CTRL_DEVINFO, &2u32.to_le_bytes())?;
+    Ok(data)
+}
+
+/// Device type query (0x64/0x01): returns the model string.
+fn request_device_type<T: OdinTransport>(dev: &T) -> OdinResult<Vec<u8>> {
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&1u32.to_le_bytes());
+    send_control(dev, CTRL_SESSION, &payload)?;
+    dev.recv_raw(1024, 15)
 }
 
 /// Keep only printable ASCII, then pick the token that looks like a Samsung
@@ -811,11 +990,11 @@ fn pick_model(clean: &str) -> String {
 /// one session (e.g. on old J3 firmware) does not affect other commands.
 pub fn odin_model(target: &str) -> Result<String> {
     let dev = open_and_handshake(target).map_err(|e| e.to_string())?;
-    dev.begin_session().map_err(|e| e.to_string())?;
+    begin_session(&dev).map_err(|e| e.to_string())?;
 
     let mut model = String::new();
     let mut info_bytes: Option<usize> = None;
-    if let Ok(data) = dev.request_device_type() {
+    if let Ok(data) = request_device_type(&dev) {
         let ascii: String = data
             .iter()
             .map(|&b| {
@@ -829,7 +1008,7 @@ pub fn odin_model(target: &str) -> Result<String> {
         model = pick_model(&ascii);
     }
     if model.is_empty() {
-        match dev.dump_device_info() {
+        match dump_device_info(&dev) {
             Ok(data) => {
                 info_bytes = Some(data.len());
                 let ascii: String = data
@@ -847,7 +1026,7 @@ pub fn odin_model(target: &str) -> Result<String> {
             Err(e) => model = format!("(device info probe failed: {e})"),
         }
     }
-    dev.end_session().ok();
+    end_session(&dev).ok();
 
     Ok(serde_json::json!({
         "model": model,
@@ -865,7 +1044,7 @@ pub struct OdinSessionInfo {
 
 pub fn odin_connect(target: &str) -> Result<String> {
     let dev = open_and_handshake(target).map_err(|e| e.to_string())?;
-    let packet_size = dev.begin_session().map_err(|e| e.to_string())?;
+    let packet_size = begin_session(&dev).map_err(|e| e.to_string())?;
     // Close the session - a process that exits with an active session wedges
     // the bootloader until re-enumeration (real-device finding).
     if let Err(e) = end_session_v2(&dev) {
@@ -882,9 +1061,9 @@ pub fn odin_connect(target: &str) -> Result<String> {
 
 pub fn odin_pit(target: &str, out_file: Option<&str>) -> Result<String> {
     let dev = open_and_handshake(target).map_err(|e| e.to_string())?;
-    dev.begin_session().map_err(|e| e.to_string())?;
-    let pit = dev.dump_pit().map_err(|e| e.to_string())?;
-    dev.end_session().ok();
+    begin_session(&dev).map_err(|e| e.to_string())?;
+    let pit = dump_pit(&dev).map_err(|e| e.to_string())?;
+    end_session(&dev).ok();
 
     if let Some(path) = out_file {
         std::fs::write(path, &pit).map_err(|e| e.to_string())?;
@@ -913,7 +1092,17 @@ pub fn odin_pit(target: &str, out_file: Option<&str>) -> Result<String> {
 /// full PIT (28-byte header + count*132 bytes).
 pub fn odin_pit_mtk(target: &str, out_file: Option<&str>) -> Result<String> {
     let dev = open_device(target).map_err(|e| e.to_string())?;
-    dev.send_raw(b"ODIN").map_err(|e| e.to_string())?;
+    let (count, pit) = odin_pit_mtk_dump(&dev).map_err(|e| e.to_string())?;
+    odin_pit_mtk_output(&pit, count, out_file)
+}
+
+/// MTK download-agent raw PIT read, generic over the transport so the
+/// probe-and-stream ladder is unit-testable against a scripted mock. Sends
+/// the "ODIN" probe, streams raw bytes until the PIT is complete or the DA
+/// goes quiet, validates the magic and truncates to header + count*entry.
+/// Returns the entry count alongside the PIT bytes.
+fn odin_pit_mtk_dump<T: OdinTransport>(dev: &T) -> OdinResult<(u32, Vec<u8>)> {
+    dev.send_raw(b"ODIN")?;
 
     let mut pit = Vec::new();
     let mut buf = vec![0u8; 512];
@@ -923,10 +1112,7 @@ pub fn odin_pit_mtk(target: &str, out_file: Option<&str>) -> Result<String> {
     while idle < 3
         && pit.len() < (crate::pit::HEADER_SIZE + cap as usize * crate::pit::ENTRY_SIZE).min(64 * 1024)
     {
-        match dev
-            .handle
-            .read_bulk(dev.in_ep, &mut buf, Duration::from_secs(2))
-        {
+        match dev.read_bulk_ep(&mut buf, Duration::from_secs(2)) {
             Ok(n) => {
                 if n == 0 {
                     idle += 1;
@@ -949,10 +1135,10 @@ pub fn odin_pit_mtk(target: &str, out_file: Option<&str>) -> Result<String> {
             .map(|b| format!("{:02x}", b))
             .collect::<Vec<_>>()
             .join(" ");
-        return Err(BridgeError::InvalidArgument(format!(
+        return err(format!(
             "MTK PIT dump: bad response ({} bytes, no PIT magic: {preview}",
             pit.len()
-        )));
+        ));
     }
 
     let count = u32::from_le_bytes([pit[4], pit[5], pit[6], pit[7]]);
@@ -960,9 +1146,14 @@ pub fn odin_pit_mtk(target: &str, out_file: Option<&str>) -> Result<String> {
     if pit.len() > need {
         pit.truncate(need);
     }
+    Ok((count, pit))
+}
 
+/// Format the MTK download-agent PIT result: optional file write plus the
+/// JSON summary (the model comes from the PIT header's project field).
+fn odin_pit_mtk_output(pit: &[u8], count: u32, out_file: Option<&str>) -> Result<String> {
     if let Some(path) = out_file {
-        std::fs::write(path, &pit).map_err(|e| e.to_string())?;
+        std::fs::write(path, pit).map_err(|e| e.to_string())?;
         return Ok(format!(
             "{{\"size\": {}, \"entries\": {}, \"model\": \"{}\", \"file\": \"{}\"}}",
             pit.len(),
@@ -990,10 +1181,10 @@ pub fn odin_pit_mtk(target: &str, out_file: Option<&str>) -> Result<String> {
 /// the session stream on older devices like the J3.
 pub fn odin_info(target: &str, pit_file: &str) -> Result<String> {
     let dev = open_and_handshake(target).map_err(|e| e.to_string())?;
-    let packet_size = dev.begin_session().map_err(|e| e.to_string())?;
-    let pit = dev.dump_pit().map_err(|e| e.to_string())?;
+    let packet_size = begin_session(&dev).map_err(|e| e.to_string())?;
+    let pit = dump_pit(&dev).map_err(|e| e.to_string())?;
     std::fs::write(pit_file, &pit).map_err(|e| e.to_string())?;
-    dev.end_session().ok();
+    end_session(&dev).ok();
 
     let json = serde_json::json!({
         "device_type": "unknown (probes skipped, J3 is old-protocol)",
@@ -1011,8 +1202,8 @@ pub fn odin_info(target: &str, pit_file: &str) -> Result<String> {
 /// backoff. Control commands are idempotent enough to resend: the bootloader
 /// either replies to the first copy or has gone quiet and needs the command
 /// re-issued (odin4 retries these the same way).
-fn odin_command(
-    dev: &Device,
+fn odin_command<T: OdinTransport>(
+    dev: &T,
     cmd: u32,
     sub: u32,
     payload: &[u8],
@@ -1132,10 +1323,14 @@ fn is_bootloader_partition(partition: &str) -> bool {
     )
 }
 
-/// Check response like odin4's odin_fail_check.
-/// If allow_progress is true, codes -2..-7 are treated as progress (success) -
-/// unless ODIN_STRICT=1, in which case they are treated as failures.
-fn odin_fail_check(rsp: &[u8], context: &str, allow_progress: bool) -> OdinResult<()> {
+/// [`odin_fail_check`] with the strictness policy explicit, so tests can
+/// exercise every branch without touching the ODIN_STRICT environment.
+fn odin_fail_check_strict(
+    rsp: &[u8],
+    context: &str,
+    allow_progress: bool,
+    strict: bool,
+) -> OdinResult<()> {
     let rid = u32::from_le_bytes([rsp[0], rsp[1], rsp[2], rsp[3]]);
     let ack = u32::from_le_bytes([rsp[4], rsp[5], rsp[6], rsp[7]]);
     let rid_i32 = rid as i32;
@@ -1154,7 +1349,7 @@ fn odin_fail_check(rsp: &[u8], context: &str, allow_progress: bool) -> OdinResul
             && ack_i32 <= -2
             && ack_i32 != -5
             && ack_i32 != -6
-            && !strict_mode()
+            && !strict
         {
             // Progress codes: -2 WP, -3 Erase, -4 Write, -5 Auth, -6 Size, -7 Ext4
             eprintln!("[debug] {context}: progress code {ack_i32}");
@@ -1184,6 +1379,13 @@ fn odin_fail_check(rsp: &[u8], context: &str, allow_progress: bool) -> OdinResul
     Ok(())
 }
 
+/// Check response like odin4's odin_fail_check.
+/// If allow_progress is true, codes -2..-7 are treated as progress (success) -
+/// unless ODIN_STRICT=1, in which case they are treated as failures.
+fn odin_fail_check(rsp: &[u8], context: &str, allow_progress: bool) -> OdinResult<()> {
+    odin_fail_check_strict(rsp, context, allow_progress, strict_mode())
+}
+
 /// Negotiated session capabilities: `compressed` is the bootloader's
 /// advertisement that it can decompress LZ4 block slices itself.
 #[derive(Debug, Clone, Copy)]
@@ -1195,19 +1397,9 @@ struct SessionCaps {
 }
 
 /// Begin session with protocol negotiation (0x64/0x00).
-fn begin_session_v2(dev: &Device) -> OdinResult<SessionCaps> {
-    // Some Samsung MTK download agents (J3/MTK "COM_TAR2MTK*" devices) hard-
-    // reject the modern 1MiB framing at EndSequence even though they advertise
-    // protocol version 2. Force the legacy 128KiB path with ODIN_LEGACY=1.
-    let force_legacy = std::env::var("ODIN_LEGACY")
-        .map(|v| {
-            matches!(
-                v.trim().to_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        })
-        .unwrap_or(false);
-
+/// Begin session with protocol negotiation (0x64/0x00). `force_legacy` pins
+/// the legacy 128KiB framing regardless of the advertised protocol version.
+fn begin_session_with<T: OdinTransport>(dev: &T, force_legacy: bool) -> OdinResult<SessionCaps> {
     let rsp = odin_command(dev, 0x64, 0x00, &0x7FFFFFFFu32.to_le_bytes(), 15)?;
     odin_fail_check(&rsp, "BeginSession", false)?;
     let ack = u32::from_le_bytes([rsp[4], rsp[5], rsp[6], rsp[7]]);
@@ -1237,28 +1429,43 @@ fn begin_session_v2(dev: &Device) -> OdinResult<SessionCaps> {
     })
 }
 
+/// [`begin_session_with`] with `force_legacy` read from the ODIN_LEGACY
+/// environment override (the escape hatch for MTK download agents that
+/// advertise protocol v2 but hard-reject 1MiB framing at EndSequence).
+fn begin_session_v2<T: OdinTransport>(dev: &T) -> OdinResult<SessionCaps> {
+    let force_legacy = std::env::var("ODIN_LEGACY")
+        .map(|v| {
+            matches!(
+                v.trim().to_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false);
+    begin_session_with(dev, force_legacy)
+}
+
 /// Set the total number of bytes about to be flashed (0x64/0x02).
-fn set_total_bytes(dev: &Device, total: u64) -> OdinResult<()> {
+fn set_total_bytes<T: OdinTransport>(dev: &T, total: u64) -> OdinResult<()> {
     let rsp = odin_command(dev, 0x64, 0x02, &total.to_le_bytes(), 15)?;
     odin_fail_check(&rsp, "SetTotalBytes", false)
 }
 
 /// Request file flash (0x66/0x00) - begin a partition write.
-fn request_file_flash(dev: &Device) -> OdinResult<()> {
+fn request_file_flash<T: OdinTransport>(dev: &T) -> OdinResult<()> {
     let rsp = odin_command(dev, CTRL_FILE_TRANSFER, TRANSMIT_FLASH, &[], 15)?;
     odin_fail_check(&rsp, "RequestFileFlash", false)
 }
 
 /// Request a sequence flash (0x66/0x02) with an aligned size.
-fn request_sequence_flash(dev: &Device, aligned_size: u32) -> OdinResult<()> {
+fn request_sequence_flash<T: OdinTransport>(dev: &T, aligned_size: u32) -> OdinResult<()> {
     let rsp = odin_command(dev, CTRL_FILE_TRANSFER, TRANSMIT_SEQUENCE_FLASH, &aligned_size.to_le_bytes(), 15)?;
     odin_fail_check(&rsp, "RequestSequenceFlash", false)
 }
 
 /// Start a compressed slice (0x66/0x06): the payload announces the stored
 /// byte count and the decompressed size of the LZ4 blocks that follow.
-fn request_sequence_flash_compressed(
-    dev: &Device,
+fn request_sequence_flash_compressed<T: OdinTransport>(
+    dev: &T,
     compressed_size: u32,
     decompressed_size: u32,
 ) -> OdinResult<()> {
@@ -1276,7 +1483,7 @@ fn request_sequence_flash_compressed(
 }
 
 /// Begin a compressed (LZ4 block) partition transfer (0x66/0x05).
-fn request_file_flash_compressed(dev: &Device) -> OdinResult<()> {
+fn request_file_flash_compressed<T: OdinTransport>(dev: &T) -> OdinResult<()> {
     let rsp = odin_command(dev, CTRL_FILE_TRANSFER, TRANSMIT_FLASH_COMPRESSED, &[], 15)?;
     odin_fail_check(&rsp, "RequestFileFlashCompressed", false)
 }
@@ -1299,7 +1506,7 @@ pub(crate) fn normalize_sales_code(code: &str) -> std::result::Result<[u8; 3], S
 }
 
 /// Set the device sales / CSC code (0x64/0x09).
-fn set_sales_code(dev: &Device, code: &str) -> OdinResult<()> {
+fn set_sales_code<T: OdinTransport>(dev: &T, code: &str) -> OdinResult<()> {
     let c = normalize_sales_code(code).map_err(OdinError)?;
     let mut payload = [0u8; 12];
     payload[0..4].copy_from_slice(&(c[0] as u32).to_le_bytes());
@@ -1312,20 +1519,20 @@ fn set_sales_code(dev: &Device, code: &str) -> OdinResult<()> {
 /// Hardware-erase the userdata partition (0x64/0x07). The response value is
 /// the number of sectors erased. Long timeout: a full NAND erase takes tens
 /// of seconds on large userdata parts.
-fn nand_erase(dev: &Device) -> OdinResult<u32> {
+fn nand_erase<T: OdinTransport>(dev: &T) -> OdinResult<u32> {
     let rsp = odin_command(dev, CTRL_SESSION, SESSION_NAND_ERASE, &[], 60)?;
     odin_fail_check(&rsp, "NandErase", false)?;
     Ok(u32::from_le_bytes([rsp[4], rsp[5], rsp[6], rsp[7]]))
 }
 
 /// Enable T-Flash (flash redirection, 0x64/0x08).
-fn enable_t_flash(dev: &Device) -> OdinResult<()> {
+fn enable_t_flash<T: OdinTransport>(dev: &T) -> OdinResult<()> {
     let rsp = odin_command(dev, CTRL_SESSION, SESSION_T_FLASH, &[], 15)?;
     odin_fail_check(&rsp, "TFlash", false)
 }
 
 /// Reboot the device back into download mode (0x67/0x02).
-fn reboot_to_download(dev: &Device) -> OdinResult<()> {
+fn reboot_to_download<T: OdinTransport>(dev: &T) -> OdinResult<()> {
     let rsp = odin_command(dev, CTRL_END_SESSION, CLOSE_REBOOT_TO_DOWNLOAD, &[], 15)?;
     odin_fail_check(&rsp, "RebootToDownload", false)
 }
@@ -1333,7 +1540,7 @@ fn reboot_to_download(dev: &Device) -> OdinResult<()> {
 /// Dynamic-partition sanity check (0x6a/0x00): tell the bootloader how much of
 /// the `super` partition the upcoming image will use. Only valid on
 /// bootloader protocol version >= 3 with a DDP image; rejection is fatal.
-fn check_super_size(dev: &Device, super_used_size: u32) -> OdinResult<()> {
+fn check_super_size<T: OdinTransport>(dev: &T, super_used_size: u32) -> OdinResult<()> {
     let rsp = odin_command(
         dev,
         CTRL_DDP,
@@ -1364,7 +1571,7 @@ fn is_transient_usb_error(e: &str) -> bool {
 /// a short backoff, up to ACK_RETRIES total attempts. The chunk is written once;
 /// the device only ACKs once it has the chunk, so re-reading on timeout is safe.
 /// A hard failure (BOOTLOADER_FAIL, index mismatch) is never retried.
-fn send_file_part(dev: &Device, data: &[u8], expected_index: u32, timeout: u64) -> OdinResult<()> {
+fn send_file_part<T: OdinTransport>(dev: &T, data: &[u8], expected_index: u32, timeout: u64) -> OdinResult<()> {
     const ACK_RETRIES: u32 = 5;
     dev.send_raw(data)?;
     let mut last_err: Option<String> = None;
@@ -1418,8 +1625,8 @@ fn send_file_part(dev: &Device, data: &[u8], expected_index: u32, timeout: u64) 
 /// bootloader/firmware update, which triggers regeneration of the `md5hdr`
 /// secure-check hash table. Without it the partitions get written but LK keeps
 /// failing them at boot with "Secure check fail :<partition>".
-fn end_sequence_flash(
-    dev: &Device,
+fn end_sequence_flash<T: OdinTransport>(
+    dev: &T,
     binary_type: u32,
     device_type: u32,
     identifier: u32,
@@ -1449,8 +1656,8 @@ fn end_sequence_flash(
 /// the verified reference stream; the raw commit's legacy layout above is
 /// deliberately left untouched.
 #[allow(clippy::too_many_arguments)]
-fn end_sequence_flash_compressed(
-    dev: &Device,
+fn end_sequence_flash_compressed<T: OdinTransport>(
+    dev: &T,
     binary_type: u32,
     device_type: u32,
     identifier: u32,
@@ -1478,8 +1685,8 @@ fn end_sequence_flash_compressed(
 /// previous writes" ack. Shared by raw (0x66/0x03) and compressed (0x66/0x07)
 /// commits so both paths keep identical ZLP framing and -5 retry semantics.
 #[allow(clippy::too_many_arguments)]
-fn send_sequence_commit(
-    dev: &Device,
+fn send_sequence_commit<T: OdinTransport>(
+    dev: &T,
     sub: u32,
     context: &str,
     binary_type: u32,
@@ -1560,7 +1767,7 @@ fn send_sequence_commit(
 }
 
 /// Reset flash count (0x64/0x01).
-fn reset_flash_count(dev: &Device) -> OdinResult<()> {
+fn reset_flash_count<T: OdinTransport>(dev: &T) -> OdinResult<()> {
     let rsp = odin_command(dev, 0x64, 0x01, &[], 15)?;
     odin_fail_check(&rsp, "ResetFlashCount", false)
 }
@@ -1638,7 +1845,7 @@ pub fn odin_agent(target: &str) -> Result<String> {
                 let mut attempt = 0;
                 loop {
                     attempt += 1;
-                    let ok = dev.dump_pit().map(|data| {
+                    let ok = dump_pit(&dev).map(|data| {
                         // Cache for the session's flash commands:
                         // always overwrite (see AGENT_PIT docs).
                         if let Ok(mut cache) = AGENT_PIT.lock() {
@@ -1687,7 +1894,7 @@ pub fn odin_agent(target: &str) -> Result<String> {
                 // builds (J3/A14 class answer garbage like 'd'/'e'). Prefer
                 // reading the model from the PIT header (Unknown+Project).
                 let mut model = String::new();
-                if let Ok(data) = dev.request_device_type() {
+                if let Ok(data) = request_device_type(&dev) {
                     let ascii: String = data
                         .iter()
                         .map(|&b| {
@@ -2136,8 +2343,7 @@ pub fn odin_send_pit_opts(
 
     // 1. Dump the current PIT and save an undo copy BEFORE writing anything.
     eprintln!("[pit] dumping the device's current PIT (undo backup)...");
-    let current = dev
-        .dump_pit()
+    let current = dump_pit(&dev)
         .map_err(|e| format!("current PIT dump failed: {e}"))?;
     if current.is_empty() {
         let _ = end_session_v2(&dev);
@@ -2208,7 +2414,7 @@ pub fn odin_send_pit_opts(
     eprintln!("[pit] pit send ok, {} bytes", pit.len());
 
     eprintln!("[pit] verifying: re-dumping device PIT...");
-    let redump = dev.dump_pit().unwrap_or_default();
+    let redump = dump_pit(&dev).unwrap_or_default();
     let n = pit.len().min(redump.len());
     let verified = !redump.is_empty() && redump.len() >= pit.len() && pit[..n] == redump[..n];
     if verified {
@@ -2381,7 +2587,7 @@ pub fn odin_reboot_download(target: &str, dry_run: bool) -> Result<String> {
 /// GetPaddedSize(): 0x65/0x00 PIT_SET -> ack; 0x65/0x02 PIT_START(size of
 /// PADDED buffer) -> ack; bulk-write PIT data -> 8-byte ack;
 /// 0x65/0x03 PIT_COMPLETE -> ack.
-fn send_pit(dev: &Device, pit: &[u8], timeout: u64) -> OdinResult<()> {
+fn send_pit<T: OdinTransport>(dev: &T, pit: &[u8], timeout: u64) -> OdinResult<()> {
     const PAD_MULTIPLE: usize = 4096;
     let padded_len = pit.len().div_ceil(PAD_MULTIPLE) * PAD_MULTIPLE;
     let mut padded = vec![0u8; padded_len];
@@ -2399,13 +2605,13 @@ fn send_pit(dev: &Device, pit: &[u8], timeout: u64) -> OdinResult<()> {
 }
 
 /// End the session (0x67/0x00).
-fn end_session_v2(dev: &Device) -> OdinResult<()> {
+fn end_session_v2<T: OdinTransport>(dev: &T) -> OdinResult<()> {
     let rsp = odin_command(dev, 0x67, 0x00, &[], 15)?;
     odin_fail_check(&rsp, "EndSession", false)
 }
 
 /// Reboot the device after a completed flash (0x67/0x01).
-fn reboot_v2(dev: &Device) -> OdinResult<()> {
+fn reboot_v2<T: OdinTransport>(dev: &T) -> OdinResult<()> {
     let rsp = odin_command(dev, CTRL_END_SESSION, CLOSE_REBOOT, &[], 15)?;
     odin_fail_check(&rsp, "Reboot", false)
 }
@@ -2683,8 +2889,8 @@ fn select_archive_lz4_passthrough(
 /// standalone `.lz4` file, the member offset for an archive range); frame
 /// block offsets are relative to the frame start.
 #[allow(clippy::too_many_arguments)]
-fn flash_lz4_partition(
-    dev: &Device,
+fn flash_lz4_partition<T: OdinTransport>(
+    dev: &T,
     partition: &str,
     entry: &crate::pit::PitEntry,
     lz4_path: &Path,
@@ -2817,8 +3023,8 @@ fn flash_lz4_partition(
 /// done); does request_file_flash + sequences + reset_flash_count, matching
 /// odin4's per-partition behavior. Returns number of sequences sent.
 #[allow(dead_code)]
-fn flash_one_partition(
-    dev: &Device,
+fn flash_one_partition<T: OdinTransport>(
+    dev: &T,
     pit: &[u8],
     partition: &str,
     image_file: &str,
@@ -2871,8 +3077,8 @@ fn prepare_flash_target(
 /// total streamed length is verified after the sequence loop so a truncated
 /// source can never be reported as a successful flash.
 #[allow(clippy::too_many_arguments)]
-fn flash_reader_partition(
-    dev: &Device,
+fn flash_reader_partition<T: OdinTransport>(
+    dev: &T,
     partition: &str,
     entry: &crate::pit::PitEntry,
     reader: &mut dyn Read,
@@ -2997,8 +3203,8 @@ fn flash_reader_partition(
 /// Loke interprets is_last=1 as "finalize the session" - sending it on every
 /// partition makes the NEXT commit fail deterministically with -5.
 #[allow(clippy::too_many_arguments)]
-fn flash_one_partition_ext(
-    dev: &Device,
+fn flash_one_partition_ext<T: OdinTransport>(
+    dev: &T,
     pit: &[u8],
     partition: &str,
     image_file: &str,
@@ -3055,8 +3261,8 @@ fn flash_one_partition_ext(
 /// qualifies - its original LZ4 blocks are passed through from the archive
 /// range starting at the member offset.
 #[allow(clippy::too_many_arguments)]
-fn flash_prepared_member(
-    dev: &Device,
+fn flash_prepared_member<T: OdinTransport>(
+    dev: &T,
     pit: &[u8],
     partition: &str,
     member: &crate::fwtar::PreparedArchiveMember,
@@ -3558,8 +3764,7 @@ pub fn odin_flash_tar(
         "[flash] session ok, packet_size={} legacy={} compressed={} version={}",
         caps.packet_size, caps.legacy, caps.compressed, caps.version
     );
-    let pit = dev
-        .dump_pit()
+    let pit = dump_pit(&dev)
         .map_err(|e| format!("PIT dump failed: {e}"))?;
     eprintln!("[flash] device PIT dumped ({} bytes)", pit.len());
 
@@ -4997,5 +5202,878 @@ mod tests {
         drop(super_item);
         assert!(!staged.exists());
         assert!(super_src.exists());
+    }
+
+    // --- P2 transport seam: scripted mock + protocol-ladder tests ---
+    //
+    // The mock never touches real USB: every wire operation is recorded and
+    // every read is popped from a scripted queue (empty queue = transient
+    // timeout error, exactly what a silent device produces). Frames are
+    // asserted at the known offsets: cmd at [0..4], sub at [4..8], payload
+    // at [8..] for odin_command frames; control_frame strides its payload
+    // from [4..].
+
+    use std::cell::{Cell, RefCell};
+    use std::collections::VecDeque;
+    use std::io::Cursor;
+
+    /// Scripted Odin transport: records every bulk write, control transfer,
+    /// clear-halt and port reset, and pops read results from caller-fed
+    /// queues. recv_raw/read_bulk_ep/control_read default to a transient
+    /// timeout error once their queue is empty.
+    struct MockTransport {
+        /// Every bulk write in order: (fast-channel, frame bytes).
+        sent: RefCell<Vec<(bool, Vec<u8>)>>,
+        control_writes: RefCell<Vec<(u8, u8, u16, Vec<u8>)>>,
+        control_reads: RefCell<Vec<(u8, u8, u16, usize)>>,
+        clear_halts: Cell<u32>,
+        resets: Cell<u32>,
+        /// Scripted results for recv_raw (session/control ladder reads).
+        recv_queue: RefCell<VecDeque<OdinResult<Vec<u8>>>>,
+        /// Scripted chunks for read_bulk_ep (MTK download-agent raw reads).
+        bulk_queue: RefCell<VecDeque<OdinResult<Vec<u8>>>>,
+        /// Scripted results for control_read (LOKE control handshake).
+        control_queue: RefCell<VecDeque<OdinResult<Vec<u8>>>>,
+        /// When set, every send_raw_fast fails (OUT-endpoint stall scenario).
+        stall_out: Cell<bool>,
+    }
+
+    impl MockTransport {
+        fn new() -> Self {
+            Self {
+                sent: RefCell::new(Vec::new()),
+                control_writes: RefCell::new(Vec::new()),
+                control_reads: RefCell::new(Vec::new()),
+                clear_halts: Cell::new(0),
+                resets: Cell::new(0),
+                recv_queue: RefCell::new(VecDeque::new()),
+                bulk_queue: RefCell::new(VecDeque::new()),
+                control_queue: RefCell::new(VecDeque::new()),
+                stall_out: Cell::new(false),
+            }
+        }
+        fn push_ok(&self, data: &[u8]) {
+            self.recv_queue
+                .borrow_mut()
+                .push_back(Ok(data.to_vec()));
+        }
+        /// Queue `n` transient timeout errors (silence).
+        fn push_errs(&self, n: usize) {
+            for _ in 0..n {
+                self.recv_queue
+                    .borrow_mut()
+                    .push_back(Err(OdinError("bulk read: timed out".into())));
+            }
+        }
+        /// Queue a clean 8-byte ack box for the next control command.
+        fn push_ack(&self, rid: u32, ack: u32) {
+            self.push_ok(&resp_box(rid, ack));
+        }
+        fn push_bulk(&self, chunk: &[u8]) {
+            self.bulk_queue
+                .borrow_mut()
+                .push_back(Ok(chunk.to_vec()));
+        }
+        /// Bulk frames written through send_raw (false) / send_raw_fast
+        /// (true), in wire order.
+        fn frames(&self) -> Vec<(bool, Vec<u8>)> {
+            self.sent.borrow().clone()
+        }
+        /// Session-channel frames (send_control / odin_command / data chunks).
+        fn bulk_frames(&self) -> Vec<Vec<u8>> {
+            self.frames()
+                .into_iter()
+                .filter(|(fast, _)| !*fast)
+                .map(|(_, d)| d)
+                .collect()
+        }
+    }
+
+    impl OdinTransport for MockTransport {
+        fn send_raw(&self, data: &[u8]) -> OdinResult<()> {
+            self.sent.borrow_mut().push((false, data.to_vec()));
+            Ok(())
+        }
+        fn send_raw_fast(&self, data: &[u8]) -> OdinResult<()> {
+            self.sent.borrow_mut().push((true, data.to_vec()));
+            if self.stall_out.get() {
+                return Err(OdinError("bulk write: pipe error".into()));
+            }
+            Ok(())
+        }
+        fn recv_raw(&self, _len: usize, _timeout: u64) -> OdinResult<Vec<u8>> {
+            self.recv_queue
+                .borrow_mut()
+                .pop_front()
+                .unwrap_or_else(|| Err(OdinError("bulk read: timed out".into())))
+        }
+        fn reset_port(&self) -> bool {
+            self.resets.set(self.resets.get() + 1);
+            true
+        }
+        fn clear_halt_pair(&self) {
+            self.clear_halts.set(self.clear_halts.get() + 1);
+        }
+        fn control_write(
+            &self,
+            rt: u8,
+            req: u8,
+            value: u16,
+            data: &[u8],
+            _timeout: Duration,
+        ) -> OdinResult<()> {
+            self.control_writes
+                .borrow_mut()
+                .push((rt, req, value, data.to_vec()));
+            Ok(())
+        }
+        fn control_read(
+            &self,
+            rt: u8,
+            req: u8,
+            value: u16,
+            len: usize,
+            _timeout: Duration,
+        ) -> OdinResult<Vec<u8>> {
+            self.control_reads
+                .borrow_mut()
+                .push((rt, req, value, len));
+            self.control_queue
+                .borrow_mut()
+                .pop_front()
+                .unwrap_or_else(|| Err(OdinError("timed out".into())))
+        }
+        fn read_bulk_ep(&self, buf: &mut [u8], _timeout: Duration) -> OdinResult<usize> {
+            match self.bulk_queue.borrow_mut().pop_front() {
+                Some(Ok(chunk)) => {
+                    let n = chunk.len().min(buf.len());
+                    buf[..n].copy_from_slice(&chunk[..n]);
+                    Ok(n)
+                }
+                Some(Err(e)) => Err(e),
+                None => Err(OdinError("bulk read: timed out".into())),
+            }
+        }
+    }
+
+    /// Build a valid 1024-byte Odin request frame (cmd/sub + raw payload),
+    /// mirroring odin_command's wire layout.
+    fn request_frame(cmd: u32, sub: u32, payload: &[u8]) -> Vec<u8> {
+        let mut frame = vec![0u8; PACKET_SIZE];
+        frame[0..4].copy_from_slice(&cmd.to_le_bytes());
+        frame[4..8].copy_from_slice(&sub.to_le_bytes());
+        frame[8..8 + payload.len()].copy_from_slice(payload);
+        frame
+    }
+
+    /// Build an 8-byte Odin response box (type + value).
+    fn resp_box(rtype: u32, value: u32) -> Vec<u8> {
+        let mut b = Vec::with_capacity(8);
+        b.extend_from_slice(&rtype.to_le_bytes());
+        b.extend_from_slice(&value.to_le_bytes());
+        b
+    }
+
+    fn u32_at(frame: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes(frame[off..off + 4].try_into().unwrap())
+    }
+
+    /// i-th u32 of an odin_command frame's payload (payload starts at [8..]).
+    fn payload_u32(frame: &[u8], i: usize) -> u32 {
+        u32_at(frame, 8 + i * 4)
+    }
+
+    #[test]
+    fn handshake_succeeds_on_first_bulk_probe() {
+        // Round 0: the pre-ODIN drain sees silence, the probe then reads LOKE.
+        let mock = MockTransport::new();
+        mock.push_errs(1);
+        mock.push_ok(b"LOKE");
+        handshake(&mock).unwrap();
+        let frames = mock.frames();
+        // Exactly one "ODIN" probe on the fast channel; no rescue, no halt
+        // clear, no port reset.
+        assert_eq!(frames.len(), 1, "{frames:?}");
+        assert!(frames[0].0, "ODIN probe must use the fast write path");
+        assert_eq!(&frames[0].1[..], b"ODIN");
+        assert_eq!(mock.clear_halts.get(), 0);
+        assert_eq!(mock.resets.get(), 0);
+    }
+
+    #[test]
+    fn handshake_rescue_sends_blind_end_session_between_rounds() {
+        // Round 0 is silent, then the blind EndSession rescue goes out
+        // between rounds and the next probe answers LOKE.
+        let mock = MockTransport::new();
+        // Round 0: one drain read + two probe reads are silent.
+        // Round 1: the rescue-shake and pre-ODIN drains, then LOKE.
+        mock.push_errs(5);
+        mock.push_ok(b"LOKE");
+        handshake(&mock).unwrap();
+        let frames = mock.frames();
+        // ODIN, ODIN, EndSession rescue frame, ODIN.
+        assert_eq!(frames.len(), 4, "{frames:?}");
+        assert_eq!(&frames[0].1[..], b"ODIN");
+        assert_eq!(&frames[1].1[..], b"ODIN");
+        assert!(!frames[2].0, "the rescue must go over the session channel");
+        let rescue = &frames[2].1;
+        assert_eq!(u32_at(rescue, 0), CTRL_END_SESSION);
+        assert_eq!(u32_at(rescue, 4), CLOSE_END_SESSION as u32);
+        assert_eq!(&frames[3].1[..], b"ODIN");
+    }
+
+    #[test]
+    fn handshake_full_escalation_ladder_reports_unplug_guidance() {
+        // Every fast write stalls (deaf OUT endpoint): the ladder must stop
+        // the bulk probe, clear the halt, attempt the LOKE control
+        // handshake, fire the EndSession + reboot-to-download rescue and
+        // finally point the user at the replug procedure.
+        let mock = MockTransport::new();
+        mock.stall_out.set(true);
+        let err = handshake(&mock).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("Unplug"), "{msg}");
+        assert!(msg.contains("Download Mode"), "{msg}");
+        // Control-transfer handshake attempted: 0x40/0x01 wValue 0x0200 "ODIN".
+        let cw = mock.control_writes.borrow();
+        assert!(
+            cw.iter()
+                .any(|(rt, req, val, data)| *rt == 0x40 && *req == 0x01 && *val == 0x0200 && data == b"ODIN"),
+            "control handshake attempt missing: {cw:?}"
+        );
+        drop(cw);
+        assert!(mock.control_reads.borrow().iter().any(|_| true));
+        // The endpoint halt was cleared before escalating.
+        assert!(mock.clear_halts.get() >= 1);
+        // Blind EndSession (0x67/0x00) and reboot-to-download (0x67/0x02)
+        // rescue frames went out over the bulk session channel.
+        let rescue = mock.bulk_frames();
+        assert!(rescue.iter().any(|f| u32_at(f, 0) == CTRL_END_SESSION
+            && u32_at(f, 4) == CLOSE_END_SESSION as u32));
+        assert!(rescue.iter().any(|f| u32_at(f, 0) == CTRL_END_SESSION
+            && u32_at(f, 4) == CLOSE_REBOOT_TO_DOWNLOAD as u32));
+    }
+
+    #[test]
+    fn begin_session_with_negotiates_packet_size_and_legacy_framing() {
+        // v1 ack: legacy 128 KiB framing, negotiated via 0x64/0x05.
+        let mock = MockTransport::new();
+        mock.push_ack(RESP_SESSION, 0x0001_0000);
+        mock.push_ack(RESP_SESSION, 0);
+        let caps = begin_session_with(&mock, false).unwrap();
+        assert_eq!(caps.packet_size, 131072);
+        assert!(caps.legacy);
+        assert!(!caps.compressed);
+        assert_eq!(caps.version, 1);
+        let frames = mock.bulk_frames();
+        assert_eq!(
+            frames[0],
+            request_frame(0x64, 0x00, &0x7FFFFFFFu32.to_le_bytes())
+        );
+        assert_eq!(
+            frames[1],
+            request_frame(0x64, 0x05, &131072u32.to_le_bytes())
+        );
+
+        // v2 ack: modern 1 MiB framing.
+        let mock = MockTransport::new();
+        mock.push_ack(RESP_SESSION, 0x0002_0000);
+        mock.push_ack(RESP_SESSION, 0);
+        let caps = begin_session_with(&mock, false).unwrap();
+        assert_eq!(caps.packet_size, 1048576);
+        assert!(!caps.legacy);
+        assert!(!caps.compressed);
+        assert_eq!(caps.version, 2);
+        let frames = mock.bulk_frames();
+        assert_eq!(
+            frames[1],
+            request_frame(0x64, 0x05, &1048576u32.to_le_bytes())
+        );
+
+        // v4 ack with the compressed advertisement bit (0x8000) set.
+        let mock = MockTransport::new();
+        mock.push_ack(RESP_SESSION, 0x8004_0000);
+        mock.push_ack(RESP_SESSION, 0);
+        let caps = begin_session_with(&mock, false).unwrap();
+        assert!(caps.compressed);
+        assert_eq!(caps.version, 4);
+        assert_eq!(caps.packet_size, 1048576);
+
+        // force_legacy pins the 128 KiB path even for a v4 bootloader.
+        let mock = MockTransport::new();
+        mock.push_ack(RESP_SESSION, 0x8004_0000);
+        mock.push_ack(RESP_SESSION, 0);
+        let caps = begin_session_with(&mock, true).unwrap();
+        assert!(caps.legacy);
+        assert_eq!(caps.packet_size, 131072);
+        let frames = mock.bulk_frames();
+        assert_eq!(
+            frames[1],
+            request_frame(0x64, 0x05, &131072u32.to_le_bytes())
+        );
+    }
+
+    #[test]
+    fn fail_check_strict_matrix_matches_lenient_and_strict_policies() {
+        let mk = |ack: i32| {
+            let mut rsp = [0u8; 8];
+            rsp[0..4].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+            rsp[4..8].copy_from_slice(&(ack as u32).to_le_bytes());
+            rsp
+        };
+        // rid=BOOTLOADER_FAIL with progress code -4 (Write): tolerated only
+        // in lenient mode.
+        assert!(odin_fail_check_strict(&mk(-4), "t", true, false).is_ok());
+        assert!(odin_fail_check_strict(&mk(-4), "t", true, true).is_err());
+        // Without allow_progress even -4 is fatal.
+        assert!(odin_fail_check_strict(&mk(-4), "t", false, false).is_err());
+        // -5 (Auth) / -6 (Size) are fatal in every mode.
+        assert!(odin_fail_check_strict(&mk(-5), "t", true, false).is_err());
+        assert!(odin_fail_check_strict(&mk(-5), "t", true, true).is_err());
+        assert!(odin_fail_check_strict(&mk(-6), "t", true, false).is_err());
+        assert!(odin_fail_check_strict(&mk(-6), "t", true, true).is_err());
+        // ack=-1 with a sane rid is the "bootloader fail in ack" shape.
+        let mut ack_fail = [0u8; 8];
+        ack_fail[0..4].copy_from_slice(&0x64u32.to_le_bytes());
+        ack_fail[4..8].copy_from_slice(&(-1i32 as u32).to_le_bytes());
+        assert!(odin_fail_check_strict(&ack_fail, "t", true, false).is_err());
+        // Normal ack=0 passes under both policies.
+        let ok = [0x64u8, 0, 0, 0, 0, 0, 0, 0];
+        assert!(odin_fail_check_strict(&ok, "t", false, false).is_ok());
+        assert!(odin_fail_check_strict(&ok, "t", false, true).is_ok());
+    }
+
+    #[test]
+    fn set_total_bytes_declares_u64_le_in_payload() {
+        let mock = MockTransport::new();
+        mock.push_ack(RESP_SESSION, 0);
+        let total = 0x1122_3344_5566_7788u64;
+        set_total_bytes(&mock, total).unwrap();
+        let frames = mock.bulk_frames();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(u32_at(&frames[0], 0), 0x64);
+        assert_eq!(u32_at(&frames[0], 4), 0x02);
+        assert_eq!(
+            u64::from_le_bytes(frames[0][8..16].try_into().unwrap()),
+            total
+        );
+        assert_eq!(frames[0], request_frame(0x64, 0x02, &total.to_le_bytes()));
+    }
+
+    #[test]
+    fn end_sequence_flash_payload_layout_ap_and_cp() {
+        // AP commit (binary_type=0): the full 8-u32 payload with
+        // identifier/is_last/efs_clear/boot_update at the documented slots.
+        let mock = MockTransport::new();
+        mock.push_ack(CTRL_FILE_TRANSFER, 0);
+        end_sequence_flash(&mock, 0, 2, 80, 4097, 1, 0, 1).unwrap();
+        let frames = mock.bulk_frames();
+        assert_eq!(frames.len(), 2, "ZLP + commit frame");
+        assert_eq!(frames[0].len(), 0, "empty ZLP transfer before the commit");
+        let f = &frames[1];
+        assert_eq!(f.len(), PACKET_SIZE);
+        assert_eq!(u32_at(f, 0), CTRL_FILE_TRANSFER);
+        assert_eq!(u32_at(f, 4), TRANSMIT_END_SEQUENCE_FLASH);
+        assert_eq!(payload_u32(f, 0), 0, "AP marker");
+        assert_eq!(payload_u32(f, 1), 4097, "real size");
+        assert_eq!(payload_u32(f, 2), 0, "binary_type");
+        assert_eq!(payload_u32(f, 3), 2, "device_type");
+        assert_eq!(payload_u32(f, 4), 80, "identifier");
+        assert_eq!(payload_u32(f, 5), 1, "is_last");
+        assert_eq!(payload_u32(f, 6), 0, "efs_clear");
+        assert_eq!(payload_u32(f, 7), 1, "boot_update");
+
+        // CP commit (binary_type=1): identifier is dropped, a reserved 0 sits
+        // at its slot and is_last moves behind it.
+        let mock = MockTransport::new();
+        mock.push_ack(CTRL_FILE_TRANSFER, 0);
+        end_sequence_flash(&mock, 1, 2, 80, 1000, 1, 0, 1).unwrap();
+        let frames = mock.bulk_frames();
+        let f = &frames[1];
+        assert_eq!(payload_u32(f, 0), 1, "CP marker");
+        assert_eq!(payload_u32(f, 1), 1000, "real size");
+        assert_eq!(payload_u32(f, 2), 1, "binary_type");
+        assert_eq!(payload_u32(f, 3), 2, "device_type");
+        assert_eq!(payload_u32(f, 4), 0, "reserved slot");
+        assert_eq!(payload_u32(f, 5), 1, "is_last");
+        assert_eq!(payload_u32(f, 6), 0);
+        assert_eq!(payload_u32(f, 7), 0);
+    }
+
+    #[test]
+    fn flash_reader_partition_geometry_modern_vs_legacy_caps() {
+        let image = vec![0xABu8; 4097];
+        let entry = resolve_pit_entry(&make_named_pit(&[("boot", 1, 2, 512, 100)]), "boot")
+            .unwrap();
+        // Queue helper: acks for file-flash, sequence, chunk, commit, the
+        // post-commit drain, then ResetFlashCount.
+        let queue = |mock: &MockTransport| {
+            mock.push_ack(CTRL_FILE_TRANSFER, 0);
+            mock.push_ack(CTRL_FILE_TRANSFER, 0);
+            mock.push_ack(CTRL_FILE_TRANSFER, 0);
+            mock.push_ack(CTRL_FILE_TRANSFER, 0);
+            mock.push_errs(1);
+            mock.push_ack(RESP_SESSION, 0);
+        };
+
+        // Modern caps: one 1 MiB sequence, packet-sized chunk frames, and the
+        // large-partition 512-byte padding on the final commit (4097 -> 4608).
+        let mock = MockTransport::new();
+        queue(&mock);
+        let seqs = flash_reader_partition(
+            &mock,
+            "boot",
+            &entry,
+            &mut Cursor::new(&image[..]),
+            image.len(),
+            &caps_for(false, false),
+            true,
+            true,
+            1,
+            0,
+        )
+        .unwrap();
+        assert_eq!(seqs, 1);
+        let frames = mock.bulk_frames();
+        assert_eq!(frames.len(), 6);
+        assert_eq!(
+            frames[0],
+            request_frame(CTRL_FILE_TRANSFER, TRANSMIT_FLASH, &[])
+        );
+        assert_eq!(payload_u32(&frames[1], 0), 1048576, "aligned sequence size");
+        assert_eq!(frames[2].len(), 1048576, "packet-sized chunk frame");
+        assert_eq!(
+            &frames[2][..image.len()],
+            &image[..],
+            "image bytes lead the zero-padded packet"
+        );
+        assert_eq!(frames[3].len(), 0, "ZLP before the commit");
+        assert_eq!(u32_at(&frames[4], 4), TRANSMIT_END_SEQUENCE_FLASH);
+        assert_eq!(payload_u32(&frames[4], 1), 4608, "512-padded final size");
+        assert_eq!(payload_u32(&frames[4], 5), 1, "is_last on the final sequence");
+        assert_eq!(u32_at(&frames[5], 4), 0x01, "ResetFlashCount");
+
+        // Legacy caps: same image, 128 KiB geometry.
+        let mock = MockTransport::new();
+        queue(&mock);
+        let seqs = flash_reader_partition(
+            &mock,
+            "boot",
+            &entry,
+            &mut Cursor::new(&image[..]),
+            image.len(),
+            &caps_for(true, true),
+            true,
+            true,
+            1,
+            0,
+        )
+        .unwrap();
+        assert_eq!(seqs, 1);
+        let frames = mock.bulk_frames();
+        assert_eq!(payload_u32(&frames[1], 0), 131072, "aligned sequence size");
+        assert_eq!(frames[2].len(), 131072, "packet-sized chunk frame");
+
+        // session_last=false: is_last stays 0 and no padding is applied.
+        let mock = MockTransport::new();
+        queue(&mock);
+        flash_reader_partition(
+            &mock,
+            "boot",
+            &entry,
+            &mut Cursor::new(&image[..]),
+            image.len(),
+            &caps_for(false, false),
+            true,
+            false,
+            1,
+            0,
+        )
+        .unwrap();
+        let frames = mock.bulk_frames();
+        assert_eq!(
+            payload_u32(&frames[4], 5),
+            0,
+            "is_last only on the session's final partition"
+        );
+        assert_eq!(
+            payload_u32(&frames[4], 1),
+            4097,
+            "unpadded real size without is_last"
+        );
+    }
+
+    #[test]
+    fn flash_reader_partition_splits_sequences_and_marks_only_the_last() {
+        // A synthetic 1 KiB packet size keeps the recorded frames tiny while
+        // exercising the 240-packets-per-sequence legacy geometry: one byte
+        // past the limit forces a second sequence.
+        let caps = SessionCaps {
+            packet_size: 1024,
+            legacy: true,
+            compressed: false,
+            version: 1,
+        };
+        let total = 1024 * 240 + 1;
+        let entry = resolve_pit_entry(&make_named_pit(&[("boot", 1, 2, 512, 1000)]), "boot")
+            .unwrap();
+
+        let mock = MockTransport::new();
+        mock.push_ack(CTRL_FILE_TRANSFER, 0); // RequestFileFlash
+        mock.push_ack(CTRL_FILE_TRANSFER, 0); // sequence 0
+        for i in 0..240u32 {
+            mock.push_ack(CTRL_FILE_TRANSFER, i); // sequence 0 chunk acks
+        }
+        mock.push_ack(CTRL_FILE_TRANSFER, 0); // sequence 0 commit
+        mock.push_errs(1); // post-commit drain
+        mock.push_ack(CTRL_FILE_TRANSFER, 0); // sequence 1
+        mock.push_ack(CTRL_FILE_TRANSFER, 0); // sequence 1 chunk (index resets)
+        mock.push_ack(CTRL_FILE_TRANSFER, 0); // sequence 1 commit
+        mock.push_errs(1);
+        mock.push_ack(RESP_SESSION, 0); // ResetFlashCount
+        // Exactly `total` bytes (a real image ends at EOF; a reader that
+        // over-streams is rejected by the streamed-length check).
+        let data: Vec<u8> = (0..total).map(|i| (i % 251) as u8).collect();
+        let seqs = flash_reader_partition(
+            &mock,
+            "boot",
+            &entry,
+            &mut Cursor::new(&data[..]),
+            total,
+            &caps,
+            false,
+            true,
+            1,
+            0,
+        )
+        .unwrap();
+        assert_eq!(seqs, 2);
+
+        let frames = mock.bulk_frames();
+        // file-flash + 2 sequence requests + 241 packets + 2 ZLPs + 2 commits
+        // + reset.
+        assert_eq!(frames.len(), 1 + 2 + 241 + 2 + 2 + 1, "{:?}", frames.len());
+        assert_eq!(payload_u32(&frames[1], 0), 245760, "sequence 0 aligned size");
+        assert_eq!(payload_u32(&frames[244], 0), 1024, "sequence 1 aligned size");
+        for f in frames.iter().take(242).skip(2) {
+            assert_eq!(f.len(), 1024, "every chunk is a full packet");
+        }
+        assert_eq!(
+            frames[245][0], data[245760],
+            "final chunk carries the image's last byte"
+        );
+        // is_last only on the session-final sequence's commit.
+        assert_eq!(payload_u32(&frames[243], 5), 0, "sequence 0 is not last");
+        assert_eq!(payload_u32(&frames[247], 5), 1, "sequence 1 is last");
+        assert_eq!(payload_u32(&frames[247], 1), 1, "final real size");
+    }
+
+    #[test]
+    fn send_file_part_ack_ladder() {
+        // Correct ack index: chunk written once, Ok.
+        let mock = MockTransport::new();
+        mock.push_ack(CTRL_FILE_TRANSFER, 0);
+        send_file_part(&mock, b"chunk", 0, 5).unwrap();
+        assert_eq!(mock.bulk_frames().len(), 1);
+
+        // Wrong index: fails after re-reading acks, never resends the chunk.
+        let mock = MockTransport::new();
+        mock.push_ack(CTRL_FILE_TRANSFER, 7);
+        assert!(send_file_part(&mock, b"chunk", 0, 5).is_err());
+        assert_eq!(mock.bulk_frames().len(), 1, "the chunk is never resent");
+
+        // Transient timeout first, then the correct ack: Ok after a re-read.
+        let mock = MockTransport::new();
+        mock.push_errs(1);
+        mock.push_ack(CTRL_FILE_TRANSFER, 0);
+        send_file_part(&mock, b"chunk", 0, 5).unwrap();
+        assert_eq!(mock.bulk_frames().len(), 1, "timeout retry only re-reads");
+
+        // BOOTLOADER_FAIL ack: immediate error.
+        let mock = MockTransport::new();
+        mock.push_ack(0xFFFF_FFFF, 0);
+        let err = send_file_part(&mock, b"chunk", 0, 5).unwrap_err();
+        assert!(err.to_string().contains("bootloader fail"), "{err}");
+        assert_eq!(mock.bulk_frames().len(), 1);
+    }
+
+    #[test]
+    fn dump_pit_sized_path_reads_blocks_and_truncates() {
+        let pit = make_pit(2); // 28 + 2*132 = 292 bytes
+        let mut block = vec![0u8; RECV_PART_SIZE];
+        block[..pit.len()].copy_from_slice(&pit);
+
+        let mock = MockTransport::new();
+        mock.push_ack(RESP_PIT_FILE, pit.len() as u32); // 0x65/0x01 size
+        mock.push_ok(&block); // 0x65/0x02 part 0
+        mock.push_ack(RESP_PIT_FILE, 0); // 0x65/0x03 end ack
+        let out = dump_pit(&mock).unwrap();
+        assert_eq!(out, pit, "returned PIT truncated to 28 + count*132");
+        let frames = mock.bulk_frames();
+        assert_eq!(u32_at(&frames[0], 0), CTRL_PIT_FILE);
+        assert_eq!(u32_at(&frames[0], 4), PIT_REQUEST_DUMP as u32);
+        assert_eq!(u32_at(&frames[1], 4), PIT_REQUEST_PART as u32);
+        assert_eq!(u32_at(&frames[1], 8), 0, "part index 0");
+        assert_eq!(u32_at(&frames[2], 4), PIT_REQUEST_END as u32);
+    }
+
+    #[test]
+    fn dump_pit_streams_when_size_ack_is_implausible() {
+        let pit = make_pit(2);
+        let mut block = vec![0u8; RECV_PART_SIZE];
+        block[..pit.len()].copy_from_slice(&pit);
+
+        // Some firmwares return a raw ack instead of a byte count: the dump
+        // must fall back to streaming and stop once magic + entry count are
+        // satisfied.
+        let mock = MockTransport::new();
+        mock.push_ack(RESP_PIT_FILE, 0xFFFF_FFFF);
+        mock.push_ok(&block);
+        mock.push_ack(RESP_PIT_FILE, 0);
+        let out = dump_pit(&mock).unwrap();
+        assert_eq!(out, pit);
+        let frames = mock.bulk_frames();
+        assert_eq!(u32_at(&frames[1], 4), PIT_REQUEST_PART as u32);
+    }
+
+    #[test]
+    fn send_pit_pads_to_4096_and_completes() {
+        let pit = make_pit(2);
+        let mock = MockTransport::new();
+        mock.push_ack(RESP_PIT_FILE, 0); // PIT_SET
+        mock.push_ack(RESP_PIT_FILE, 0); // PIT_START
+        mock.push_ack(RESP_PIT_FILE, 0); // bulk data ack
+        mock.push_ack(RESP_PIT_FILE, 0); // PIT_COMPLETE
+        send_pit(&mock, &pit, 15).unwrap();
+        let frames = mock.bulk_frames();
+        assert_eq!(frames.len(), 4);
+        assert_eq!(u32_at(&frames[0], 0), 0x65);
+        assert_eq!(u32_at(&frames[0], 4), 0x00, "PIT_SET");
+        assert_eq!(u32_at(&frames[1], 4), 0x02, "PIT_START");
+        assert_eq!(u32_at(&frames[1], 8), 4096, "4096-padded length");
+        assert_eq!(frames[2].len(), 4096, "padded bulk data frame");
+        assert_eq!(&frames[2][..pit.len()], &pit[..]);
+        assert_eq!(u32_at(&frames[3], 4), 0x03, "PIT_COMPLETE");
+    }
+
+    #[test]
+    fn compressed_flash_frames_and_lz4_slice_commits() {
+        // 0x66/0x05 begin + 0x66/0x06 slice announce (stored + decompressed).
+        let mock = MockTransport::new();
+        mock.push_ack(CTRL_FILE_TRANSFER, 0);
+        request_file_flash_compressed(&mock).unwrap();
+        mock.push_ack(CTRL_FILE_TRANSFER, 0);
+        request_sequence_flash_compressed(&mock, 1234, 5678).unwrap();
+        let frames = mock.bulk_frames();
+        assert_eq!(
+            frames[0],
+            request_frame(CTRL_FILE_TRANSFER, TRANSMIT_FLASH_COMPRESSED, &[])
+        );
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&1234u32.to_le_bytes());
+        payload.extend_from_slice(&5678u32.to_le_bytes());
+        assert_eq!(
+            frames[1],
+            request_frame(CTRL_FILE_TRANSFER, TRANSMIT_SEQUENCE_COMPRESSED, &payload)
+        );
+
+        // Full LZ4 slice ladder over a tiny real frame read from a padded
+        // source at base_offset 64 (the archive-range case).
+        let tmp = tempfile::tempdir().unwrap();
+        let data = vec![b'A'; 1000];
+        let frame = lz4_bytes_of(&data, lz4_flex::frame::BlockSize::Max1MB, true);
+        let pure = tmp.path().join("boot.img.lz4");
+        std::fs::write(&pure, &frame).unwrap();
+        let index = crate::fwtar::lz4_frame_index(&pure).unwrap();
+        let slices = crate::fwtar::lz4_passthrough_slices(&index, MAX_LZ4_SLICE_DECOMPRESSED);
+        assert_eq!(slices.len(), 1);
+
+        let pad = vec![b'P'; 64];
+        let mut padded = pad.clone();
+        padded.extend_from_slice(&frame);
+        let src = tmp.path().join("range.bin");
+        std::fs::write(&src, &padded).unwrap();
+
+        let entry = resolve_pit_entry(&make_named_pit(&[("boot", 1, 2, 512, 100)]), "boot")
+            .unwrap();
+        let caps = SessionCaps {
+            packet_size: 512,
+            legacy: true,
+            compressed: true,
+            version: 4,
+        };
+
+        let mock = MockTransport::new();
+        mock.push_ack(CTRL_FILE_TRANSFER, 0); // RequestFileFlashCompressed
+        mock.push_ack(CTRL_FILE_TRANSFER, 0); // RequestSequenceFlashCompressed
+        mock.push_ack(CTRL_FILE_TRANSFER, 0); // chunk ack
+        mock.push_ack(CTRL_FILE_TRANSFER, 0); // EndSequenceCompressed commit
+        mock.push_errs(1); // post-commit drain
+        mock.push_ack(RESP_SESSION, 0); // ResetFlashCount
+        let committed = flash_lz4_partition(
+            &mock,
+            "boot",
+            &entry,
+            &src,
+            &index,
+            pad.len() as u64,
+            &caps,
+            true,
+            true,
+            1,
+            0,
+        )
+        .unwrap();
+        assert_eq!(committed, 1);
+
+        let frames = mock.bulk_frames();
+        assert_eq!(u32_at(&frames[0], 4), TRANSMIT_FLASH_COMPRESSED);
+        assert_eq!(u32_at(&frames[1], 4), TRANSMIT_SEQUENCE_COMPRESSED);
+        // The slice announce carries stored (incl. the block's size field)
+        // and decompressed byte counts.
+        assert_eq!(payload_u32(&frames[1], 0), slices[0].stored_len as u32);
+        assert_eq!(payload_u32(&frames[1], 1), slices[0].decompressed_len as u32);
+        // Chunk frame: the slice payload copied from base_offset + slice
+        // offset, zero-padded to the packet size.
+        assert_eq!(frames[2].len(), 512, "packet-padded chunk");
+        let at = (pad.len() as u64 + slices[0].offset) as usize;
+        let stored = slices[0].stored_len as usize;
+        assert_eq!(
+            &frames[2][..stored],
+            &padded[at..at + stored],
+            "slice bytes must come from base_offset, not file start"
+        );
+        assert_eq!(frames[3].len(), 0, "ZLP before the commit");
+        let commit = &frames[4];
+        assert_eq!(u32_at(commit, 4), TRANSMIT_END_SEQUENCE_COMPRESSED);
+        assert_eq!(payload_u32(commit, 0), 0, "AP marker");
+        // large=true: the 1000-byte decompressed slice commits 512-padded.
+        assert_eq!(payload_u32(commit, 1), 1024, "padded decompressed size");
+        assert_eq!(payload_u32(commit, 2), 0, "binary_type");
+        assert_eq!(payload_u32(commit, 3), 2, "device_type");
+        assert_eq!(payload_u32(commit, 4), 1, "identifier");
+        assert_eq!(payload_u32(commit, 5), 1, "is_last on the session's last slice");
+        assert_eq!(payload_u32(commit, 6), 0, "efs_clear");
+        assert_eq!(payload_u32(commit, 7), 1, "boot_update");
+        assert_eq!(u32_at(&frames[5], 4), 0x01, "ResetFlashCount");
+    }
+
+    #[test]
+    fn mtk_download_agent_pit_stream_and_json_shape() {
+        let pit = make_pit(20); // 28 + 20*132 = 2668 bytes
+        // Stream in 512-byte chunks; the last chunk carries 404 bytes of
+        // trailing garbage past the PIT end to exercise the truncation.
+        let mut stream = pit.clone();
+        stream.extend_from_slice(&[0xEEu8; 404]);
+        assert_eq!(stream.len(), 3072);
+        let mock = MockTransport::new();
+        for chunk in stream.chunks(512) {
+            mock.push_bulk(chunk);
+        }
+        let (count, out) = odin_pit_mtk_dump(&mock).unwrap();
+        assert_eq!(count, 20);
+        assert_eq!(out, pit, "PIT truncated to header + count*entry");
+        // The "ODIN" probe went out on the session channel first.
+        assert_eq!(&mock.bulk_frames()[0][..], b"ODIN");
+
+        // JSON shape without a file: size / entries / hex.
+        let json: serde_json::Value =
+            serde_json::from_str(&odin_pit_mtk_output(&out, count, None).unwrap()).unwrap();
+        assert_eq!(json["size"], out.len());
+        assert_eq!(json["entries"], 20);
+        let hex = json["hex"].as_str().unwrap();
+        assert_eq!(hex.len(), out.len() * 2);
+        assert!(
+            hex.starts_with("76983412"),
+            "PIT magic must lead the hex dump: {hex}"
+        );
+
+        // File variant keeps the path in the payload and writes the bytes.
+        let tmp = tempfile::tempdir().unwrap();
+        let out_path = tmp.path().join("mtk.pit");
+        let json: serde_json::Value = serde_json::from_str(
+            &odin_pit_mtk_output(&out, count, Some(out_path.to_str().unwrap())).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(json["file"], out_path.to_str().unwrap());
+        assert_eq!(json["entries"], 20);
+        assert_eq!(std::fs::read(&out_path).unwrap(), pit);
+    }
+
+    #[test]
+    fn session_command_frames_encode_payloads() {
+        // nand_erase (0x64/0x07): sectors echoed from the ack value.
+        let mock = MockTransport::new();
+        mock.push_ack(RESP_SESSION, 777);
+        assert_eq!(nand_erase(&mock).unwrap(), 777);
+        assert_eq!(u32_at(&mock.bulk_frames()[0], 4), SESSION_NAND_ERASE as u32);
+
+        // enable_t_flash (0x64/0x08).
+        let mock = MockTransport::new();
+        mock.push_ack(RESP_SESSION, 0);
+        enable_t_flash(&mock).unwrap();
+        assert_eq!(u32_at(&mock.bulk_frames()[0], 4), SESSION_T_FLASH as u32);
+
+        // set_sales_code (0x64/0x09): three uppercased characters as u32s.
+        let mock = MockTransport::new();
+        mock.push_ack(RESP_SESSION, 0);
+        set_sales_code(&mock, "xsg").unwrap();
+        let f = &mock.bulk_frames()[0];
+        assert_eq!(u32_at(f, 4), SESSION_SALES_CODE as u32);
+        assert_eq!(u32_at(f, 8), u32::from(b'X'));
+        assert_eq!(u32_at(f, 12), u32::from(b'S'));
+        assert_eq!(u32_at(f, 16), u32::from(b'G'));
+
+        // reboot_to_download (0x67/0x02).
+        let mock = MockTransport::new();
+        mock.push_ack(CTRL_END_SESSION, 0);
+        reboot_to_download(&mock).unwrap();
+        let f = &mock.bulk_frames()[0];
+        assert_eq!(u32_at(f, 0), CTRL_END_SESSION);
+        assert_eq!(u32_at(f, 4), CLOSE_REBOOT_TO_DOWNLOAD as u32);
+
+        // check_super_size (0x6a/0x00) with the u32 payload.
+        let mock = MockTransport::new();
+        mock.push_ack(CTRL_DDP, 0);
+        check_super_size(&mock, 0x1234).unwrap();
+        let f = &mock.bulk_frames()[0];
+        assert_eq!(u32_at(f, 0), CTRL_DDP);
+        assert_eq!(u32_at(f, 4), DDP_CHECK_SUPER_SIZE as u32);
+        assert_eq!(payload_u32(f, 0), 0x1234);
+    }
+
+    #[test]
+    fn samsung_odin_pid_table_is_download_mode_only() {
+        // The documented Samsung download-mode PID set; the normal-boot PIDs
+        // (MTP 0x6860 / 0x685c interfaces) must never leak into the Odin
+        // engine's device filter.
+        assert_eq!(
+            crate::usb::SAMSUNG_ODIN_PIDS,
+            &[0x6601u16, 0x685d, 0x68c3, 0x68ef, 0x4eee, 0x4eef][..]
+        );
+        assert!(!crate::usb::SAMSUNG_ODIN_PIDS.contains(&0x6860));
+        assert!(!crate::usb::SAMSUNG_ODIN_PIDS.contains(&0x685c));
+    }
+
+    #[test]
+    fn dump_device_info_block_protocol() {
+        let block0 = vec![0x41u8; RECV_PART_SIZE];
+        let block1 = vec![0x42u8; 88];
+        let mock = MockTransport::new();
+        mock.push_ok(&resp_box(CTRL_DEVINFO, (block0.len() + block1.len()) as u32));
+        mock.push_ok(&block0);
+        mock.push_ok(&block1);
+        let data = dump_device_info(&mock).unwrap();
+        let mut want = block0.clone();
+        want.extend_from_slice(&block1);
+        assert_eq!(data, want, "blocks concatenated and truncated to size");
+        let frames = mock.bulk_frames();
+        assert_eq!(frames.len(), 4);
+        assert_eq!(u32_at(&frames[0], 0), CTRL_DEVINFO);
+        assert_eq!(u32_at(&frames[0], 4), 0, "size query subcommand");
+        assert_eq!(u32_at(&frames[1], 4), 1, "block request subcommand");
+        assert_eq!(u32_at(&frames[1], 8), 0, "block index 0");
+        assert_eq!(u32_at(&frames[2], 8), 1, "block index 1");
+        assert_eq!(u32_at(&frames[3], 4), 2, "end subcommand");
     }
 }
