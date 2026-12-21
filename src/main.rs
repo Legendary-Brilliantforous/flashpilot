@@ -27,6 +27,7 @@ mod rockchip;
 mod rockchip_param;
 mod rockchip_payload;
 mod mtk_sla_keys;
+mod firmware_hub;
 mod mtp;
 mod pac;
 mod pit;
@@ -47,6 +48,9 @@ fn main() {
         eprintln!("commands:");
         eprintln!("  detect                 list USB devices (all + Samsung filter)");
         eprintln!("  detect-merged          filter phones + merge USB/ADB into unified rows");
+        eprintln!("  download-mode-device [key]  first Samsung phone genuinely in Odin/download mode (JSON, null if none)");
+        eprintln!("  firmware-model <filename>   extract the Samsung model token from a firmware filename");
+        eprintln!("  model-match <a> <b>         compare two device models (JSON true/false/null)");
         eprintln!("  setup-check            diagnose udev rules / permissions / ModemManager / usbmuxd setup");
         eprintln!("  detect-retry <port> [s] re-scan a previously-seen port path; reset it if wedged (busy)");
         eprintln!("  hid-list               list HID interfaces on Samsung devices");
@@ -169,6 +173,15 @@ fn main() {
         eprintln!("  vbmeta-patch <in> <out> [flags]  set AVB flags (JSON, false when not AVB)");
         eprintln!("  usb-config <t> <idx>   set USB configuration <idx> on target");
         eprintln!("  usb-detach-kernel <t>  detach kernel drivers (cdc_acm) from all interfaces");
+        // Linux-only discovery/watch/serial commands (sysfs + termios).
+        #[cfg(target_os = "linux")]
+        eprintln!("  usb-watch [--seconds N]  stream USB/tty hotplug events as JSON lines (default 30s)");
+        #[cfg(target_os = "linux")]
+        eprintln!("  serial-list            list USB serial ports from sysfs with driver + mode (JSON)");
+        #[cfg(target_os = "linux")]
+        eprintln!("  serial-session <port> [baud]  long-lived serial session (JSON lines on stdin: read|write|close)");
+        #[cfg(target_os = "linux")]
+        eprintln!("  serial-poke <port> [baud] [cmd] [ms]  one-shot serial probe: send cmd, print reply");
         eprintln!("  at-send <t> <cmd> [ms]  send AT command over CDC ACM, read reply");
         eprintln!(
             "  at-auto-detect        auto-detect Samsung CDC ACM diag port (no target needed)"
@@ -185,6 +198,7 @@ fn main() {
             "  ai-fingerprint <t>        AI heuristic VID/PID/interface fingerprint for clones"
         );
         eprintln!("  mtp-info <t> [ms]      MTP GetDeviceInfo: ops/events/properties supported");
+        eprintln!("  mtp-browser <t> [ms]   Samsung MTP browser launch (vendor op / SendObject, no ADB)");
         eprintln!("  odin-connect <t>       open Odin session to Samsung device");
         eprintln!("  odin-agent <t>         long-lived Odin session (JSON lines on stdin)");
         eprintln!("  odin-pit <t> [out]     read PIT from Samsung device");
@@ -241,6 +255,30 @@ fn main() {
                 exit(2);
             }
             bulk::bulk_session(&args[2], &args[3..])
+        }
+        "firmware-hub-history" => {
+            if args.len() < 4 {
+                eprintln!("usage: flashpilot-bridge firmware-hub-history <model> <region>");
+                exit(2);
+            }
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            rt.block_on(firmware_hub::history(&args[2], &args[3]))
+        }
+        "firmware-hub-info" => {
+            if args.len() < 5 {
+                eprintln!("usage: flashpilot-bridge firmware-hub-info <model> <region> <version>");
+                exit(2);
+            }
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            rt.block_on(firmware_hub::info(&args[2], &args[3], &args[4]))
+        }
+        "firmware-hub-download" => {
+            if args.len() < 6 {
+                eprintln!("usage: flashpilot-bridge firmware-hub-download <model> <region> <version> <out_path>");
+                exit(2);
+            }
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            rt.block_on(firmware_hub::download(&args[2], &args[3], &args[4], &args[5]))
         }
         "mtk-detect" => mtk::detect_mtk(),
         "mtk-payload-check" => Ok(mtk_exploit::payload_check()),
@@ -1976,6 +2014,14 @@ fn main() {
             let timeout_ms = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(6000);
             mtp::mtp_info(&args[2], timeout_ms)
         }
+        "mtp-browser" => {
+            if args.len() < 3 {
+                eprintln!("usage: flashpilot-bridge mtp-browser <target> [timeout_ms]");
+                exit(2);
+            }
+            let timeout_ms = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(6000);
+            mtp::mtp_browser_launch(&args[2], timeout_ms)
+        }
         "odin-connect" => {
             if args.len() < 3 {
                 eprintln!("usage: flashpilot-bridge odin-connect <target>");
@@ -2145,6 +2191,51 @@ fn main() {
             }
             usb::usb_reset(&args[2])
         }
+        #[cfg(target_os = "linux")]
+        "usb-watch" => {
+            if args.len() > 2 && args.iter().any(|a| a == "--help" || a == "-h") {
+                eprintln!("usage: flashpilot-bridge usb-watch [--seconds N]");
+                eprintln!("  Streams one JSON line per USB/tty hotplug event");
+                eprintln!("  {{event,kind,vid,pid,node,source}} for N seconds (default 30),");
+                eprintln!("  then a summary line. udevadm primary, dmesg fallback.");
+                exit(2);
+            }
+            match parse_usb_watch_seconds(&args[2..]) {
+                Ok(seconds) => usb::monitor::usb_watch(seconds),
+                Err(e) => {
+                    eprintln!("usage: flashpilot-bridge usb-watch [--seconds N]");
+                    eprintln!("  {e}");
+                    exit(2);
+                }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        "serial-list" => usb::serial::serial_discover_json(),
+        #[cfg(target_os = "linux")]
+        "serial-session" => {
+            if args.len() < 3 || args.len() > 4 {
+                eprintln!("usage: flashpilot-bridge serial-session <port> [baud]");
+                eprintln!("  JSON lines on stdin: {{\"cmd\":\"read\",\"len\":N,\"timeout_ms\":M}} |");
+                eprintln!("  {{\"cmd\":\"write\",\"data\":\"...\"|\"data_b64\":\"...\"}} | {{\"cmd\":\"close\"}}.");
+                eprintln!("  One reply line per request; port stays open across requests.");
+                exit(2);
+            }
+            let baud: u32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(115200);
+            usb::serial::serial_session(&args[2], baud)
+        }
+        #[cfg(target_os = "linux")]
+        "serial-poke" => {
+            if args.len() < 3 || args.len() > 6 {
+                eprintln!("usage: flashpilot-bridge serial-poke <port> [baud] [cmd] [reply_ms]");
+                eprintln!("  One-shot probe: sends <cmd> (+CR/LF), reads one reply window, closes.");
+                eprintln!("  Defaults: baud 115200, cmd 'AT', reply_ms 800.");
+                exit(2);
+            }
+            let baud: u32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(115200);
+            let cmd = args.get(4).cloned().unwrap_or_else(|| "AT".to_string());
+            let reply_ms: u64 = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(800);
+            usb::serial::serial_poke(&args[2], baud, &cmd, reply_ms)
+        }
         "emmc-host" => hostinfo::emmc_host_cli(),
         "setup-check" => {
             let with_apple = args.iter().any(|a| a == "--apple");
@@ -2178,6 +2269,27 @@ fn main() {
                         .and_then(|s| u16::from_str_radix(s.trim_start_matches("0x"), 16).ok())
                 });
             devices::list_devices_filtered_vid(vid_filter)
+        }
+        "download-mode-device" => {
+            if args.len() > 3 {
+                eprintln!("usage: flashpilot-bridge download-mode-device [key]");
+                exit(2);
+            }
+            devices::download_mode_device_cli(args.get(2).map(|s| s.as_str()))
+        }
+        "firmware-model" => {
+            if args.len() != 3 {
+                eprintln!("usage: flashpilot-bridge firmware-model <filename>");
+                exit(2);
+            }
+            devices::firmware_model_cli(&args[2])
+        }
+        "model-match" => {
+            if args.len() != 4 {
+                eprintln!("usage: flashpilot-bridge model-match <a> <b>");
+                exit(2);
+            }
+            devices::model_match_cli(&args[2], &args[3])
         }
         "resolve-transport" => {
             if args.len() != 3 {
@@ -2296,6 +2408,37 @@ struct QcomCliOptions {
     storage: String,
     wipe_data: bool,
     entries: Vec<String>,
+}
+
+/// Parse `usb-watch` flags: `--seconds N` / `--seconds=N`, anything else is
+/// an error. Returns the watch duration (default 30 s).
+#[cfg(target_os = "linux")]
+fn parse_usb_watch_seconds(raw: &[String]) -> std::result::Result<u64, String> {
+    let mut seconds: u64 = 30;
+    let mut i = 0;
+    while i < raw.len() {
+        let arg = raw[i].as_str();
+        if arg == "--seconds" {
+            match raw.get(i + 1).and_then(|s| s.parse().ok()) {
+                Some(v) => {
+                    seconds = v;
+                    i += 2;
+                }
+                None => return Err("--seconds needs a number".to_string()),
+            }
+        } else if let Some(rest) = arg.strip_prefix("--seconds=") {
+            match rest.parse() {
+                Ok(v) => {
+                    seconds = v;
+                    i += 1;
+                }
+                Err(_) => return Err(format!("--seconds needs a number (got '{rest}')")),
+            }
+        } else {
+            return Err(format!("unknown argument '{arg}'"));
+        }
+    }
+    Ok(seconds)
 }
 
 /// Parse the standalone Odin protocol command flags. `allow_ack` is false for
@@ -2449,6 +2592,10 @@ fn device_arg(cmd: &str, arg2: Option<&String>) -> Option<String> {
             | "usb-detach-kernel"
             | "usb-reset"
             | "usb-claim-test"
+            // args[2] is a /dev/tty port path for these — naming it in error
+            // lines is exactly the multi-device context this list exists for.
+            | "serial-session"
+            | "serial-poke"
             | "at-send"
             | "at-kg-unlock"
             | "at-mdm-disable"
@@ -2518,6 +2665,29 @@ mod cli_tests {
                 .programmer
                 .as_deref(),
             Some("auto")
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn usb_watch_seconds_parse_defaults_flags_and_rejects() {
+        let arg = |s: &str| s.to_string();
+        // Default when no flags.
+        assert_eq!(parse_usb_watch_seconds(&[]).unwrap(), 30);
+        // --seconds N as two args (the form `usb-watch --seconds 2` uses —
+        // an earlier arity check rejected exactly this).
+        assert_eq!(
+            parse_usb_watch_seconds(&[arg("--seconds"), arg("2")]).unwrap(),
+            2
+        );
+        // --seconds=N single-arg form.
+        assert_eq!(parse_usb_watch_seconds(&[arg("--seconds=45")]).unwrap(), 45);
+        // Error paths: missing value, non-numeric value, unknown flag.
+        assert!(parse_usb_watch_seconds(&[arg("--seconds")]).is_err());
+        assert!(parse_usb_watch_seconds(&[arg("--seconds"), arg("soon")]).is_err());
+        assert_eq!(
+            parse_usb_watch_seconds(&[arg("--bogus")]).unwrap_err(),
+            "unknown argument '--bogus'"
         );
     }
 

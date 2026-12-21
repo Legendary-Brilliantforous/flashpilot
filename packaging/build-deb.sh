@@ -85,7 +85,7 @@ for soc in payloads/rockchip/*/; do
 done
 install -m 0644 payloads/rockchip/README.md "$STAGE/usr/lib/flashpilot/payloads/rockchip/README.md"
 
-# 4. Bundled venv (PyQt6 + segno + lz4 + samloader + requests + tqdm).
+# 4. Bundled venv (PyQt6 + segno + lz4).
 #    Default: build a FRESH, clean venv from requirements so the .deb is
 #    reproducible and immune to local .venv pollution.
 #    Opt-in: export FLASHPILOT_REUSE_VENV=1 to reuse the repo's .venv instead
@@ -123,7 +123,6 @@ rm -rf "$SP/pytest" "$SP/_pytest" "$SP/pluggy" "$SP/iniconfig" "$SP/py"
 rm -rf "$SP/Pygments" "$SP/pygments" "$SP/packaging"
 # Unused heavyweight libs (verified: nothing in the app or in declared
 # dependencies imports them; strip defensively in case they get reinstalled).
-# NOTE: tqdm + Cryptodome stay — samloader (FUS firmware downloader) needs both.
 rm -rf "$SP/PySide6" "$SP/shiboken6" "$SP/pyside6_addons" "$SP/pyside6_essentials"
 rm -rf "$SP/lxml" "$SP/pyaxmlparser"
 rm -rf "$SP/asn1crypto" "$SP/click" "$SP/sipbuild" "$SP/sip" "$SP/py"
