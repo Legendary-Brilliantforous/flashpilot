@@ -2442,6 +2442,22 @@ fn wait_fastboot_device(timeout: Duration, out: &mut Vec<String>) -> Option<Stri
     while Instant::now() < deadline {
         if let Ok(rows) = crate::fastboot::fastboot_devices_cli() {
             if let Ok(devs) = serde_json::from_str::<Vec<serde_json::Value>>(&rows) {
+                if devs.len() > 1 {
+                    for d in &devs {
+                        out.push(format!(
+                            "  {}:{}@{}:{} (fastboot)",
+                            d.get("vid").and_then(|v| v.as_str()).unwrap_or(""),
+                            d.get("pid").and_then(|v| v.as_str()).unwrap_or(""),
+                            d.get("bus").and_then(|v| v.as_u64()).unwrap_or(0),
+                            d.get("address").and_then(|v| v.as_u64()).unwrap_or(0),
+                        ));
+                    }
+                    out.push(
+                        "  Multiple fastboot devices present; pin one with --target vid:pid@bus:addr."
+                            .to_string(),
+                    );
+                    return None;
+                }
                 if let Some(d) = devs.first() {
                     let target = format!(
                         "{}:{}@{}:{}",
@@ -4634,26 +4650,17 @@ pub fn flow_mtk_verify(
             "bad --partition spec (want 'part=file,part=file')".to_string(),
         ));
     }
-    // Device: explicit target wins, else the first MTK BROM/preloader.
-    let target_owned = target.to_string();
-    let target = if !target_owned.is_empty() {
-        target_owned
-    } else {
-        let devices =
-            crate::usb::collect_devices(None).map_err(|e| BridgeError::Io(e.to_string()))?;
-        let mtk: Vec<_> = devices
-            .iter()
-            .filter(|d| crate::mtk::is_mtk_vid(d.vid) && crate::mtk::is_mtk_flashing_stage(d.pid))
-            .collect();
-        if mtk.is_empty() {
+    // Device: explicit target wins, else the only MTK BROM/preloader.
+    let target = require_class_target(
+        target,
+        "MTK BROM/preloader",
+        |d| crate::mtk::is_mtk_vid(d.vid) && crate::mtk::is_mtk_flashing_stage(d.pid),
+        |out| {
             out.push("  no MediaTek device in BROM/preloader on the bus.".to_string());
-            return Err(BridgeError::DeviceState(
-                crate::error::DeviceStateError::NotInPreloaderMode,
-            ));
-        }
-        let d = mtk[0];
-        format!("{:04x}:{:04x}@{}:{}", d.vid, d.pid, d.bus, d.address)
-    };
+            BridgeError::DeviceState(crate::error::DeviceStateError::NotInPreloaderMode)
+        },
+        out,
+    )?;
     match crate::mtk_da::mtk_verify_part_cli(&target, da, &entries) {
         Ok(text) => {
             for line in text.lines() {
@@ -4754,6 +4761,22 @@ pub fn flow_mtk_crash_brom(target: &str, out: &mut Vec<String>) -> Result<()> {
                 crate::error::DeviceStateError::NotInPreloaderMode,
             ));
         }
+        if pre.len() > 1 {
+            for d in &pre {
+                out.push(format!(
+                    "  {:04x}:{:04x} bus={} addr={}",
+                    d.vid, d.pid, d.bus, d.address
+                ));
+            }
+            out.push(
+                "  Multiple MTK preloader devices present; pin one with --target bus:addr."
+                    .to_string(),
+            );
+            return Err(BridgeError::InvalidArgument(
+                "multiple MTK preloader devices present; pin one with --target bus:addr"
+                    .to_string(),
+            ));
+        }
         out.push(format!(
             "  preloader at bus={} addr={}",
             pre[0].bus, pre[0].address
@@ -4793,30 +4816,19 @@ pub fn flow_qcom_verify(target: &str, parts_spec: &str, out: &mut Vec<String>) -
             "bad --partition spec (want 'part=file,part=file')".to_string(),
         ));
     }
-    let target_owned = target.to_string();
-    let target = if !target_owned.is_empty() {
-        target_owned
-    } else {
-        let devices =
-            crate::usb::collect_devices(None).map_err(|e| BridgeError::Io(e.to_string()))?;
-        let edl: Vec<_> = devices
-            .iter()
-            .filter(|d| d.vid == 0x05C6 && crate::qualcomm::sahara::QCOM_EDL_PIDS.contains(&d.pid))
-            .collect();
-        if edl.is_empty() {
+    let target = require_class_target(
+        target,
+        "EDL",
+        |d| d.vid == 0x05C6 && crate::qualcomm::sahara::QCOM_EDL_PIDS.contains(&d.pid),
+        |out| {
             out.push("  no EDL device (05c6:9008) on the bus.".to_string());
-            return Err(BridgeError::DeviceState(
-                crate::error::DeviceStateError::WrongMode {
-                    expected: "EDL (05c6:9008)".to_string(),
-                    actual: "no edl device".to_string(),
-                },
-            ));
-        }
-        format!(
-            "{:04x}:{:04x}@{}:{}",
-            edl[0].vid, edl[0].pid, edl[0].bus, edl[0].address
-        )
-    };
+            BridgeError::DeviceState(crate::error::DeviceStateError::WrongMode {
+                expected: "EDL (05c6:9008)".to_string(),
+                actual: "no edl device".to_string(),
+            })
+        },
+        out,
+    )?;
     match crate::qualcomm::qcom_verify_part_cli(&target, &entries) {
         Ok(text) => {
             for line in text.lines() {
@@ -4957,30 +4969,19 @@ pub fn flow_qcn_backup(
     out: &mut Vec<String>,
 ) -> Result<()> {
     out.push("QCN BACKUP (Qualcomm modemst1/2 over EDL)".to_string());
-    let target_owned = target.to_string();
-    let target = if !target_owned.is_empty() {
-        target_owned
-    } else {
-        let devices =
-            crate::usb::collect_devices(None).map_err(|e| BridgeError::Io(e.to_string()))?;
-        let edl: Vec<_> = devices
-            .iter()
-            .filter(|d| d.vid == 0x05C6 && crate::qualcomm::sahara::QCOM_EDL_PIDS.contains(&d.pid))
-            .collect();
-        if edl.is_empty() {
+    let target = require_class_target(
+        target,
+        "EDL",
+        |d| d.vid == 0x05C6 && crate::qualcomm::sahara::QCOM_EDL_PIDS.contains(&d.pid),
+        |out| {
             out.push("  no EDL device (05c6:9008) on the bus - test-point EDL first.".to_string());
-            return Err(BridgeError::DeviceState(
-                crate::error::DeviceStateError::WrongMode {
-                    expected: "EDL (05c6:9008)".to_string(),
-                    actual: "no edl device".to_string(),
-                },
-            ));
-        }
-        format!(
-            "{:04x}:{:04x}@{}:{}",
-            edl[0].vid, edl[0].pid, edl[0].bus, edl[0].address
-        )
-    };
+            BridgeError::DeviceState(crate::error::DeviceStateError::WrongMode {
+                expected: "EDL (05c6:9008)".to_string(),
+                actual: "no edl device".to_string(),
+            })
+        },
+        out,
+    )?;
     out.push(format!("  Device: {target}"));
     match crate::qualcomm::qcom_backup(&target, programmer, out_dir) {
         Ok(text) => {
@@ -5100,6 +5101,48 @@ fn require_download_target(target: &str, out: &mut Vec<String>) -> Result<String
         "multiple download-mode devices present; pin one with --target vid:pid@bus:addr (or --serial)"
             .into(),
     ))
+}
+
+/// Resolve a device target for device-touching flows by device class:
+/// an explicit target wins; with exactly one matching device it is
+/// auto-selected and named in the transcript; with several, every candidate
+/// is listed and the caller must pin one; with none, the class-specific
+/// guidance/error is produced.
+fn require_class_target(
+    target: &str,
+    label: &str,
+    matches: impl Fn(&crate::config::DeviceInfo) -> bool,
+    zero_device: impl FnOnce(&mut Vec<String>) -> BridgeError,
+    out: &mut Vec<String>,
+) -> Result<String> {
+    let target = target.trim();
+    if !target.is_empty() {
+        return Ok(target.to_string());
+    }
+    let devices =
+        crate::usb::collect_devices(None).map_err(|e| BridgeError::Io(e.to_string()))?;
+    let hits: Vec<_> = devices.iter().filter(|d| matches(d)).collect();
+    if hits.is_empty() {
+        return Err(zero_device(out));
+    }
+    if hits.len() == 1 {
+        let d = hits[0];
+        let t = format!("{:04x}:{:04x}@{}:{}", d.vid, d.pid, d.bus, d.address);
+        out.push(format!("  Device: {t} (only {label} device)"));
+        return Ok(t);
+    }
+    for d in &hits {
+        out.push(format!(
+            "  {:04x}:{:04x} bus={} addr={}",
+            d.vid, d.pid, d.bus, d.address
+        ));
+    }
+    out.push(format!(
+        "  Multiple {label} devices present; pin one with --target vid:pid@bus:addr (or --serial)."
+    ));
+    Err(BridgeError::InvalidArgument(format!(
+        "multiple {label} devices present; pin one with --target vid:pid@bus:addr (or --serial)"
+    )))
 }
 
 /// A resolved download-mode device: transport target + readable USB serial.
@@ -6566,9 +6609,9 @@ pub fn flow_run_cli(key: &str, args: &[String]) -> Result<String> {
         "odin_reboot_download" => flow_odin_reboot_download(&target, dry_run, &mut out),
         "mtk_auth_flash" => flow_mtk_auth_flash(&mut out),
         "mtk_brom_backup" => flow_mtk_brom_backup(&target, &file, &partition, &mut out),
-        "edl_auto" => flow_edl("auto", &mut out),
-        "edl_frp" => flow_edl("frp", &mut out),
-        "edl_enable_adb" => flow_edl("adb", &mut out),
+        "edl_auto" => flow_edl("auto", &target, &mut out),
+        "edl_frp" => flow_edl("frp", &target, &mut out),
+        "edl_enable_adb" => flow_edl("adb", &target, &mut out),
         "odin_preflight" => flow_odin_preflight(&mut out),
         "knox_bypass" => flow_knox_bypass(&target, &mut out),
         "kg_remove" => flow_kg_remove(&target, &mut out),
@@ -8108,48 +8151,50 @@ pub fn flow_mtk_brom_backup(
 
 /// `edl_auto` / `edl_frp` / `edl_enable_adb` — Qualcomm EDL Firehose chains.
 /// action: "frp" | "adb" | "auto" | "detect".
-pub fn flow_edl(action: &str, out: &mut Vec<String>) -> Result<()> {
+pub fn flow_edl(action: &str, target: &str, out: &mut Vec<String>) -> Result<()> {
     if action == "detect" {
         return flow_edl_detect(out);
     }
     out.push("EDL MODE (Qualcomm Firehose)".to_string());
-    let devices = crate::usb::collect_devices(None).map_err(|e| BridgeError::Io(e.to_string()))?;
-    let edl: Vec<_> = devices
-        .iter()
-        .filter(|d| d.vid == 0x05C6 && crate::qualcomm::sahara::QCOM_EDL_PIDS.contains(&d.pid))
-        .collect();
-    if edl.is_empty() {
-        out.push(
-            "  Power OFF, hold Vol Up + Vol Down, plug USB (hold 5s) -> 05c6:9008".to_string(),
-        );
-        out.push("  Watching for the EDL device ...".to_string());
-        let deadline = Instant::now() + Duration::from_secs(60);
-        loop {
-            if let Ok(devs) = crate::usb::collect_devices(None) {
-                if devs.iter().any(|d| d.vid == 0x05C6 && crate::qualcomm::sahara::QCOM_EDL_PIDS.contains(&d.pid)) {
-                    out.push("  EDL device detected!".to_string());
-                    break;
+    // Device: explicit target wins, else the only EDL device — with none on
+    // the bus, the guidance + 60-second watch below runs before failing.
+    let target = require_class_target(
+        target,
+        "EDL",
+        |d| d.vid == 0x05C6 && crate::qualcomm::sahara::QCOM_EDL_PIDS.contains(&d.pid),
+        |out| {
+            out.push(
+                "  Power OFF, hold Vol Up + Vol Down, plug USB (hold 5s) -> 05c6:9008".to_string(),
+            );
+            out.push("  Watching for the EDL device ...".to_string());
+            let deadline = Instant::now() + Duration::from_secs(60);
+            loop {
+                if let Ok(devs) = crate::usb::collect_devices(None) {
+                    if devs.iter().any(|d| d.vid == 0x05C6 && crate::qualcomm::sahara::QCOM_EDL_PIDS.contains(&d.pid)) {
+                        out.push("  EDL device detected!".to_string());
+                        break;
+                    }
                 }
+                if Instant::now() >= deadline {
+                    out.push("  no EDL device appeared within the wait window.".to_string());
+                    return BridgeError::DeviceState(
+                        crate::error::DeviceStateError::WrongMode {
+                            expected: "EDL (05c6:9008)".to_string(),
+                            actual: "no edl device".to_string(),
+                        },
+                    );
+                }
+                thread::sleep(Duration::from_millis(1200));
             }
-            if Instant::now() >= deadline {
-                out.push("  no EDL device appeared within the wait window.".to_string());
-                return Err(BridgeError::DeviceState(
-                    crate::error::DeviceStateError::WrongMode {
-                        expected: "EDL (05c6:9008)".to_string(),
-                        actual: "no edl device".to_string(),
-                    },
-                ));
-            }
-            thread::sleep(Duration::from_millis(1200));
-        }
-    }
-    let target = format!(
-        "{:04x}:{:04x}@{}:{}",
-        0x05C6,
-        0x9008,
-        edl.first().map(|d| d.bus).unwrap_or(0),
-        edl.first().map(|d| d.address).unwrap_or(0)
-    );
+            // Device appeared mid-wait: the helper can only fail from here —
+            // a rerun re-scans and pins the freshly appeared device.
+            BridgeError::DeviceState(crate::error::DeviceStateError::WrongMode {
+                expected: "EDL (05c6:9008)".to_string(),
+                actual: "no edl device".to_string(),
+            })
+        },
+        out,
+    )?;
     match action {
         "frp" => {
             out.push("  FRP mode: Firehose erase of frp/persistent/config ...".to_string());
@@ -8552,29 +8597,19 @@ pub fn flow_apple_icloud_add(out: &mut Vec<String>) -> Result<()> {
 /// enable ADB -> 'Allow USB debugging' dialog -> ADB -> clear FRP flags.
 pub fn flow_at_method(target: &str, out: &mut Vec<String>) -> Result<()> {
     out.push("FRP BYPASS - AT METHOD (MTP -> diag -> AT -> ADB)".to_string());
-    let target = if !target.is_empty() {
-        target.to_string()
-    } else {
-        let devices = crate::usb::collect_devices(Some(0x04E8))
-            .map_err(|e| BridgeError::Io(e.to_string()))?;
-        let mtp: Vec<_> = devices
-            .iter()
-            .filter(|d| d.pid == 0x6860 || d.pid == 0x68A2 || d.pid == 0x68C0)
-            .collect();
-        if mtp.is_empty() {
+    let target = require_class_target(
+        target,
+        "Samsung MTP",
+        |d| d.vid == 0x04E8 && (d.pid == 0x6860 || d.pid == 0x68A2 || d.pid == 0x68C0),
+        |out| {
             out.push("  no Samsung MTP device found (04e8:6860/68A2/68C0).".to_string());
-            return Err(BridgeError::DeviceState(
-                crate::error::DeviceStateError::WrongMode {
-                    expected: "Samsung MTP".to_string(),
-                    actual: "no mtp device".to_string(),
-                },
-            ));
-        }
-        format!(
-            "{:04x}:{:04x}@{}:{}",
-            mtp[0].vid, mtp[0].pid, mtp[0].bus, mtp[0].address
-        )
-    };
+            BridgeError::DeviceState(crate::error::DeviceStateError::WrongMode {
+                expected: "Samsung MTP".to_string(),
+                actual: "no mtp device".to_string(),
+            })
+        },
+        out,
+    )?;
     out.push(format!("  MTP target: {target}"));
     for cmd in ["+FUN=0", "+FUN=1", "+FUN=2", "+DEBUGLVC"] {
         match crate::at::at_send(&target, cmd, 4000) {
