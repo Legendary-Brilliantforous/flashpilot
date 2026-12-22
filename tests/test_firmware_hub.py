@@ -158,3 +158,236 @@ def test_firmware_hub_page_defaults_and_cancel_wiring(monkeypatch, test_window):
     key = w._firmware_hub_scope_key()
     assert _flow_start("Firmware Downloader", destructive=False, key=key)
     _flow_end(key=key)
+
+
+# ---------------------------------------------------------------------------
+# Brand-aware Firmware Hub (multi-provider layer)
+# ---------------------------------------------------------------------------
+
+def test_provider_brand_aliases_and_errors():
+    assert firmware_hub.provider_brand("tecno") == "transsion"
+    assert firmware_hub.provider_brand("Infinix") == "transsion"
+    assert firmware_hub.provider_brand("itel") == "transsion"
+    assert firmware_hub.provider_brand("oppo") == "oplus"
+    assert firmware_hub.provider_brand("Realme") == "oplus"
+    assert firmware_hub.provider_brand("OnePlus") == "oplus"
+    assert firmware_hub.provider_brand("redmi") == "xiaomi"
+    assert firmware_hub.provider_brand("poco") == "xiaomi"
+    assert firmware_hub.provider_brand("samsung") == "samsung"
+    assert firmware_hub.provider_brand("Motorola") == "motorola"
+    assert firmware_hub.provider_brand("APPLE") == "apple"
+    with pytest.raises(firmware_hub.FusError):
+        firmware_hub.provider_brand("vivo")
+
+
+def test_brand_args_build_cli_flags():
+    args = firmware_hub.brand_args(
+        "tecno", oem="TECNO", product_base="KL7", model="TECNO SPARK 30 Pro",
+        android="14", region="OP", incremental="260701V1096", bogus="x")
+    assert args == ["--oem", "TECNO", "--product-base", "KL7",
+                    "--model", "TECNO SPARK 30 Pro", "--android", "14",
+                    "--region", "OP", "--incremental", "260701V1096"]
+    # Empty/None values are skipped so optional fields just disappear.
+    assert firmware_hub.brand_args("apple", identifier="iPhone15,2") == \
+        ["--identifier", "iPhone15,2"]
+    assert firmware_hub.brand_args("apple", identifier="iPhone15,2",
+                                   signed_only=True) == \
+        ["--identifier", "iPhone15,2", "--signed-only"]
+    assert firmware_hub.brand_args("motorola", model="XT2435-1",
+                                   imei="351234567890123", carrier="retla",
+                                   serial=None) == \
+        ["--model", "XT2435-1", "--imei", "351234567890123",
+         "--carrier", "retla"]
+    # Whitespace-only strings count as empty.
+    assert firmware_hub.brand_args("xiaomi", codename="   ", kind="recovery") == \
+        ["--kind", "recovery"]
+
+
+def test_parse_progress_line():
+    assert firmware_hub.parse_progress_line("PROGRESS 1234/9000") == (1234, 9000)
+    assert firmware_hub.parse_progress_line("  PROGRESS 0/0  ") == (0, 0)
+    assert firmware_hub.parse_progress_line("downloading...") is None
+    assert firmware_hub.parse_progress_line("PROGRESS 1/2/3") is None
+    assert firmware_hub.parse_progress_line("") is None
+    assert firmware_hub.parse_progress_line(None) is None
+
+
+def test_fw_check_samsung_delegates_without_generic_command(monkeypatch):
+    calls = []
+
+    def mock_run(args, timeout=15, env=None):
+        calls.append(list(args))
+        return json.dumps({"latest": FW_VER, "previous": [], "beta": []})
+
+    monkeypatch.setattr(bridge, "_run", mock_run)
+    out = firmware_hub.fw_check("samsung", model="SM-A145M", region="EUX")
+    assert out["brand"] == "samsung"
+    assert out["version"] == firmware_hub.normalize_version(FW_VER)
+    assert calls and all("firmware-hub-check" not in c for c in calls)
+
+
+def test_fw_check_generic_builds_bridge_command(monkeypatch):
+    seen = {}
+
+    def mock_run(args, timeout=15, env=None):
+        seen["args"] = list(args)
+        seen["timeout"] = timeout
+        return json.dumps({"brand": "transsion", "version": "V1096",
+                           "found": True})
+
+    monkeypatch.setattr(bridge, "_run", mock_run)
+    out = firmware_hub.fw_check("tecno", oem="TECNO", product_base="KL7",
+                                region="OP", incremental="260701V1096")
+    assert out["version"] == "V1096"
+    assert seen["args"][0] == "firmware-hub-check"
+    assert seen["args"][1] == "transsion"
+    assert "--incremental" in seen["args"]
+    assert "260701V1096" in seen["args"]
+    assert seen["timeout"] == firmware_hub.DEFAULT_CHECK_TIMEOUT
+
+
+def test_fw_details_malformed_json_raises_fuserror(monkeypatch):
+    def mock_run(args, timeout=15, env=None):
+        return "not json"
+
+    monkeypatch.setattr(bridge, "_run", mock_run)
+    with pytest.raises(firmware_hub.FusError):
+        firmware_hub.fw_details("apple", identifier="iPhone15,2")
+
+
+class _FakeBackend:
+    """Benign keyring backend stub (no 'fail'/'null' in the name)."""
+
+
+class _FakeKeyring:
+    def __init__(self):
+        self.store = {}
+
+    def get_keyring(self):
+        return _FakeBackend()
+
+    def set_password(self, service, account, value):
+        self.store[(service, account)] = value
+
+    def get_password(self, service, account):
+        return self.store.get((service, account))
+
+    def delete_password(self, service, account):
+        self.store.pop((service, account), None)
+
+
+def test_moto_token_keyring_roundtrip(monkeypatch):
+    fake = _FakeKeyring()
+    monkeypatch.setattr(firmware_hub, "_keyring_module", lambda: fake)
+    assert firmware_hub.get_moto_token() is None
+    firmware_hub.store_moto_token("  tok-123  ")
+    assert firmware_hub.get_moto_token() == "tok-123"
+    # The token reaches the bridge via env only — never argv.
+    env = firmware_hub._bridge_env_for("motorola")
+    assert env["FLASHPILOT_MOTO_TOKEN"] == "tok-123"
+    firmware_hub.remove_moto_token()
+    assert firmware_hub.get_moto_token() is None
+    with pytest.raises(firmware_hub.FusError):
+        firmware_hub.store_moto_token("   ")
+
+
+def test_moto_token_unavailable_keyring_raises(monkeypatch):
+    monkeypatch.setattr(firmware_hub, "_keyring_module", lambda: None)
+    with pytest.raises(firmware_hub.FusError):
+        firmware_hub.store_moto_token("tok")
+    assert firmware_hub.get_moto_token() is None
+    env = firmware_hub._bridge_env_for("motorola")
+    assert env is not None and "FLASHPILOT_MOTO_TOKEN" not in env
+
+
+def test_brand_chip_switch_fields_and_missing(test_window, monkeypatch):
+    w = test_window(settings_clear=("firmware_hub/brand",))
+    w.firmware_hub_brand_chips["tecno"].setChecked(True)
+    assert w.firmware_hub_brand == "tecno"
+    assert w._firmware_hub_provider() == "transsion"
+    # Chip exclusivity: the previous selection is unchecked.
+    assert w.firmware_hub_brand_chips["samsung"].isChecked() is False
+    w.firmware_hub_oem_combo.setCurrentText("TECNO")
+    w.firmware_hub_product_base_input.setText("KL7")
+    fields = w._firmware_hub_brand_fields()
+    assert fields["oem"] == "TECNO"
+    assert fields["product_base"] == "KL7"
+    assert w._firmware_hub_missing_fields(fields) == ""
+
+    w.firmware_hub_brand_chips["apple"].setChecked(True)
+    assert w._firmware_hub_provider() == "apple"
+    assert w._firmware_hub_missing_fields({}) == "Device Identifier"
+    w.firmware_hub_identifier_input.setText("iPhone15,2")
+    assert w._firmware_hub_missing_fields(
+        w._firmware_hub_brand_fields()) == ""
+
+    w.firmware_hub_brand_chips["motorola"].setChecked(True)
+    assert w._firmware_hub_provider() == "motorola"
+    w.firmware_hub_moto_model_input.setText("XT2435-1")
+    w.firmware_hub_moto_id_input.setText("351234567890123")
+    assert w._firmware_hub_missing_fields(
+        w._firmware_hub_brand_fields()) == "Account Token"
+    monkeypatch.setattr(firmware_hub, "get_moto_token", lambda: "tok")
+    assert w._firmware_hub_missing_fields(
+        w._firmware_hub_brand_fields()) == ""
+
+
+def test_firmware_hub_generic_download_routes_to_fw_download(
+        monkeypatch, test_window, tmp_path):
+    from PyQt6.QtWidgets import QApplication
+
+    from python.core import jobs
+
+    w = test_window(settings_clear=("firmware_hub/brand",
+                                    "firmware_hub/apple_identifier"))
+    w.firmware_hub_brand_chips["apple"].setChecked(True)
+    w.firmware_hub_identifier_input.setText("iPhone15,2")
+    w.firmware_hub_out_input.setText(str(tmp_path))
+
+    seen = {}
+
+    def stub_fw_download(brand, out_path, *, progress_cb=None,
+                         log_callback=None, cancel_event=None,
+                         device_key=None, meta_out=None, **kw):
+        seen["brand"] = brand
+        seen["out"] = out_path
+        seen["kw"] = dict(kw)
+        seen["device_key"] = device_key
+        if meta_out is not None:
+            meta_out.update({"md5": "a" * 32, "sha256": "b" * 64,
+                             "sha256_verified": True})
+        return out_path
+
+    monkeypatch.setattr(firmware_hub, "fw_download", stub_fw_download)
+    w._firmware_hub_download()
+
+    deadline = time.monotonic() + 3.0
+    job_id = None
+    while time.monotonic() < deadline:
+        active = jobs.active_jobs()
+        if active:
+            job_id = active[0].job_id
+            break
+        QApplication.processEvents()
+        time.sleep(0.01)
+    assert job_id is not None
+    assert seen["brand"] == "apple"
+    assert seen["kw"].get("identifier") == "iPhone15,2"
+    assert seen["out"].startswith(str(tmp_path))
+    assert seen["out"].endswith(".zip")
+    assert seen["device_key"] == w._firmware_hub_scope_key()
+    assert w.firmware_hub_cancel_btn.isEnabled() is True
+
+    # Completion path: verified checksums land in the details card and the
+    # flow lock is released.
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        QApplication.processEvents()
+        job = jobs.get_job(job_id)
+        if job and job.state == "COMPLETED":
+            break
+        time.sleep(0.01)
+    assert jobs.get_job(job_id).state == "COMPLETED"
+    assert w.firmware_hub_download_btn.isEnabled() is True
+    assert w.firmware_hub_cancel_btn.isEnabled() is False
+    assert w.firmware_hub_detail_vals["sha256"].text() == "b" * 64

@@ -3546,16 +3546,34 @@ class FlashPilotWindow(
                 live_eng.add("spd")
             if "EDL" in live:
                 live_eng.add("qcom")
+            # Firmware Hub providers cover these brands; the live-transport
+            # dimension additionally lights it when a phone using one of the
+            # covered chip transports (or an Apple device) is connected.
+            fw_hub_brands = frozenset((
+                "samsung", "tecno", "infinix", "itel", "oppo", "realme",
+                "oneplus", "xiaomi", "motorola", "apple",
+            ))
+            fw_hub_engines = {"mtk", "spd", "qcom"}
+            if any((r.get("mode") or "").lower() == "apple"
+                   for r in device_pages.connected_rows()):
+                fw_hub_engines.add("apple")
             relevance = {
-                "fus": ("samsung", {"odin"}),
+                "firmware_hub": ("firmware_hub", fw_hub_engines),
                 "mtk": ("mtk", {"mtk"}),
                 "qc": ("qc", {"qcom"}),
                 "spd": ("spd", {"spd"}),
             }
             for key, (tool_section, tool_engines) in relevance.items():
-                ok = (engines is None
-                      or bool(engines & tool_engines)
-                      or bool(live_eng & tool_engines))
+                if key == "firmware_hub":
+                    # Brand-list gating (NOT engine matching): an engine check
+                    # would also light the hub for uncovered brands like vivo.
+                    ok = (engines is None
+                          or brand_key in fw_hub_brands
+                          or bool(live_eng & tool_engines))
+                else:
+                    ok = (engines is None
+                          or bool(engines & tool_engines)
+                          or bool(live_eng & tool_engines))
                 brand = brand_key.title() if brand_key else self.tr("This brand")
                 why = ("" if ok else self.tr(
                     "{brand} models don't use this tool (connect a matching phone to enable)"
@@ -4911,97 +4929,209 @@ class FlashPilotWindow(
             "file": details.get("filename") or "—",
         }
         for k, v in vals.items():
-            lbl = (self.fus_detail_vals or {}).get(k)
+            lbl = (self.firmware_hub_detail_vals or {}).get(k)
             if lbl is not None:
                 lbl.setText(v)
+        # URL row: visible only when a provider returns a direct link.
+        url = str(details.get("url") or "").strip()
+        url_lbl = (self.firmware_hub_detail_vals or {}).get("url")
+        url_key = (self.firmware_hub_detail_rows or {}).get("url")
+        if url_lbl is not None:
+            url_lbl.setText(url or "—")
+            shown = bool(url)
+            url_lbl.setVisible(shown)
+            if url_key is not None:
+                url_key.setVisible(shown)
 
-    def _fus_check_version(self):
-        model = self.fus_model_input.text().strip()
-        region = self.fus_region_input.text().strip()
-        if not model or not region:
-            self.show_toast(self.tr("Enter device model and region first."), "error")
+    def _firmware_hub_check_version(self):
+        provider = self._firmware_hub_provider()
+        fields = self._firmware_hub_brand_fields()
+        missing = self._firmware_hub_missing_fields(fields)
+        if missing:
+            self.show_toast(self.tr("Enter {missing} first.").format(missing=missing), "error")
             return
-        self.fus_check_btn.setEnabled(False)
-        self.fus_status_lbl.setText(self.tr("Fetching firmware for {model} ({region})...")
-                                    .format(model=model, region=region))
+        # Samsung keeps its persisted model/region keys (older installs).
+        if provider == "samsung":
+            self._firmware_hub_remember("model", fields["model"])
+            self._firmware_hub_remember("region", fields["region"])
+        self.firmware_hub_check_btn.setEnabled(False)
+        if provider == "samsung":
+            self.firmware_hub_status_lbl.setText(
+                self.tr("Fetching firmware for {model} ({region})...")
+                .format(model=fields["model"], region=fields["region"]))
+        else:
+            self.firmware_hub_status_lbl.setText(
+                self.tr("Checking the latest official firmware..."))
 
         def work():
             try:
-                details = fus.get_firmware_details(model, region)
+                details = firmware_hub.fw_details(provider, **fields)
+                version = str((details or {}).get("version") or "")
                 def ok():
-                    self.fus_version_input.setText(details["version"])
-                    self._fus_set_details(details)
-                    size_txt = (
-                        f" ({details['size_bytes'] / (1024 ** 2):.0f} MB)"
-                        if details.get("size_bytes") else ""
-                    )
-                    self.fus_status_lbl.setText(
-                        f"Latest firmware for {model} ({region}): {details['version']}{size_txt}"
-                    )
-                    self.fus_check_btn.setEnabled(True)
-                    self.show_toast(self.tr("Latest firmware: {version}").format(version=details['version']), "success")
+                    self._firmware_hub_details = details or {}
+                    if provider == "samsung":
+                        self.firmware_hub_version_input.setText(version)
+                        self._firmware_hub_remember("version", version)
+                    self._firmware_hub_set_details(details or {}, provider=provider)
+                    if provider == "samsung":
+                        size_txt = (
+                            f" ({details['size_bytes'] / (1024 ** 2):.0f} MB)"
+                            if details.get("size_bytes") else ""
+                        )
+                        self.firmware_hub_status_lbl.setText(
+                            self.tr("Latest firmware for {model} ({region}): {version}{size}")
+                            .format(model=fields["model"], region=fields["region"],
+                                    version=version, size=size_txt)
+                        )
+                    elif version:
+                        self.firmware_hub_status_lbl.setText(
+                            self.tr("Latest firmware: {version}").format(version=version))
+                    else:
+                        self.firmware_hub_status_lbl.setText(
+                            self.tr("No official update found for this device right now."))
+                    self.firmware_hub_check_btn.setEnabled(True)
+                    if version:
+                        self.show_toast(
+                            self.tr("Latest firmware: {version}").format(version=version),
+                            "success")
+                    else:
+                        self.show_toast(
+                            self.tr("No official update found for this device right now."),
+                            "warning")
                 self._ui.ui.emit(ok)
             except Exception as e:
                 err = str(e)
                 def fail():
-                    self.fus_status_lbl.setText(self.tr("Check failed: {err}").format(err=err))
-                    self.fus_check_btn.setEnabled(True)
+                    self.firmware_hub_status_lbl.setText(self.tr("Check failed: {err}").format(err=err))
+                    self.firmware_hub_check_btn.setEnabled(True)
                     self.show_toast(self.tr("Check failed: {err}").format(err=err), "error")
                 self._ui.ui.emit(fail)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _fus_list_versions(self):
-        model = self.fus_model_input.text().strip()
-        region = self.fus_region_input.text().strip()
+    def _firmware_hub_list_versions(self):
+        # Version history is a Samsung FUS capability; the other providers
+        # resolve a single latest package (the button is hidden for them).
+        if self._firmware_hub_provider() != "samsung":
+            self.show_toast(
+                self.tr("Version history is available for Samsung firmware only."),
+                "warning")
+            return
+        model = self.firmware_hub_model_input.text().strip()
+        region = self.firmware_hub_region_input.text().strip()
         if not model or not region:
             self.show_toast(self.tr("Enter device model and region first."), "error")
             return
-        self.fus_list_btn.setEnabled(False)
-        self.fus_status_lbl.setText(self.tr("Fetching all versions for {model} ({region})")
+        self._firmware_hub_remember("model", model)
+        self._firmware_hub_remember("region", region)
+        self.firmware_hub_list_btn.setEnabled(False)
+        self.firmware_hub_status_lbl.setText(self.tr("Fetching all versions for {model} ({region})")
                                     .format(model=model, region=region))
 
         def work():
             try:
-                versions = fus.list_all_versions(model, region)
+                versions = firmware_hub.list_all_versions(model, region)
+                latest = None
+                try:
+                    latest = firmware_hub.check_latest_version(model, region)
+                except Exception:
+                    latest = None
                 def ok():
-                    self._show_version_dialog(versions)
-                    self.fus_list_btn.setEnabled(True)
-                    self.fus_status_lbl.setText(self.tr("Found {n} versions for {model} ({region})")
+                    self.firmware_hub_list_btn.setEnabled(True)
+                    if not versions:
+                        self.firmware_hub_status_lbl.setText(
+                            self.tr("No firmware versions found for {model} ({region})")
+                            .format(model=model, region=region))
+                        self.show_toast(self.tr("No firmware versions found"), "warning")
+                        return
+                    self._show_version_dialog(versions, latest=latest)
+                    self.firmware_hub_status_lbl.setText(self.tr("Found {n} versions for {model} ({region})")
                                                 .format(n=len(versions), model=model, region=region))
                     self.show_toast(self.tr("Found {n} firmware versions").format(n=len(versions)), "success")
                 self._ui.ui.emit(ok)
             except Exception as e:
                 err = str(e)
                 def fail():
-                    self.fus_status_lbl.setText(self.tr("List failed: {err}").format(err=err))
-                    self.fus_list_btn.setEnabled(True)
+                    self.firmware_hub_status_lbl.setText(self.tr("List failed: {err}").format(err=err))
+                    self.firmware_hub_list_btn.setEnabled(True)
                     self.show_toast(self.tr("List failed: {err}").format(err=err), "error")
                 self._ui.ui.emit(fail)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _show_version_dialog(self, versions: list):
-        from PyQt6.QtWidgets import QDialog, QVBoxLayout, QListWidget, QListWidgetItem, QPushButton, QHBoxLayout, QLabel
+    def _show_version_dialog(self, versions: list, latest: str | None = None):
+        from PyQt6.QtWidgets import (
+            QDialog, QVBoxLayout, QListWidget, QListWidgetItem, QPushButton,
+            QHBoxLayout, QLabel, QLineEdit,
+        )
+        old = getattr(self, "_firmware_hub_versions_dlg", None)
+        if old is not None:
+            try:
+                old.close()
+            except Exception:
+                pass
         dlg = QDialog(self)
         dlg.setWindowTitle(self.tr("Available Firmware Versions"))
         dlg.setMinimumSize(700, 500)
+        dlg.setModal(False)
+        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         dlg.setStyleSheet(f"background:{C['panel']}; color:{C['text']};")
         lay = QVBoxLayout(dlg)
-        
-        info = QLabel(self.tr("Found {n} firmware versions (newest first)").format(n=len(versions)))
+
+        total = len(versions)
+        info = QLabel(self.tr("Found {n} firmware versions (newest first)").format(n=total))
         info.setStyleSheet(f"color:{C['dim']}; font-size:12px; padding:5px;")
         lay.addWidget(info)
-        
+
+        filter_edit = QLineEdit()
+        filter_edit.setPlaceholderText(self.tr("Filter versions..."))
+        filter_edit.setStyleSheet(
+            f"background:{C['inset']}; color:{C['text']}; "
+            f"border:1px solid {C['border']}; border-radius:6px; padding:6px;"
+        )
+        lay.addWidget(filter_edit)
+
         list_w = QListWidget()
         list_w.setStyleSheet(f"QListWidget {{ background:{C['inset']}; border:1px solid {C['border']}; border-radius:8px; color:{C['text']}; }} QListWidget::item {{ padding:8px; border-bottom:1px solid {C['border']}; }} QListWidget::item:selected {{ background:{C['accent']}; }}")
+        hay_role = int(Qt.ItemDataRole.UserRole) + 1
+        latest_norm = firmware_hub.normalize_version(latest) if latest else None
         for v in versions:
-            size_mb = v['size'] / (1024 * 1024)
-            item = QListWidgetItem(f"{v['version']}  ({size_mb:.1f} MB, rcount={v['rcount']})")
+            ver = v.get("version") or ""
+            size_mb = (v.get("size") or 0) / (1024 * 1024)
+            label = f"{ver}  ({size_mb:.1f} MB, rcount={v.get('rcount', 0)})"
+            is_latest = bool(latest_norm and firmware_hub.normalize_version(ver) == latest_norm)
+            if is_latest:
+                label = self.tr("Latest") + " — " + label
+            item = QListWidgetItem(label)
             item.setData(Qt.ItemDataRole.UserRole, v)
+            item.setData(hay_role, ver.lower())
+            if is_latest:
+                font = item.font()
+                font.setBold(True)
+                item.setFont(font)
             list_w.addItem(item)
         lay.addWidget(list_w)
-        
+
+        def apply_filter(text):
+            needle = (text or "").strip().lower()
+            shown = 0
+            for i in range(list_w.count()):
+                item = list_w.item(i)
+                hay = str(item.data(hay_role) or "")
+                match = (not needle) or (needle in hay)
+                item.setHidden(not match)
+                if match:
+                    shown += 1
+            if needle:
+                info.setText(self.tr("Showing {shown} of {total} firmware versions")
+                             .format(shown=shown, total=total))
+            else:
+                info.setText(self.tr("Found {n} firmware versions (newest first)")
+                             .format(n=total))
+        filter_edit.textChanged.connect(apply_filter)
+        list_w.itemDoubleClicked.connect(
+            lambda _item: self._select_version_from_dialog(dlg, list_w))
+
         btn_row = QHBoxLayout()
         select_btn = QPushButton(self.tr("Select Version"))
         select_btn.setStyleSheet(_btn_primary())
@@ -5013,93 +5143,332 @@ class FlashPilotWindow(
         btn_row.addWidget(cancel_btn)
         btn_row.addWidget(select_btn)
         lay.addLayout(btn_row)
-        
-        dlg.exec()
+
+        self._firmware_hub_versions_dlg = dlg
+        try:
+            dlg.destroyed.connect(lambda *_: setattr(self, "_firmware_hub_versions_dlg", None))
+        except Exception:
+            pass
+        dlg.show()
 
     def _select_version_from_dialog(self, dlg, list_w):
         item = list_w.currentItem()
-        if item:
-            data = item.data(Qt.ItemDataRole.UserRole)
-            ver = data.get("version") if isinstance(data, dict) else data
-            self.fus_version_input.setText(ver)
-            if isinstance(data, dict):
-                parts = (ver or "").split("/")
-                self._fus_set_details({
-                    "model": self.fus_model_input.text().strip().upper(),
-                    "region": self.fus_region_input.text().strip().upper(),
-                    "pda": parts[0] if len(parts) > 0 else "",
-                    "csc": parts[1] if len(parts) > 1 else "",
-                    "cp": parts[2] if len(parts) > 2 else "",
-                    "size_bytes": data.get("size"),
-                    "filename": None,
-                })
-                self.fus_status_lbl.setText(self.tr("Selected firmware: {ver}").format(ver=ver))
+        if not item:
+            return
+        data = item.data(Qt.ItemDataRole.UserRole)
+        ver = data.get("version") if isinstance(data, dict) else data
+        if not ver:
+            return
+        self.firmware_hub_version_input.setText(ver)
+        self._firmware_hub_remember("version", ver)
+        model = self.firmware_hub_model_input.text().strip().upper()
+        region = self.firmware_hub_region_input.text().strip().upper()
+        if isinstance(data, dict):
+            parts = (ver or "").split("/")
+            self._firmware_hub_set_details({
+                "model": model,
+                "region": region,
+                "pda": parts[0] if len(parts) > 0 else "",
+                "csc": parts[1] if len(parts) > 1 else "",
+                "cp": parts[2] if len(parts) > 2 else "",
+                "size_bytes": data.get("size"),
+                "filename": None,
+            })
+            self.firmware_hub_status_lbl.setText(self.tr("Selected firmware: {ver}").format(ver=ver))
+        try:
             dlg.accept()
-            self.show_toast(self.tr("Selected version: {ver}").format(ver=ver), "info")
+        except Exception:
+            pass
+        self.show_toast(self.tr("Selected version: {ver}").format(ver=ver), "info")
+        if model and region:
+            self._firmware_hub_fetch_version_details(model, region, ver)
 
-    def _fus_download(self):
-        model = self.fus_model_input.text().strip()
-        region = self.fus_region_input.text().strip()
-        fw_ver = self.fus_version_input.text().strip()
-        out_dir = self.fus_out_input.text().strip()
-        if not model or not region or not fw_ver:
-            self.show_toast(self.tr("Model, Region, and Firmware Version are required."), "error")
+    def _firmware_hub_fetch_version_details(self, model, region, ver):
+        self.firmware_hub_status_lbl.setText(
+            self.tr("Fetching firmware details for {ver}...").format(ver=ver))
+        def work():
+            try:
+                details = firmware_hub.get_firmware_details(model, region, version=ver)
+                def ok():
+                    if (self.firmware_hub_model_input.text().strip().upper() == model.upper()
+                            and self.firmware_hub_region_input.text().strip().upper() == region.upper()
+                            and self.firmware_hub_version_input.text().strip() == ver):
+                        self._firmware_hub_set_details(details)
+                        self.firmware_hub_status_lbl.setText(
+                            self.tr("Selected firmware: {ver}").format(ver=ver))
+                self._ui.ui.emit(ok)
+            except Exception as e:
+                def fail():
+                    self._append_console(
+                        f"[firmware_hub] could not fetch details for {ver}: {e}")
+                self._ui.ui.emit(fail)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _firmware_hub_scope_key(self):
+        """Device scope for a download job: the displayed device or a local fallback."""
+        return getattr(self, "_display_key", None) or "firmware_hub:local"
+
+    def _firmware_hub_cancel(self):
+        job_id = getattr(self, "_firmware_hub_job_id", None)
+        if not job_id:
             return
-        if not _flow_start("Firmware Downloader", destructive=False):
-            self.show_toast(_flow_busy_msg(), "warning")
+        self.firmware_hub_cancel_btn.setEnabled(False)
+        self.firmware_hub_status_lbl.setText(self.tr("Cancelling download..."))
+        key = getattr(self, "_firmware_hub_job_key", None) or self._firmware_hub_scope_key()
+        try:
+            jobs.cancel_job(job_id)
+        except Exception:
+            pass
+        try:
+            core.request_cancel(key=key)
+            bridge.request_cancel(key=key)
+        except Exception:
+            pass
+        self._append_console("[firmware_hub] " + self.tr("Cancel requested."))
+
+    def _firmware_hub_download(self):
+        provider = self._firmware_hub_provider()
+        fields = self._firmware_hub_brand_fields()
+        model = fields.get("model") or fields.get("identifier") \
+            or fields.get("codename") or ""
+        region = fields.get("region") or ""
+        default_out = os.path.join(os.path.expanduser("~/Downloads"), "SamsungFirmware")
+        out_dir = os.path.expanduser(
+            self.firmware_hub_out_input.text().strip() or default_out)
+        if provider == "samsung":
+            if not model or not region:
+                self.show_toast(self.tr("Model and Region are required."), "error")
+                return
+        else:
+            missing = self._firmware_hub_missing_fields(fields)
+            if missing:
+                self.show_toast(
+                    self.tr("Enter {missing} first.").format(missing=missing), "error")
+                return
+        if not out_dir:
+            self.show_toast(self.tr("Enter an output directory."), "error")
+            return
+        device_key = self._firmware_hub_scope_key()
+        if not _flow_start("Firmware Downloader", destructive=False, key=device_key):
+            self.show_toast(_flow_busy_msg(key=device_key), "warning")
+            return
+        try:
+            core.clear_cancel(key=device_key)
+            bridge.clear_cancel(key=device_key)
+            flux = jobs.start_job(
+                device_key, "Firmware Downloader", "Firmware Hub", "fus_download", ())
+            flux.set_state("VALIDATED")
+        except Exception as e:
+            _flow_end(key=device_key)
+            self.show_toast(self.tr("Could not start download: {err}").format(err=e), "error")
             return
 
-        self.fus_download_btn.setEnabled(False)
-        self.fus_progress.setValue(0)
-        self.fus_status_lbl.setText(self.tr("Starting download and decryption..."))
-        self._append_console("[fus] " + self.tr("Starting download for {model} {fw_ver}...")
-                             .format(model=model, fw_ver=fw_ver))
+        self._firmware_hub_job_id = flux.job_id
+        self._firmware_hub_job_key = device_key
+        if provider == "samsung":
+            self._firmware_hub_remember("model", model)
+            self._firmware_hub_remember("region", region)
+        self._firmware_hub_remember("out_dir", out_dir)
+        self.firmware_hub_download_btn.setEnabled(False)
+        self.firmware_hub_cancel_btn.setEnabled(True)
+        self.firmware_hub_progress.setValue(0)
+        self._firmware_hub_clear_checksum()
+        self._last_decrypted_fw = None
+        if provider == "samsung":
+            self.firmware_hub_status_lbl.setText(self.tr("Starting download and decryption..."))
+            self._append_console(
+                "[firmware_hub] " + self.tr("Starting firmware download for {model} ({region})...")
+                .format(model=model, region=region))
+        else:
+            self.firmware_hub_status_lbl.setText(self.tr("Starting download..."))
+            self._append_console(
+                "[firmware_hub] " + self.tr("Starting {brand} firmware download...")
+                .format(brand=provider))
+
+        def is_cancelled():
+            try:
+                if flux.cancel_requested:
+                    return True
+            except Exception:
+                pass
+            try:
+                return bool(core.cancel_requested(key=device_key))
+            except Exception:
+                return False
 
         def progress_cb(downloaded, total):
-            if total > 0:
-                pct = int((downloaded * 100) / total)
-                def upd():
-                    self.fus_progress.setValue(pct)
-                    self.fus_status_lbl.setText(self.tr("Downloading... {done:.1f} MB / {total:.1f} MB ({pct}%)")
-                                                .format(done=downloaded / (1024 * 1024),
-                                                        total=total / (1024 * 1024),
-                                                        pct=pct))
-                self._ui.ui.emit(upd)
+            if total <= 0:
+                return
+            pct = min(100, int((downloaded * 100) / total))
+            def upd():
+                self.firmware_hub_progress.setValue(pct)
+                self.firmware_hub_status_lbl.setText(
+                    self.tr("Downloading... {done:.1f} MB / {total:.1f} MB ({pct}%)")
+                    .format(done=downloaded / (1024 * 1024),
+                            total=total / (1024 * 1024), pct=pct))
+            self._ui.ui.emit(upd)
+
+        def decrypt_cb(done, total):
+            if total <= 0:
+                return
+            pct = min(100, int((done * 100) / total))
+            def upd():
+                self.firmware_hub_progress.setValue(pct)
+                self.firmware_hub_status_lbl.setText(
+                    self.tr("Decrypting... {done:.1f} MB / {total:.1f} MB ({pct}%)")
+                    .format(done=done / (1024 * 1024),
+                            total=total / (1024 * 1024), pct=pct))
+            self._ui.ui.emit(upd)
 
         def log_cb(msg):
+            try:
+                flux.append_log(f"[firmware_hub] {msg}")
+            except Exception:
+                pass
             def l():
-                self._append_console(f"[fus] {msg}")
+                self._append_console(f"[firmware_hub] {msg}")
             self._ui.ui.emit(l)
+
+        def finish_job(state, error="", code=""):
+            try:
+                jobs.finish_job(flux.job_id, state, error, code)
+            except Exception:
+                pass
+            if getattr(self, "_firmware_hub_job_id", None) == flux.job_id:
+                self._firmware_hub_job_id = None
+            _flow_end(key=device_key)
+
+        def finish_ui_cancelled(err):
+            self.firmware_hub_download_btn.setEnabled(True)
+            self.firmware_hub_cancel_btn.setEnabled(False)
+            if provider == "samsung":
+                self.firmware_hub_status_lbl.setText(
+                    self.tr("Download cancelled. Partial data was kept for resume."))
+            else:
+                self.firmware_hub_status_lbl.setText(self.tr("Download cancelled."))
+            self._append_console("[firmware_hub] " + self.tr("Cancelled by user."))
+            self.show_toast(self.tr("Download cancelled"), "warning")
+            finish_job("CANCELLED", err or "cancelled by user", "CANCELLED")
 
         def work():
             try:
-                dec_file = fus.download_and_decrypt_firmware(
-                    model, region, fw_ver, out_dir,
-                    progress_callback=progress_cb,
-                    log_callback=log_cb
-                )
+                flux.set_state("RUNNING")
+                meta = {}
+                if provider == "samsung":
+                    ver = fields.get("version") or ""
+                    if not ver:
+                        def fetching():
+                            self.firmware_hub_status_lbl.setText(
+                                self.tr("Fetching latest version for {model} ({region})...")
+                                .format(model=model, region=region))
+                        self._ui.ui.emit(fetching)
+                        ver = firmware_hub.check_latest_version(model, region)
+                        def set_ver():
+                            self.firmware_hub_version_input.setText(ver)
+                            self._firmware_hub_remember("version", ver)
+                        self._ui.ui.emit(set_ver)
+                    fields["version"] = ver
+                    dec_file = firmware_hub.fw_download(
+                        provider, out_dir,
+                        progress_cb=progress_cb,
+                        log_callback=log_cb,
+                        cancel_event=is_cancelled,
+                        meta_out=meta,
+                        decrypt_progress_callback=decrypt_cb,
+                        **fields,
+                    )
+                else:
+                    target = self._firmware_hub_out_file(provider, fields)
+                    def stage():
+                        self.firmware_hub_status_lbl.setText(
+                            self.tr("Saving to {file}").format(
+                                file=os.path.basename(target)))
+                    self._ui.ui.emit(stage)
+                    dec_file = firmware_hub.fw_download(
+                        provider, target,
+                        progress_cb=progress_cb,
+                        log_callback=log_cb,
+                        cancel_event=is_cancelled,
+                        device_key=device_key,
+                        meta_out=meta,
+                        **fields,
+                    )
                 def done():
-                    self.fus_download_btn.setEnabled(True)
-                    self.fus_progress.setValue(100)
-                    self.fus_status_lbl.setText(self.tr("Success! Decrypted file: {file}").format(file=dec_file))
-                    self._append_console("[fus] " + self.tr("Complete! Saved to {file}").format(file=dec_file))
-                    self.show_toast(self.tr("Firmware downloaded & decrypted successfully!"), "success")
+                    self.firmware_hub_download_btn.setEnabled(True)
+                    self.firmware_hub_cancel_btn.setEnabled(False)
+                    self.firmware_hub_progress.setValue(100)
                     self._last_decrypted_fw = dec_file
-                    _flow_end()
+                    self._firmware_hub_show_checksum(meta)
+                    verified = bool(meta.get("md5_verified")
+                                    or meta.get("sha256_verified"))
+                    if verified:
+                        self.firmware_hub_status_lbl.setText(
+                            self.tr("Done (MD5 verified): {file}").format(file=dec_file)
+                            if provider == "samsung" else
+                            self.tr("Done (verified): {file}").format(file=dec_file))
+                    elif provider == "samsung":
+                        self.firmware_hub_status_lbl.setText(
+                            self.tr("Success! Decrypted file: {file}").format(file=dec_file))
+                    else:
+                        self.firmware_hub_status_lbl.setText(
+                            self.tr("Download complete: {file}").format(file=dec_file))
+                    self._append_console(
+                        "[firmware_hub] " + self.tr("Complete! Saved to {file}").format(file=dec_file))
+                    if meta.get("md5"):
+                        suffix = " (verified)" if verified else ""
+                        self._append_console(f"[firmware_hub] MD5: {meta['md5']}{suffix}")
+                    if meta.get("sha256"):
+                        self._append_console(f"[firmware_hub] SHA-256: {meta['sha256']}")
+                    if verified:
+                        self.show_toast(
+                            self.tr("Firmware verified: {file}")
+                            .format(file=os.path.basename(dec_file)), "success")
+                    elif provider == "samsung":
+                        self.show_toast(
+                            self.tr("Firmware downloaded & decrypted successfully!"),
+                            "success")
+                    else:
+                        self.show_toast(
+                            self.tr("Firmware downloaded successfully!"), "success")
+                    try:
+                        core.clear_cancel(key=device_key)
+                        bridge.clear_cancel(key=device_key)
+                    except Exception:
+                        pass
+                    finish_job("COMPLETED")
                 self._ui.ui.emit(done)
+            except firmware_hub.FusCancelled as e:
+                self._ui.ui.emit(lambda e=e: finish_ui_cancelled(str(e)))
             except Exception as e:
                 err = str(e)
+                try:
+                    state, code = jobs.classify_failure(e, device_key)
+                except Exception:
+                    state, code = "FAILED", "FAILED"
+                if state == "CANCELLED":
+                    self._ui.ui.emit(lambda e=e: finish_ui_cancelled(str(e)))
+                    return
                 def fail():
-                    self.fus_download_btn.setEnabled(True)
-                    self.fus_status_lbl.setText(self.tr("Download/Decrypt failed: {err}").format(err=err))
-                    self._append_console(f"[fus] ERROR: {err}")
-                    self.show_toast(self.tr("Download failed: {err}").format(err=err), "error")
-                    _flow_end()
+                    self.firmware_hub_download_btn.setEnabled(True)
+                    self.firmware_hub_cancel_btn.setEnabled(False)
+                    self.firmware_hub_status_lbl.setText(
+                        self.tr("Download/Decrypt failed: {err}").format(err=err))
+                    self._append_console(f"[firmware_hub] ERROR: {err}")
+                    self.show_toast(
+                        self.tr("Download failed: {err}").format(err=err), "error")
+                    finish_job(state, err, code)
                 self._ui.ui.emit(fail)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _fus_load_into_ap(self):
+    def _firmware_hub_load_into_ap(self):
+        # The Odin AP slot only exists for Samsung firmware (the button is
+        # disabled for the other providers; this guard covers stale state).
+        if self._firmware_hub_provider() != "samsung":
+            self.show_toast(
+                self.tr("Load into AP Slot applies to Samsung firmware only."),
+                "warning")
+            return
         fw = getattr(self, "_last_decrypted_fw", None)
         if not fw or not os.path.exists(fw):
             self.show_toast(self.tr("No downloaded firmware found to load."), "warning")

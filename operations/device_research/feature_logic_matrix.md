@@ -173,7 +173,9 @@ Samsung-specific flows (FRP, factory reset, ADB enable, Knox/KG) ride
 | `apple-info` | device info | wired |
 
 No restore/update flow: that requires a signed IPSW chain and is intentionally
-out of scope for a Linux-native tool.
+out of scope for a Linux-native tool. The Firmware Hub *downloads* official
+IPSWs (ipsw.me index of Apple CDN links, SHA-256 verified) — restore/TSS
+signing remains a non-goal (`firmware_sources.md` §5).
 
 ## 7. Shared infrastructure
 

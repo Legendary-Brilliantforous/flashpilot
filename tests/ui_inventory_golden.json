@@ -2,15 +2,20 @@
  "section_keys": [
   "adb",
   "ai",
+  "dev_allview",
+  "dev_amazon",
   "dev_apple",
+  "dev_archos",
   "dev_asus_sharp",
   "dev_blu",
+  "dev_coolpad",
   "dev_huawei",
   "dev_infinix",
   "dev_itel",
   "dev_lava",
   "dev_lenovo",
   "dev_meizu",
+  "dev_micromax",
   "dev_motorola",
   "dev_nokia",
   "dev_oneplus",
@@ -18,14 +23,17 @@
   "dev_others",
   "dev_realme",
   "dev_rockchip",
+  "dev_symphony",
   "dev_tcl_zte",
   "dev_tecno",
   "dev_vivo",
+  "dev_vsmart",
   "dev_wiko",
   "dev_xiaomi",
+  "dev_yezz",
   "easylogin",
   "fastboot",
-  "fus",
+  "firmware_hub",
   "general",
   "mtk",
   "qc",
@@ -33,16 +41,16 @@
   "settings",
   "spd"
  ],
- "stack_count": 32,
- "gated_count": 418,
- "gated_triples_sha256": "c89accef0ab188c339ca32c5a494e8d20d456d83b57c448639d8b9d665637d75",
+ "stack_count": 40,
+ "gated_count": 422,
+ "gated_triples_sha256": "5e7ce47ca5c24deb21291d5dd169d93f583c1e22a9464b815386019ef7177de0",
  "gated_unique_triples": 61,
- "core_flows": 120,
+ "core_flows": 121,
  "action_meta": 62,
  "pages": {
   "samsung": {
-   "widgets": 493,
-   "buttons": 230,
+   "widgets": 496,
+   "buttons": 232,
    "acts": [
     "_qr_generator",
     "adb_enable",
@@ -69,8 +77,8 @@
    "btn_sha": "5bc76f3e0c665036"
   },
   "dev_tecno": {
-   "widgets": 163,
-   "buttons": 75,
+   "widgets": 165,
+   "buttons": 77,
    "acts": [
     "_qr_generator",
     "tecno_device_info",
@@ -82,7 +90,7 @@
     "tecno_screen_lock_adb",
     "tecno_screen_lock_brom"
    ],
-   "btn_sha": "3d76d4abe3ca364c"
+   "btn_sha": "f162bb8b5d57c10f"
   },
   "dev_infinix": {
    "widgets": 78,
@@ -91,8 +99,8 @@
    "btn_sha": "4fe925f5a78802f1"
   },
   "dev_itel": {
-   "widgets": 117,
-   "buttons": 33,
+   "widgets": 160,
+   "buttons": 76,
    "acts": [
     "adb_enable",
     "backup",
@@ -104,7 +112,7 @@
     "pac_pack",
     "screen_lock"
    ],
-   "btn_sha": "8a1f18004b9c1fde"
+   "btn_sha": "5eab25c292abed52"
   },
   "dev_xiaomi": {
    "widgets": 143,
@@ -282,11 +290,65 @@
    ],
    "btn_sha": "2914fc1f3a8ea38c"
   },
-  "dev_rockchip": {
-   "widgets": 45,
-   "buttons": 21,
+  "dev_symphony": {
+   "widgets": 33,
+   "buttons": 9,
    "acts": [],
-   "btn_sha": "525e9df7bccdf0aa"
+   "btn_sha": "0772914fcfc4e564"
+  },
+  "dev_allview": {
+   "widgets": 42,
+   "buttons": 18,
+   "acts": [],
+   "btn_sha": "cd5978a100654011"
+  },
+  "dev_coolpad": {
+   "widgets": 41,
+   "buttons": 17,
+   "acts": [],
+   "btn_sha": "4d6838c48da00eaf"
+  },
+  "dev_micromax": {
+   "widgets": 41,
+   "buttons": 17,
+   "acts": [],
+   "btn_sha": "3735950532ddf55f"
+  },
+  "dev_vsmart": {
+   "widgets": 37,
+   "buttons": 13,
+   "acts": [],
+   "btn_sha": "614dbd569a128d67"
+  },
+  "dev_yezz": {
+   "widgets": 38,
+   "buttons": 14,
+   "acts": [],
+   "btn_sha": "aa00f79fdb84bc03"
+  },
+  "dev_amazon": {
+   "widgets": 36,
+   "buttons": 12,
+   "acts": [],
+   "btn_sha": "3a17f78d55a2cbb9"
+  },
+  "dev_archos": {
+   "widgets": 35,
+   "buttons": 11,
+   "acts": [],
+   "btn_sha": "45704b065d8de91f"
+  },
+  "dev_rockchip": {
+   "widgets": 76,
+   "buttons": 22,
+   "acts": [
+    "rk_detect",
+    "rk_frp",
+    "rk_info",
+    "rk_parts",
+    "rk_payloads"
+   ],
+   "btn_sha": "fd85b7f5fc63fe0a"
   },
   "general": {
    "widgets": 143,
@@ -322,25 +384,25 @@
    "buttons": 0,
    "acts": [
     "_qr_generator",
-    "frp_fake_login",
-    "frp_fake_login_adp",
-    "frp_fake_login_testdpc"
+    "frp_easy_login",
+    "frp_easy_login_adp",
+    "frp_easy_login_testdpc"
    ],
    "btn_sha": "4f53cda18c2baa0c"
   },
-  "fus": {
-   "widgets": 47,
-   "buttons": 5,
+  "firmware_hub": {
+   "widgets": 162,
+   "buttons": 16,
    "acts": [],
-   "btn_sha": "c5721102787ab85b"
+   "btn_sha": "5d2fe2c5bf90fe9a"
   },
   "mtk": {
-   "widgets": 226,
-   "buttons": 111,
+   "widgets": 230,
+   "buttons": 115,
    "acts": [
     "_qr_generator"
    ],
-   "btn_sha": "6698f676da27228f"
+   "btn_sha": "68ab67a977bd8cac"
   },
   "qc": {
    "widgets": 224,
@@ -348,7 +410,7 @@
    "acts": [
     "_qr_generator"
    ],
-   "btn_sha": "8060381eada943fb"
+   "btn_sha": "e2a0d26b47515449"
   },
   "spd": {
    "widgets": 243,
@@ -356,19 +418,19 @@
    "acts": [
     "_qr_generator"
    ],
-   "btn_sha": "fe40b48df3ac24b2"
+   "btn_sha": "55d02440d2fa9a04"
   },
   "ai": {
-   "widgets": 48,
-   "buttons": 12,
+   "widgets": 53,
+   "buttons": 16,
    "acts": [],
-   "btn_sha": "616e24711dd7e78d"
+   "btn_sha": "cabf87ae5b61c0cc"
   },
   "settings": {
-   "widgets": 293,
-   "buttons": 17,
+   "widgets": 326,
+   "buttons": 18,
    "acts": [],
-   "btn_sha": "bd731fa808a61cb6"
+   "btn_sha": "e877c5836c958f32"
   }
  }
 }

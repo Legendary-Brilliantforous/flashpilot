@@ -371,7 +371,7 @@ Source column convention — one exact invocation per entry:
 | Probe | Source | Status |
 |---|---|---|
 | `fw.format.detect` | — | **absent** |
-| `fw.fus.download` | `py core/fus.py` | wired (Samsung) |
+| `fw.firmware_hub.download` | `py core/firmware_hub.py` → `firmware-hub-check/details/download <brand>` | wired (Samsung, Transsion, Oplus, Xiaomi, Motorola, Apple — `firmware_sources.md`) |
 | `fw.partition.read` | `bridge mtk-read-part`, `bridge qcom-backup`, `flow-run odin_efs_backup`, `bridge spd-backup` | wired |
 
 **Active probes:** a probe that opens a session or may write is classified

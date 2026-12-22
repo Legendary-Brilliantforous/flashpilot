@@ -191,6 +191,23 @@ fn main() {
         eprintln!("  at-mdm-disable <t> [ms] MDM disable via AT+MDMCONFIG");
         eprintln!("  at-carrier-unlock <t> [ms] carrier unlock via AT+CARRIERLOCK");
         eprintln!("  unified-flash <t> <image>  auto-detect chip VID and dispatch flash");
+        eprintln!("  firmware-hub-check <brand> [args...]      check official firmware, one JSON object");
+        eprintln!(
+            "     brands: samsung --model M --region R | transsion --oem TECNO|Infinix|itel --product-base KL7 --model 'TECNO SPARK 30 Pro' --android 14 --region OP --incremental V1096 [--build-tag]"
+        );
+        eprintln!(
+            "     oplus --model RMX... --ota-version V --rui 1|2|3 --region gl|cn|in|eu [--url <downloadCheck>] | xiaomi --codename sweet --region global --kind recovery|fastboot [--branch stable] [--phone-id/--phone-name]"
+        );
+        eprintln!(
+            "     motorola --model XT2435-1 --imei <14-15d>|--serial S [--carrier retla] [--token <jwt|32hex>] | apple --identifier iPhone15,2 [--version 27.3|--build 24C69] [--signed-only]"
+        );
+        eprintln!("  firmware-hub-details <brand> [args...]    richer firmware details JSON (same args)");
+        eprintln!("  firmware-hub-download <brand> <out> [args...]  download to <out> via <out>.part staging");
+        eprintln!(
+            "     samsung args: --model --region [--version] | legacy positional form firmware-hub-download <model> <region> <version> <out_path> still works"
+        );
+        eprintln!("  firmware-hub-history <model> <region>     Samsung FUS version history (JSON, legacy)");
+        eprintln!("  firmware-hub-info <model> <region> <version>  Samsung FUS binary info (JSON, legacy)");
         eprintln!(
             "  ai-transcribe --file <wav> [--base-url ...] [--model ...] [--language ...] [--key ...]  transcribe audio via Whisper-compatible endpoint"
         );
@@ -272,13 +289,39 @@ fn main() {
             let rt = tokio::runtime::Runtime::new().unwrap();
             rt.block_on(firmware_hub::info(&args[2], &args[3], &args[4]))
         }
-        "firmware-hub-download" => {
-            if args.len() < 6 {
-                eprintln!("usage: flashpilot-bridge firmware-hub-download <model> <region> <version> <out_path>");
+        "firmware-hub-check" => {
+            if args.len() < 3 {
+                eprintln!("usage: flashpilot-bridge firmware-hub-check <brand> [args...]");
+                eprintln!("brands: samsung | transsion | oplus | xiaomi | motorola | apple (see usage above)");
                 exit(2);
             }
-            let rt = tokio::runtime::Runtime::new().unwrap();
-            rt.block_on(firmware_hub::download(&args[2], &args[3], &args[4], &args[5]))
+            firmware_hub::hub_check(&args[2], &args[3..])
+        }
+        "firmware-hub-details" => {
+            if args.len() < 3 {
+                eprintln!("usage: flashpilot-bridge firmware-hub-details <brand> [args...]");
+                eprintln!("brands: samsung | transsion | oplus | xiaomi | motorola | apple (see usage above)");
+                exit(2);
+            }
+            firmware_hub::hub_details(&args[2], &args[3..])
+        }
+        "firmware-hub-download" => {
+            if args.len() < 4 {
+                eprintln!("usage: flashpilot-bridge firmware-hub-download <brand> <out_path> [args...]");
+                eprintln!("   or: flashpilot-bridge firmware-hub-download <model> <region> <version> <out_path>  (Samsung legacy)");
+                exit(2);
+            }
+            if firmware_hub::is_hub_brand(&args[2]) {
+                firmware_hub::hub_download(&args[2], &args[3], &args[4..])
+            } else {
+                // Legacy Samsung positional form: <model> <region> <version> <out>.
+                if args.len() < 6 {
+                    eprintln!("usage: flashpilot-bridge firmware-hub-download <model> <region> <version> <out_path>");
+                    exit(2);
+                }
+                let rt = tokio::runtime::Runtime::new().unwrap();
+                rt.block_on(firmware_hub::download(&args[2], &args[3], &args[4], &args[5]))
+            }
         }
         "mtk-detect" => mtk::detect_mtk(),
         "mtk-payload-check" => Ok(mtk_exploit::payload_check()),
