@@ -47,14 +47,21 @@ javac --release 8 -cp "$AJAR" -d "$OUT/classes" \
 "$BT/d8" --output "$OUT" $(find "$OUT/classes" -name "*.class")
 cp "$OUT/base.apk" "$OUT/unaligned.apk"
 (cd "$OUT" && zip -q -j unaligned.apk classes.dex)
-KS="$HERE/debug.keystore"
-if [ ! -f "$KS" ]; then
-    keytool -genkeypair -keystore "$KS" -alias androiddebugkey \
-        -storepass android -keypass android -keyalg RSA -keysize 2048 \
-        -validity 10950 -dname "CN=Android Debug,O=Android,C=US"
+# Signing: default is the auto-created debug keystore. A release build can
+# override every parameter via FP_KEYSTORE / FP_KEY_ALIAS / FP_KEYSTORE_PASS /
+# FP_KEY_PASS (the release key must already exist; it is never generated here).
+KS="${FP_KEYSTORE:-$HERE/debug.keystore}"
+KS_ALIAS="${FP_KEY_ALIAS:-androiddebugkey}"
+KS_STORE_PASS="${FP_KEYSTORE_PASS:-android}"
+KS_KEY_PASS="${FP_KEY_PASS:-$KS_STORE_PASS}"
+if [ ! -f "$KS" ] && [ -z "${FP_KEYSTORE:-}" ]; then
+    keytool -genkeypair -keystore "$KS" -alias "$KS_ALIAS" \
+        -storepass "$KS_STORE_PASS" -keypass "$KS_KEY_PASS" -keyalg RSA \
+        -keysize 2048 -validity 10950 -dname "CN=Android Debug,O=Android,C=US"
 fi
 "$BT/zipalign" -f 4 "$OUT/unaligned.apk" "$OUT/aligned.apk"
-"$BT/apksigner" sign --ks "$KS" --ks-pass pass:android \
+"$BT/apksigner" sign --ks "$KS" --ks-key-alias "$KS_ALIAS" \
+    --ks-pass "pass:$KS_STORE_PASS" --key-pass "pass:$KS_KEY_PASS" \
     --out "$APK_OUT" "$OUT/aligned.apk"
 "$BT/apksigner" verify --print-certs "$APK_OUT" | head -3
 echo "APK: $APK_OUT"
