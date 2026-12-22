@@ -4,6 +4,10 @@
 deliberately does not implement (LG, Apple restore, vendor-specific flashers).
 Static analysis plus corpus review; no device was touched.
 
+Evidence status: code-implementation and unit/mock coverage are identified
+separately from live-hardware verification. “Wired” does not mean a secured
+SPD/Unisoc or Samsung device was successfully tested.
+
 ---
 
 ## 1. Executive summary
@@ -63,8 +67,9 @@ Static analysis plus corpus review; no device was touched.
 - **Partition work** — list, format, backup, readback, exec.
 - **Security** — SPL patch (erase/rewrite of the signature check region),
   magic-pack construction for signed-pack devices.
-- **IMEI** — reuses the shared MTK/SPD flow helpers; there is no SPD-specific
-  NV writer.
+- **IMEI** — reuses shared MTK/SPD repair gates; there is no confirmed SPD-specific
+  NV writer. Repair is restore-only for the same device's backed-up IMEI; arbitrary,
+  foreign, or new IMEI values are not a supported repair policy.
 - **NVRAM** — backup via `SP_META_*`-equivalent operations.
 
 ### 2.4 Device coverage
@@ -91,8 +96,9 @@ audit-logged.
 
 Gaps:
 
-- **Write-PIT is destructive and lightly tested.** It needs a mandatory PIT
-  backup and a second confirmation before it is considered safe.
+- **Write-PIT is destructive and not broadly live-validated.** Safety code now
+  provides backup/confirmation/validation, but the exact layout and firmware
+  behavior still require a matching live device before broad promotion.
 - **No Heimdall interop.** Not needed — the native path covers the same devices
   without the `libusb` quirks Heimdall carries.
 - **No LGUP/KDZ.** LG firmware arrives as KDZ archives and needs LG's own
@@ -101,8 +107,12 @@ Gaps:
 
 ## 4. Apple
 
-`apple-detect` and `apple-info` cover normal/recovery/DFU enumeration. There is
-no restore/update flow: that requires a signed IPSW chain and is out of scope.
+`apple-detect` and `apple-info` are code-wired for normal/recovery/DFU enumeration;
+provider lookup can index/download Apple IPSWs, with signed/unsigned status from
+ipsw.me. There is no restore/update implementation: Apple restore requires TSS/
+SHSH signing, a target-compatible signed IPSW/build, ECID/target context, and a
+recovery/DFU restore chain. An indexed or downloaded signed/unsigned IPSW is not
+proof of Apple restore support or live-hardware verification.
 
 ## 5. Vendor-specific flashers
 
@@ -112,7 +122,7 @@ no restore/update flow: that requires a signed IPSW chain and is out of scope.
 | Huawei `update.app` / Kirin flashing | absent | Needs vendor signing; Kirin FRP is an open research gap instead |
 | Xiaomi fastboot ROM | covered by `fastboot-*` + `unified-flash` | No vendor tooling needed |
 | Motorola blank-flash | `moto_flash.rs` path | Native |
-| Apple restore | absent | Signed IPSW chain |
+| Apple restore | absent | Requires Apple TSS/SHSH signing, target-compatible signed IPSW/build and recovery/DFU restore support; downloaded/indexed packages are not restore support. |
 
 The pattern is consistent: implement the transport, require the user to supply
 firmware, never bundle a vendor EXE.
@@ -147,6 +157,8 @@ firmware, never bundle a vendor EXE.
 
 ## 8. Conclusion
 
-SPD/Unisoc coverage is protocol-complete for the 4G parts FlashPilot targets.
-The remaining work is validation and device-list breadth; the non-goals (LG,
-Huawei vendor flashing, Apple restore) stay non-goals.
+SPD/Unisoc 4G transport and engine paths are substantially code-implemented,
+but “coverage” is not live-hardware coverage. SPL patch behavior on secured parts
+and T7xx 5G support remain hardware-unverified; the remaining work is validation,
+device-list breadth, and—not arbitrary IMEI change—same-device repair evidence.
+The non-goals (LG, Huawei vendor flashing, Apple restore) stay non-goals.

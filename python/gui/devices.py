@@ -75,9 +75,9 @@ _ACTION_META = {
     "moto_fb_frp":           ("Fastboot Staged FRP", "🛠", "Signed stock flash (MD5-verified) → reboot → up to 3 cycles acting per mode seen → ADB wipe when authorized. Needs --firmware-dir"),
     "moto_fb_factory_adb":   ("Factory-Mode ADB Cycle", "🔁", "Moto-M shape: oem fb_mode_set → reboot → act per mode seen (x3) → wipe over authorized ADB → fb_mode_clear restore"),
     "moto_frp":              ("FRP Remove",       "⚡", "Adaptive: ADB FRP remove when ADB is enabled, else the fastboot CVE-2016-10277 chain"),
-    "frp_fake_login":        ("Easy Login · FlashPilot DPC", "🧩", "Own DPC (org.flashpilot.dpc) QR enrollment in the wizard: marks setup complete + enables ADB, then clears FRP"),
-    "frp_fake_login_testdpc": ("Easy Login · TestDPC", "🧪", "TestDPC QR enrollment in the wizard, then FRP clear over ADB"),
-    "frp_fake_login_adp":     ("Easy Login · Device Policy", "🏢", "Android Device Policy QR enrollment in the wizard, then FRP clear over ADB"),
+    "frp_easy_login":        ("Easy Login · FlashPilot DPC", "🧩", "Own DPC (org.flashpilot.dpc) QR enrollment in the wizard: marks setup complete + enables ADB, then clears FRP"),
+    "frp_easy_login_testdpc": ("Easy Login · TestDPC", "🧪", "TestDPC QR enrollment in the wizard, then FRP clear over ADB"),
+    "frp_easy_login_adp":     ("Easy Login · Device Policy", "🏢", "Android Device Policy QR enrollment in the wizard, then FRP clear over ADB"),
     # Router act (not a flow): opens the QR window. TestDPC is the default
     # QR; Google Device Policy + FlashPilot are the two optional ones.
     "_qr_generator":         ("QR Provision", "📷", "MDM device-owner QR enrollment — TestDPC by default, with Google Device Policy / FlashPilot optional"),
@@ -622,8 +622,8 @@ _EXPERIMENTAL_ACTS = {"apple_icloud_remove", "apple_icloud_add", "health", "pac_
 
 # ---------------- Phase-1 device-first: applicability --------------------
 # Registry mode -> transports a connected phone must expose for the action
-# to apply. Modes with unknown transports (Download mode, Samsung BROM)
-# map to None = always enabled (never wrongly dimmed).
+# to apply. Modes with unknown transports (Download mode) map to None =
+# always enabled (never wrongly dimmed).
 _MODE_TRANSPORTS = {
     "ADB": {"ADB"},
     "FASTBOOT": {"FASTBOOT"},
@@ -755,8 +755,8 @@ def usb_serial_ports(bus, addr):
 # Actions the dimming pass must never dim: QR provisioning flows CREATE
 # the ADB session (dimming them on a wizard MTP phone blocks the entry
 # path), and the QR generator needs no device at all.
-_QR_ENTRY_ACTS = {"frp_fake_login", "frp_fake_login_testdpc",
-                  "frp_fake_login_adp",
+_QR_ENTRY_ACTS = {"frp_easy_login", "frp_easy_login_testdpc",
+                  "frp_easy_login_adp",
                   "frp_qr_provision", "mdm_qr", "_qr_generator"}
 
 # Router-level drill-down acts (not flow keys): transports they can use.
@@ -1206,15 +1206,15 @@ def build_easylogin_hub_page(win):
     lst = QVBoxLayout()
     lst.setSpacing(12)
     lst.addWidget(_tile(
-        "frp_fake_login", "🧩", tr("Easy Login · FlashPilot DPC"),
+        "frp_easy_login", "🧩", tr("Easy Login · FlashPilot DPC"),
         tr("Our own app — completes setup + enables ADB by itself"),
         tr("Needs the APK built (android/FlashPilotDPC/build.sh); warns honestly if missing.")))
     lst.addWidget(_tile(
-        "frp_fake_login_testdpc", "🧪", tr("Easy Login · TestDPC"),
+        "frp_easy_login_testdpc", "🧪", tr("Easy Login · TestDPC"),
         tr("Google's sample DPC — local APK or Play Store"),
         tr("Downloads from this PC when served, else the Play Store.")))
     lst.addWidget(_tile(
-        "frp_fake_login_adp", "🏢", tr("Easy Login · Device Policy"),
+        "frp_easy_login_adp", "🏢", tr("Easy Login · Device Policy"),
         tr("Android Device Policy — Play Store download"),
         tr("Google's production DPC (oobconfig); needs Play Store reachability.")))
     lst.addWidget(_tile(

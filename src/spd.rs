@@ -1382,6 +1382,8 @@ pub struct PacOptions {
     pub fdl1_addr: Option<u32>,
     pub fdl2_addr: Option<u32>,
     pub verify: bool,
+    /// Acknowledgement required by destructive FRP/erase modes.
+    pub i_understand: bool,
     /// Extra `part=file` images written after the selected mode runs.
     pub extras: Vec<(String, String)>,
     /// `--mode frp` only: write this prebuilt image to `frp` instead of erasing.
@@ -1396,6 +1398,7 @@ impl Default for PacOptions {
             fdl1_addr: None,
             fdl2_addr: None,
             verify: true,
+            i_understand: false,
             extras: Vec::new(),
             frp_image: None,
         }
@@ -1405,6 +1408,12 @@ impl Default for PacOptions {
 impl PacOptions {
     /// Validate flag combinations before any hardware is touched.
     pub fn validate(&self) -> Result<()> {
+        if matches!(self.mode, PacMode::Frp | PacMode::Erase) && !self.i_understand {
+            return Err(BridgeError::InvalidArgument(format!(
+                "refusing PAC --mode {} without --i-understand",
+                self.mode.as_str()
+            )));
+        }
         if self.frp_image.is_some() && self.mode != PacMode::Frp {
             return Err(BridgeError::InvalidArgument(
                 "--frp-image is only valid with --mode frp (it writes the frp \
@@ -2123,7 +2132,13 @@ pub fn spd_frp_cli(
     fdl1_addr: u32,
     fdl2: Option<&str>,
     fdl2_addr: Option<u32>,
+    i_understand: bool,
 ) -> Result<String> {
+    if !i_understand {
+        return Err(BridgeError::InvalidArgument(
+            "refusing to erase FRP/lock partitions without --i-understand".to_string(),
+        ));
+    }
     let dev = find_spd_target(target)?;
     let mut s = open_session(&dev)?;
     s.handshake()
@@ -3854,6 +3869,22 @@ mod magic64_safety_tests {
     }
 
     #[test]
+    fn spd_frp_entry_points_refuse_missing_confirmation_before_device_lookup() {
+        let err = spd_frp_cli("not-a-device", "missing-fdl1", 0, None, None, false)
+            .unwrap_err();
+        assert!(err.to_string().contains("--i-understand"), "{err}");
+
+        for mode in [PacMode::Frp, PacMode::Erase] {
+            let opts = PacOptions {
+                mode,
+                ..Default::default()
+            };
+            let err = opts.validate().unwrap_err();
+            assert!(err.to_string().contains("--i-understand"), "{err}");
+        }
+    }
+
+    #[test]
     fn pac_options_validate_gates_frp_image_and_extras() {
         let tmp = std::env::temp_dir().join(format!("fp_pac_opt_{}", std::process::id()));
         std::fs::create_dir_all(&tmp).unwrap();
@@ -3871,10 +3902,12 @@ mod magic64_safety_tests {
             "flash + --frp-image must be refused"
         );
         opts.mode = PacMode::Frp;
+        opts.i_understand = true;
         assert!(opts.validate().is_ok());
 
         let missing = PacOptions {
             mode: PacMode::Frp,
+            i_understand: true,
             frp_image: Some("/definitely/not/here.img".to_string()),
             ..Default::default()
         };

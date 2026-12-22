@@ -17,7 +17,7 @@ from PyQt6.QtWidgets import (
 from ..animations import ShimmerBar
 from ..common import _experimental_banner, _risk_banner
 from ..startup import stage as _stage
-from ..theme import C, _btn_danger, _btn_ghost, _btn_primary, _card_qss
+from ..theme import C, FONT_SIZE, _btn_danger, _btn_ghost, _btn_primary, _card_qss
 from ..widgets import CollapsibleSection, FlowLayout, SamsungSubTabs, SectionTitle
 
 
@@ -138,6 +138,15 @@ class SamsungPageMixin:
              ("lock", self.tr("SCREEN LOCK"))]
         )
         uv.addWidget(unlock_tabs)
+        # Always-visible hint strip: these flows need an authorized ADB
+        # connection or a Download-mode path — say so before the user burns
+        # time on a flow that cannot reach the phone.
+        unlock_hint = QLabel(
+            self.tr("Locked screen or unauthorized ADB? FRP and lock flows need an authorized ADB connection (allow USB debugging on the phone) or a Download-mode path — see each action's guidance.")
+        )
+        unlock_hint.setStyleSheet(f"color:{C['warn']}; font-size:{FONT_SIZE['small']}px;")
+        unlock_hint.setWordWrap(True)
+        uv.addWidget(unlock_hint)
         unlock_stack = QStackedWidget()
         unlock_stack.setStyleSheet("QStackedWidget { background: transparent; }")
         u_keys = ["frp", "mdm", "carrier", "lock"]

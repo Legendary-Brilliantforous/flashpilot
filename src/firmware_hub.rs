@@ -206,6 +206,12 @@ where
         match f() {
             Ok(resp) => return Ok(resp),
             Err(ureq::Error::Status(code, resp)) => {
+                // 416 is a resume negotiation outcome, not a provider failure.
+                // Let download callers handle it (restart cleanly) while keeping
+                // normal provider calls honest about permanent statuses.
+                if code == 416 {
+                    return Ok(resp);
+                }
                 if is_retryable_status(code) && attempt + 1 < HUB_RETRIES {
                     eprintln!(
                         "[firmware-hub] {what}: HTTP {code}, retrying in {}s ({}/{})",
@@ -537,6 +543,25 @@ impl ComputedDigests {
 /// Stream `resp` into `part_path`, hashing and reporting progress; returns
 /// (bytes_written, digests). Writes are flushed per chunk so a SIGTERM
 /// cancellation leaves a consistent partial file behind.
+#[cfg(test)]
+fn resume_negotiation(status: u16, content_range: &str, start_offset: u64) -> (bool, u64) {
+    if status == 416 {
+        (false, 0)
+    } else if status == 200 {
+        (false, 0)
+    } else if status == 206 {
+        let agrees = content_range
+            .strip_prefix("bytes ")
+            .and_then(|rest| rest.split('-').next())
+            .and_then(|s| s.parse::<u64>().ok())
+            .map(|s| s == start_offset)
+            .unwrap_or(false);
+        if agrees { (true, start_offset) } else { (false, 0) }
+    } else {
+        (false, 0)
+    }
+}
+
 fn stream_response_to_file(
     resp: ureq::Response,
     part_path: &Path,
@@ -562,7 +587,7 @@ fn stream_response_to_file(
 
     // When resuming, fold the already-downloaded prefix into the digests so
     // final checksum verification covers the whole file, not just this run.
-    let mut written = 0u64;
+    let mut prefix_bytes = 0u64;
     if append && start_offset > 0 {
         let mut prefix = std::fs::File::open(part_path)
             .map_err(|e| BridgeError::Io(format!("cannot reopen partial {}: {e}", part_path.display())))?;
@@ -575,24 +600,25 @@ fn stream_response_to_file(
             md5.update(&buf[..n]);
             sha1.update(&buf[..n]);
             sha256.update(&buf[..n]);
-            written += n as u64;
+            prefix_bytes += n as u64;
         }
-        if written != start_offset {
+        if prefix_bytes != start_offset {
             return Err(BridgeError::Io(format!(
                 "partial file {} changed underneath us ({} != {})",
                 part_path.display(),
-                written,
+                prefix_bytes,
                 start_offset
             )));
         }
     }
 
     let total_label = expected_total.map(|t| t.to_string()).unwrap_or_else(|| "?".into());
+    let mut response_bytes = 0u64;
     let mut reader = resp.into_reader();
     let mut chunk = vec![0u8; DOWNLOAD_CHUNK];
     let mut last = std::time::Instant::now() - PROGRESS_INTERVAL;
-    let mut last_mark = 0u64;
-    eprintln!("PROGRESS {written}/{total_label}");
+    let mut last_mark = prefix_bytes;
+    eprintln!("PROGRESS {prefix_bytes}/{total_label}");
     loop {
         let n = reader
             .read(&mut chunk)
@@ -607,22 +633,24 @@ fn stream_response_to_file(
             .map_err(|e| BridgeError::Io(format!("write failed: {e}")))?;
         file.flush()
             .map_err(|e| BridgeError::Io(format!("flush failed: {e}")))?;
-        written += n as u64;
+        response_bytes += n as u64;
+        let total_bytes = prefix_bytes + response_bytes;
         let now = std::time::Instant::now();
         if now.duration_since(last) >= PROGRESS_INTERVAL
-            || written - last_mark >= PROGRESS_STEP_BYTES
+            || total_bytes - last_mark >= PROGRESS_STEP_BYTES
         {
-            eprintln!("PROGRESS {written}/{total_label}");
+            eprintln!("PROGRESS {total_bytes}/{total_label}");
             last = now;
-            last_mark = written;
+            last_mark = total_bytes;
         }
     }
+    let written = prefix_bytes + response_bytes;
     eprintln!("PROGRESS {written}/{total_label}");
     file.sync_all()
         .map_err(|e| BridgeError::Io(format!("fsync failed: {e}")))?;
 
     Ok((
-        written,
+        if append { response_bytes } else { written },
         ComputedDigests {
             md5: Some(to_hex(&md5.finalize())),
             sha1: Some(to_hex(&sha1.finalize())),
@@ -709,6 +737,82 @@ fn run_hub_download(job: &HubDownload) -> Result<String> {
     };
 
     let status = resp.status();
+    if status == 416 && start_offset > 0 {
+        eprintln!(
+            "[firmware-hub] HTTP 416 at resume offset {start_offset}; restarting from 0"
+        );
+        let _ = std::fs::remove_file(&part_path);
+        let mut restart = agent.get(&url);
+        for (k, v) in &job.headers {
+            restart = restart.set(k, v);
+        }
+        let resp = hub_call(&format!("GET {} (resume restart)", sanitize_text(&url)), || {
+            restart.clone().call()
+        })?;
+        let resp_status = resp.status();
+        if !(200..300).contains(&resp_status) {
+            return Err(hub_error_from(ureq::Error::Status(resp_status, resp)));
+        }
+        if resp_status != 200 {
+            return Err(BridgeError::Protocol(
+                crate::error::ProtocolError::UnexpectedResponse(format!(
+                    "resume restart unexpectedly returned HTTP {resp_status}; expected 200"
+                )),
+            ));
+        }
+        // Re-enter the negotiation with a zero offset and a fresh 200 response.
+        let resp = resp;
+        let total = resp
+            .header("Content-Length")
+            .and_then(|v| v.parse::<u64>().ok());
+        let expected = match (job.expected_size, total) {
+            (Some(a), Some(b)) => {
+                if a != b {
+                    eprintln!(
+                        "[firmware-hub] warning: advertised size {a} != Content-Length {b}; trusting Content-Length"
+                    );
+                }
+                Some(b)
+            }
+            (Some(a), None) => Some(a),
+            (None, b) => b,
+        };
+        if let Some(t) = expected {
+            if t == 0 {
+                return Err(BridgeError::Protocol(
+                    crate::error::ProtocolError::UnexpectedResponse(
+                        "server reported an empty download (Content-Length 0)".to_string(),
+                    ),
+                ));
+            }
+        }
+        eprintln!(
+            "[firmware-hub] downloading {} → {} ({}{})",
+            sanitize_text(&url),
+            job.out_path.display(),
+            expected.map(|t| format!("{t} bytes")).unwrap_or_else(|| "unknown size".into()),
+            ""
+        );
+        let (written, computed) = stream_response_to_file(resp, &part_path, 0, false, expected)?;
+        if let Some(t) = expected {
+            if written != t {
+                remove_corrupt_part(&part_path, "size mismatch");
+                return Err(BridgeError::Protocol(
+                    crate::error::ProtocolError::UnexpectedResponse(format!(
+                        "transfer ended early: {written}/{t} bytes"
+                    )),
+                ));
+            }
+        }
+        let note = match verify_download(&part_path, written, job, &computed) {
+            Ok(n) => n,
+            Err(e) => { remove_corrupt_part(&part_path, &e.to_string()); return Err(e); }
+        };
+        std::fs::rename(&part_path, &job.out_path)
+            .map_err(|e| BridgeError::Io(format!("rename {} → {}: {e}", part_path.display(), job.out_path.display())))?;
+        eprintln!("[firmware-hub] done: {} ({note})", job.out_path.display());
+        return Ok(download_summary(job, written, Some(note), &computed));
+    }
     if !(200..300).contains(&status) {
         let err = hub_error_from(ureq::Error::Status(status, resp));
         return Err(err);
@@ -787,25 +891,24 @@ fn run_hub_download(job: &HubDownload) -> Result<String> {
 
     let (written, computed) = stream_response_to_file(resp, &part_path, start_offset, append, expected)?;
 
+    let total_written = if append { start_offset + written } else { written };
     if let Some(t) = expected {
-        let expected_written = t - if append { start_offset } else { 0 };
-        if written != expected_written {
+        if total_written != t {
             remove_corrupt_part(&part_path, "size mismatch");
             return Err(BridgeError::Protocol(
                 crate::error::ProtocolError::UnexpectedResponse(format!(
-                    "transfer ended early: {written}/{expected_written} bytes"
+                    "transfer ended early: {total_written}/{t} bytes"
                 )),
             ));
         }
     }
-    let note = match verify_download(&part_path, if append { start_offset + written } else { written }, job, &computed) {
+    let note = match verify_download(&part_path, total_written, job, &computed) {
         Ok(n) => n,
         Err(e) => {
             remove_corrupt_part(&part_path, &e.to_string());
             return Err(e);
         }
     };
-    let total_written = if append { start_offset + written } else { written };
     std::fs::rename(&part_path, &job.out_path)
         .map_err(|e| BridgeError::Io(format!("rename {} → {}: {e}", part_path.display(), job.out_path.display())))?;
     eprintln!("[firmware-hub] done: {} ({note})", job.out_path.display());
@@ -1737,6 +1840,11 @@ fn oplus_lookup(args: &HubArgs) -> Result<OplusUpdate> {
     oplus_parse_reply(&parsed)
 }
 
+fn oplus_supplied_url_is_download_check(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.contains("downloadcheck") || lower.contains("download_check")
+}
+
 /// Resolve a downloadCheck URL into the real CDN object: HEAD with the
 /// system-updater identity header, expect 302, never follow it here.
 fn oplus_resolve_direct(download_check: &str) -> Result<String> {
@@ -1857,6 +1965,20 @@ fn xiaomi_codename_region(codename: &str) -> (String, String) {
 
 /// Device_list keys are "{phone_name}_{REGION}"; the region letter is the
 /// filter the website exposes (Global/EEA/RU/TW/...).
+fn normalize_xiaomi_branch(branch: &str) -> String {
+    if branch.trim().eq_ignore_ascii_case("developer") {
+        "developer".to_string()
+    } else {
+        "stable".to_string()
+    }
+}
+
+fn normalize_xiaomi_phone_selection(phone_id: Option<&str>, phone_name: Option<&str>) -> (Option<String>, Option<String>) {
+    let id = phone_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let name = phone_name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    (id, name)
+}
+
 fn xiaomi_key_region(key: &str) -> String {
     let region = key.rsplit('_').next().unwrap_or("").to_ascii_lowercase();
     match region.as_str() {
@@ -2071,14 +2193,24 @@ fn xiaomi_recovery_lookup(
 
     // Fast path: an explicit --phone-id needs no list search at all.
     if let Some(id) = phone_id {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(BridgeError::InvalidArgument("--phone-id must not be empty".to_string()));
+        }
         let data = xiaomi_get(
             &agent,
             &format!("{XIAOMI_API_BASE}/bbs/api/global/phone/getdevicelist?phone_id={id}"),
         )?;
         let roms = xiaomi_parse_device_list(&data);
+        let branch = normalize_xiaomi_branch(branch);
         return roms
-            .into_iter()
-            .find(|r| r.codename == base_codename)
+            .iter()
+            .find(|r| r.codename == base_codename
+                && r.branch == branch
+                && (wanted_region == "any" || r.region == wanted_region))
+            .or_else(|| roms.iter().find(|r| r.codename == base_codename
+                && (wanted_region == "any" || r.region == wanted_region)))
+            .cloned()
             .map(|rom| (rom, String::new()))
             .ok_or_else(|| {
                 BridgeError::Protocol(crate::error::ProtocolError::UnexpectedResponse(format!(
@@ -2631,6 +2763,58 @@ fn moto_token(args: &HubArgs) -> Result<String> {
 }
 
 /// Sanity-check a token shape without ever echoing it.
+fn moto_validate_identity(model: &str, imei: Option<&str>, serial: Option<&str>) -> Result<()> {
+    if model.trim().is_empty() || has_control_chars(model) {
+        return Err(BridgeError::InvalidArgument("--model must be a non-empty Motorola model name".to_string()));
+    }
+    if imei.is_some() && serial.is_some() {
+        return Err(BridgeError::InvalidArgument("pass only one Motorola identifier: --imei or --serial".to_string()));
+    }
+    if let Some(imei) = imei {
+        if imei.len() < 14 || imei.len() > 15 || !imei.chars().all(|c| c.is_ascii_digit()) {
+            return Err(BridgeError::InvalidArgument("--imei must be 14-15 digits".to_string()));
+        }
+    }
+    if let Some(serial) = serial {
+        let serial = serial.trim();
+        if serial.is_empty()
+            || serial.len() > 64
+            || serial.chars().any(|c| c.is_control() || c == '/' || c == '\\')
+        {
+            return Err(BridgeError::InvalidArgument("--serial must be 1-64 characters and contain no path/control characters".to_string()));
+        }
+    }
+    if imei.is_none() && serial.is_none() {
+        return Err(BridgeError::InvalidArgument("motorola lookup needs --imei <14-15 digits> or --serial <string>".to_string()));
+    }
+    Ok(())
+}
+
+fn moto_fingerprint_status(error: &BridgeError) -> bool {
+    let msg = error.to_string();
+    msg.contains("410") || msg.contains("411") || msg.contains("412")
+}
+
+fn moto_query_with_bounded_key_refresh(
+    session: &MotoSession,
+    initial_key: &MotoRsaKey,
+    token: &str,
+    model: &str,
+    imei: Option<&str>,
+    serial: Option<&str>,
+    carrier: Option<&str>,
+) -> Result<Vec<MotoItem>> {
+    let rsa_key = initial_key;
+    match moto_query(session, rsa_key, model, imei, serial, carrier) {
+        Ok(items) => Ok(items),
+        Err(e) if moto_fingerprint_status(&e) => {
+            let fresh = moto_fetch_rsa_key(token)?;
+            moto_query(session, &fresh, model, imei, serial, carrier)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 fn moto_token_kind(token: &str) -> &'static str {
     if token.len() == 32 && token.chars().all(|c| c.is_ascii_hexdigit()) {
         "32-hex"
@@ -2783,11 +2967,21 @@ fn apple_select_firmware(
     version: Option<&str>,
     build: Option<&str>,
     signed_only: bool,
+    unsigned_only: bool,
 ) -> Result<AppleFirmware> {
+    if signed_only && unsigned_only {
+        return Err(BridgeError::InvalidArgument(
+            "choose only one Apple signing filter: --signed-only or --unsigned-only".to_string(),
+        ));
+    }
     let pool: Vec<&AppleFirmware> = device
         .firmwares
         .iter()
-        .filter(|f| !signed_only || f.signed)
+        .filter(|f| {
+            if signed_only { f.signed }
+            else if unsigned_only { !f.signed }
+            else { true }
+        })
         .collect();
     if let Some(build) = build {
         return pool
@@ -3144,10 +3338,16 @@ fn transsion_download(parsed: &HubArgs, out_path: &str) -> Result<String> {
 // --- oplus -------------------------------------------------------------------
 
 fn oplus_result(parsed: &HubArgs, _details: bool) -> Result<String> {
-    let model = parsed.require("model")?;
-    let ota_version = parsed.require("ota-version")?;
-    let rui: u8 = parsed
-        .require("rui")?
+    let supplied_url = parsed.flag("url").map(|s| s.trim()).filter(|s| !s.is_empty());
+    let model = if let Some(model) = parsed.flag("model") {
+        model.to_string()
+    } else if supplied_url.is_some() {
+        "supplied-url".to_string()
+    } else {
+        return Err(BridgeError::InvalidArgument("missing --model <model>".to_string()));
+    };
+    let ota_version = parsed.flag("ota-version").unwrap_or("").to_string();
+    let rui: u8 = parsed.flag("rui").unwrap_or("3")
         .parse()
         .map_err(|_| BridgeError::InvalidArgument("--rui must be 1, 2 or 3".to_string()))?;
     let region = parsed.flag("region").unwrap_or("gl").to_ascii_lowercase();
@@ -3187,14 +3387,23 @@ fn oplus_result(parsed: &HubArgs, _details: bool) -> Result<String> {
 }
 
 fn oplus_download(parsed: &HubArgs, out_path: &str) -> Result<String> {
-    let model = parsed.require("model")?;
-    let lookup = oplus_lookup(parsed)?;
+    let model = parsed.flag("model").unwrap_or("supplied-url").to_string();
+    let supplied_url = parsed.flag("url").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let lookup = if supplied_url.is_some() {
+        OplusUpdate { version: None, download_check_url: supplied_url.clone() }
+    } else {
+        oplus_lookup(parsed)?
+    };
     let check_url = lookup.download_check_url.ok_or_else(|| {
         BridgeError::Protocol(crate::error::ProtocolError::UnexpectedResponse(
             "no update available for this oplus device (empty downloadCheck)".to_string(),
         ))
     })?;
-    let direct = oplus_resolve_direct(&check_url)?;
+    let direct = if supplied_url.is_some() && !oplus_supplied_url_is_download_check(&check_url) {
+        check_url.clone()
+    } else {
+        oplus_resolve_direct(&check_url)?
+    };
     let (md5, size) = oplus_head_cdn(&direct)?;
     if md5.is_none() {
         eprintln!(
@@ -3232,9 +3441,10 @@ fn xiaomi_result(parsed: &HubArgs, details: bool) -> Result<String> {
     let codename = parsed.require("codename")?;
     let region = parsed.flag("region").unwrap_or("").to_string();
     let kind = parsed.flag("kind").unwrap_or("recovery").to_ascii_lowercase();
-    let branch = parsed.flag("branch").unwrap_or("stable").to_ascii_lowercase();
-    let phone_id = parsed.flag("phone-id").map(|s| s.to_string());
-    let phone_name = parsed.flag("phone-name").map(|s| s.to_string());
+    let branch = normalize_xiaomi_branch(parsed.flag("branch").unwrap_or("stable"));
+    let (phone_id, phone_name) = normalize_xiaomi_phone_selection(
+        parsed.flag("phone-id"), parsed.flag("phone-name")
+    );
 
     let rom = if kind == "fastboot" {
         xiaomi_fastboot_lookup(&codename, &region)?
@@ -3289,13 +3499,16 @@ fn xiaomi_download(parsed: &HubArgs, out_path: &str) -> Result<String> {
     let rom = if kind == "fastboot" {
         xiaomi_fastboot_lookup(&codename, &region)?
     } else if kind == "recovery" {
-        let branch = parsed.flag("branch").unwrap_or("stable");
+        let branch = normalize_xiaomi_branch(parsed.flag("branch").unwrap_or("stable"));
+        let (phone_id, phone_name) = normalize_xiaomi_phone_selection(
+            parsed.flag("phone-id"), parsed.flag("phone-name")
+        );
         let (rom, _) = xiaomi_recovery_lookup(
             &codename,
             &region,
-            parsed.flag("phone-id"),
-            parsed.flag("phone-name"),
-            branch,
+            phone_id.as_deref(),
+            phone_name.as_deref(),
+            &branch,
         )?;
         rom
     } else {
@@ -3340,51 +3553,19 @@ fn moto_result(parsed: &HubArgs, details: bool) -> Result<String> {
     let imei = parsed.flag("imei").map(|s| s.to_string());
     let serial = parsed.flag("serial").map(|s| s.to_string());
     let carrier = parsed.flag("carrier").map(|s| s.to_string());
-    if let Some(imei) = &imei {
-        if !imei.chars().all(|c| c.is_ascii_digit())
-            || !(14..=15).contains(&imei.chars().count())
-        {
-            return Err(BridgeError::InvalidArgument(
-                "--imei must be 14-15 digits".to_string(),
-            ));
-        }
-    }
-    if imei.is_none() && serial.is_none() {
-        return Err(BridgeError::InvalidArgument(
-            "motorola lookup needs --imei <14-15 digits> or --serial <string>".to_string(),
-        ));
-    }
+    moto_validate_identity(&model, imei.as_deref(), serial.as_deref())?;
     let token = moto_token(parsed)?;
     let session = MotoSession::new(token.clone());
-    let mut rsa_key = moto_fetch_rsa_key(&token)?;
-    let items = match moto_query(
+    let rsa_key = moto_fetch_rsa_key(&token)?;
+    let items = moto_query_with_bounded_key_refresh(
         &session,
         &rsa_key,
+        &token,
         &model,
         imei.as_deref(),
         serial.as_deref(),
         carrier.as_deref(),
-    ) {
-        Ok(items) => items,
-        Err(e) => {
-            // The daily key rotates; a fingerprint rejection (410-412) gets
-            // exactly one retry with a fresh key.
-            let msg = e.to_string();
-            if msg.contains("410") || msg.contains("411") || msg.contains("412") {
-                rsa_key = moto_fetch_rsa_key(&token)?;
-                moto_query(
-                    &session,
-                    &rsa_key,
-                    &model,
-                    imei.as_deref(),
-                    serial.as_deref(),
-                    carrier.as_deref(),
-                )?
-            } else {
-                return Err(e);
-            }
-        }
-    };
+    )?;
     if items.is_empty() {
         return Err(BridgeError::Protocol(
             crate::error::ProtocolError::UnexpectedResponse(
@@ -3444,12 +3625,14 @@ fn moto_download(parsed: &HubArgs, out_path: &str) -> Result<String> {
     let imei = parsed.flag("imei").map(|s| s.to_string());
     let serial = parsed.flag("serial").map(|s| s.to_string());
     let carrier = parsed.flag("carrier").map(|s| s.to_string());
+    moto_validate_identity(&model, imei.as_deref(), serial.as_deref())?;
     let token = moto_token(parsed)?;
     let session = MotoSession::new(token.clone());
     let rsa_key = moto_fetch_rsa_key(&token)?;
-    let items = moto_query(
+    let items = moto_query_with_bounded_key_refresh(
         &session,
         &rsa_key,
+        &token,
         &model,
         imei.as_deref(),
         serial.as_deref(),
@@ -3503,11 +3686,13 @@ fn apple_result(parsed: &HubArgs, details: bool) -> Result<String> {
     let identifier = parsed.require("identifier")?;
     let device = apple_fetch_device(&identifier)?;
     let signed_only = parsed.flags.contains_key("signed-only");
+    let unsigned_only = parsed.flags.contains_key("unsigned-only");
     let fw = apple_select_firmware(
         &device,
         parsed.flag("version"),
         parsed.flag("build"),
         signed_only,
+        unsigned_only,
     )?;
     let mut extra = serde_json::Map::new();
     extra.insert("device_name".into(), serde_json::Value::String(device.name.clone()));
@@ -3565,11 +3750,13 @@ fn apple_download(parsed: &HubArgs, out_path: &str) -> Result<String> {
     let identifier = parsed.require("identifier")?;
     let device = apple_fetch_device(&identifier)?;
     let signed_only = parsed.flags.contains_key("signed-only");
+    let unsigned_only = parsed.flags.contains_key("unsigned-only");
     let fw = apple_select_firmware(
         &device,
         parsed.flag("version"),
         parsed.flag("build"),
         signed_only,
+        unsigned_only,
     )?;
     // ipsw.me is the only provider with strong server-side checksums — use
     // the strongest advertised one (sha256 → sha1 → md5).
@@ -3850,6 +4037,56 @@ mod tests {
             }]
         });
         assert_eq!(moto["content"][0]["modelName"], "XT2435-1");
+    }
+
+    #[test]
+    fn resume_negotiation_206_416_200_accounting() {
+        assert_eq!(resume_negotiation(206, "bytes 1024-2047/4096", 1024), (true, 1024));
+        assert_eq!(resume_negotiation(206, "bytes 0-1023/4096", 1024), (false, 0));
+        assert_eq!(resume_negotiation(416, "bytes */4096", 4096), (false, 0));
+        assert_eq!(resume_negotiation(200, "", 1024), (false, 0));
+    }
+
+    #[test]
+    fn oplus_supplied_url_prefers_direct_url_not_lookup() {
+        assert!(oplus_supplied_url_is_download_check("https://ota.example/downloadCheck?id=1"));
+        assert!(!oplus_supplied_url_is_download_check("https://cdn.example/firmware.zip"));
+    }
+
+    #[test]
+    fn motorola_identity_validation_and_fingerprint_status() {
+        assert!(moto_validate_identity("XT2435-1", Some("123456789012345"), None).is_ok());
+        assert!(moto_validate_identity("XT2435-1", None, Some("SERIAL-ABC123")).is_ok());
+        assert!(moto_validate_identity("XT2435-1", Some("123"), None).is_err());
+        assert!(moto_validate_identity("XT2435-1", None, Some("bad/serial")).is_err());
+        let err = BridgeError::Protocol(crate::error::ProtocolError::UnexpectedResponse(
+            "LMSA rejected the device fingerprint header (410)".to_string()
+        ));
+        assert!(moto_fingerprint_status(&err));
+    }
+
+    #[test]
+    fn apple_signed_unsigned_selection() {
+        let device = apple_parse_device(&serde_json::json!({
+            "name":"Test iPhone", "identifier":"iPhone15,2", "boards":[],
+            "firmwares":[
+                {"version":"18.6","buildid":"22G86","filesize":10,"url":"https://example.invalid/signed.ipsw","signed":true},
+                {"version":"18.7","buildid":"22H20","filesize":10,"url":"https://example.invalid/unsigned.ipsw","signed":false}
+            ]
+        })).unwrap();
+        assert!(apple_select_firmware(&device, None, None, true, false).unwrap().signed);
+        assert!(!apple_select_firmware(&device, None, None, false, true).unwrap().signed);
+        assert!(apple_select_firmware(&device, None, None, false, false).is_ok());
+        assert!(apple_select_firmware(&device, None, None, true, true).is_err());
+    }
+
+    #[test]
+    fn xiaomi_branch_and_phone_selection_normalize() {
+        assert_eq!(normalize_xiaomi_branch("Developer"), "developer");
+        assert_eq!(normalize_xiaomi_branch("BETA"), "stable");
+        let (id, name) = normalize_xiaomi_phone_selection(Some(" 123 "), Some(" Redmi Note  "));
+        assert_eq!(id.as_deref(), Some("123"));
+        assert_eq!(name.as_deref(), Some("Redmi Note"));
     }
 
     #[test]

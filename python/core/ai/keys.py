@@ -13,7 +13,7 @@ from __future__ import annotations
 
 SERVICE = "flashpilot-ai"
 
-try:  # pragma: no cover - exercised through the fake backend in tests
+try:  # pragma: no cover - exercised through the stub backend in tests
     import keyring  # type: ignore
     from keyring.errors import KeyringError  # type: ignore
     _IMPORT_ERROR = None

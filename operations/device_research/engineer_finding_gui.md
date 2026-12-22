@@ -32,7 +32,7 @@ Registration checklist (all of these, or the chip misbehaves):
    section not in that tuple is treated as a brand key and grays out the
    engine chips while the page is open).
 4. `python/gui/pages/lab.py` — `LabPageMixin` + `_build_lab_page()`, same
-   pattern as `FusPageMixin`.
+   pattern as `FirmwareHubPageMixin`.
 5. Core plumbing from `research_bench.md`: `bridge.py` wrappers for
    `audit-probe`, `audit-trace`, `audit-fuzz` + cancel; `python/core/research/`.
 6. i18n catalogs (en + 10 languages) in the same PR (§14).

@@ -689,8 +689,10 @@ fn handshake<T: OdinTransport>(dev: &T) -> OdinResult<()> {
     }
     err(
         "Loke is not responding (handshake silent). Unplug the cable, wait 3 seconds, \
-re-enter Download Mode (Vol Down + Vol Up + cable), then press Flash again - the flash \
-resumes automatically.",
+re-enter Download Mode (Vol Down + Vol Up + cable, then HOLD Volume Up on the Warning \
+screen until the blue 'Downloading...' screen appears - a long press on recent models), \
+then press Flash again - the flash resumes automatically. Knox Guard / MDM-locked units \
+may show an extra lock screen before Download mode completes.",
     )
 }
 

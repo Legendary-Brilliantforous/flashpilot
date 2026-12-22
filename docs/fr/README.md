@@ -203,7 +203,7 @@ flashpilot/
 │   │   ├── device_info.py    #   live device identity
 │   │   ├── actions.py        #   action helpers
 │   │   ├── experimental.py   #   per-run ack gates + audit log
-│   │   ├── fus.py            #   Samsung FUS helpers
+│   │   ├── firmware_hub.py   #   Firmware Hub helpers
 │   │   └── (no flows/ dir)   #   flows live in src/flows.rs; Python only delegates
 │   └── gui/
 │       ├── qt_app.py         #   the PyQt6 studio (~12k LOC)

@@ -60,7 +60,7 @@ python/
     ├── mtk.py              <- PIDs/stages/chips MTK (0003=BROM, 2000=preloader)
     ├── mtp.py              <- Samsung MTP/AT (activation ADB multi-séquence)
     ├── pit.py pitstore.py  <- Parseur PIT Samsung + cache
-    ├── adb.py device_info.py actions.py experimental.py fus.py
+    ├── adb.py device_info.py actions.py experimental.py firmware_hub.py
     └── (no flows/ dir)     <- les flux vivent dans src/flows.rs ; Python ne fait que déléguer via bridge.flow_run()
 ```
 

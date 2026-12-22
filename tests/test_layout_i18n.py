@@ -266,7 +266,7 @@ def test_flow_row_helper_wraps_and_keeps_full_widths():
         assert b.width() >= b.sizeHint().width()
 
 
-@pytest.mark.parametrize("section", ["settings", "mtk", "fus", "general"])
+@pytest.mark.parametrize("section", ["settings", "mtk", "firmware_hub", "general"])
 def test_pages_fit_viewport_in_french(fr_win, section):
     """No page needs a horizontal scrollbar just because the UI is French."""
     fr_win.resize(1366, 736)

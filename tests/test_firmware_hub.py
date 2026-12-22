@@ -371,6 +371,10 @@ def test_firmware_hub_generic_download_routes_to_fw_download(
         QApplication.processEvents()
         time.sleep(0.01)
     assert job_id is not None
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline and "brand" not in seen:
+        QApplication.processEvents()
+        time.sleep(0.01)
     assert seen["brand"] == "apple"
     assert seen["kw"].get("identifier") == "iPhone15,2"
     assert seen["out"].startswith(str(tmp_path))

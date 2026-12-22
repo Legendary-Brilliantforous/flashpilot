@@ -43,7 +43,7 @@ yönlendirir ve köprü `flow-run <key> [target]` ile çalıştırır.
 | `frp_browser` | Generic ADB | On-device intent ile `chrome://settings/` aç |
 | `frp_emergency` | Generic ADB | Acil arama çeviricisi ile Settings aç (on-device) |
 | `frp_settings` | Generic ADB | Bildirim gölgesi yolundan Settings aç (on-device) |
-| `frp_fake_login` (+`_testdpc`, `+_adp`) | Generic ADB | Bir device-owner DPC ile QR provision, sonra FRP temizle |
+| `frp_easy_login` (+`_testdpc`, `+_adp`) | Generic ADB | Bir device-owner DPC ile QR provision, sonra FRP temizle |
 | `at_info` | Samsung MTP/AT | AT kanalından mod + devconinfo oku (Samsung pre-Android 8) |
 | `at_method` | Samsung MTP/AT | Diag port üzerinden ADB etkinleştirmek için AT+DEBUGLVC |
 | `download_frp` | Samsung Download mode | CSC/Combination firmware FRP kaldırma (PIT güvenlik sözleşmesi) |

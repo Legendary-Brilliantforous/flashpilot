@@ -39,7 +39,7 @@ Every flow the GUI's FRP actions can call. Keys are Rust registry rows
 | `frp_browser` | Generic ADB | Open `chrome://settings/` on-device via intent |
 | `frp_emergency` | Generic ADB | Open Settings via Emergency-call dialer (on-device) |
 | `frp_settings` | Generic ADB | Open Settings via notification-shade path (on-device) |
-| `frp_fake_login` (+`_testdpc`, `+_adp`) | Generic ADB | QR provisioning with a device-owner DPC, then FRP clear |
+| `frp_easy_login` (+`_testdpc`, `+_adp`) | Generic ADB | QR provisioning with a device-owner DPC, then FRP clear |
 | `at_info` | Samsung MTP/AT | Read mode + devconinfo via AT channel (Samsung pre-Android 8) |
 | `at_method` | Samsung MTP/AT | AT+DEBUGLVC to enable ADB over the diag port |
 | `download_frp` | Samsung Download mode | CSC/Combination firmware FRP remove (PIT safety contract) |

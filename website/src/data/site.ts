@@ -18,7 +18,7 @@ export type Release = {
   size: string
 }
 
-export const RELEASES: Release[] = [
+const BUNDLED_RELEASES: Release[] = [
   {
     version: 'v1.2.2',
     date: '2026-11-24',
@@ -41,6 +41,20 @@ export const RELEASES: Release[] = [
     size: '39.0 MB',
   },
 ]
+
+// Vite resolves this optional glob at build time. A missing or empty generated
+// file leaves the bundled data in place, so offline and fresh-clone builds work.
+const generatedReleaseModules = import.meta.glob<Release[]>(
+  './releases.generated.json',
+  { eager: true, import: 'default' },
+)
+const generatedReleases =
+  generatedReleaseModules['./releases.generated.json']
+
+export const RELEASES: Release[] =
+  Array.isArray(generatedReleases) && generatedReleases.length > 0
+    ? generatedReleases
+    : BUNDLED_RELEASES
 
 export const releaseUrl = (version: string, asset: string) =>
   `${REPO}/releases/download/${version}/${asset}`
@@ -91,9 +105,9 @@ export const TRANSPORTS: Transport[] = [
     usb: '04e8:685d',
   },
   {
-    name: 'Samsung BROM',
-    desc: 'Samsung boot ROM access for low-level work that sits below the download-mode agent.',
-    usb: '04e8:…',
+    name: 'Rockchip',
+    desc: 'Rockchip MaskROM and loader modes: detect, device info, payload inventory, partition map from parameter.txt.',
+    usb: '2207:…',
   },
   {
     name: 'MTK',

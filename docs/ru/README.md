@@ -39,7 +39,7 @@ Language switcher: [English](../../README.md) · [Français](../fr/README.md) ·
 
 ## 🚀 Особенности — 1.2.2 Stable (0 предупреждений)
 
-- **9 режимов транспорта** — ADB, MTP, режим Samsung Download, Samsung BROM, MTK, MTK BROM, Fastboot, Qualcomm EDL, SPD.
+- **9 режимов транспорта** — ADB, MTP, режим Samsung Download, Rockchip, MTK, MTK BROM, Fastboot, Qualcomm EDL, SPD.
 - **13 категорий job'ов** — Прошивка firmware, Удаление FRP, Снятие блокировки экрана, Снятие MDM, Разблокировка оператора, Чтение информации об устройстве, Обнаружение устройств, Перезагрузка, Ремонт настроек, плюс per-chip EXPERIMENTAL: Knox / гарантия (Samsung), QCN / модем (Qualcomm), ремонт/смена IMEI (MTK/SPD/Qualcomm), eMMC / UFS.
 - **Multi-device** — подключите несколько телефонов: панель подключения перечисляет каждый, каждая операция спрашивает, к какому телефону применяется (или выполняется молча, если совпадает только один), и разные телефоны могут выполнять операции параллельно (одна операция на устройство, STOP транслируется всем).
 - **Rust-ядро (`flashpilot-bridge`, ~9.3k LOC) — 0 предупреждений `cargo check`** — raw USB с *встроенными libusb* (без системных зависимостей), реальные реализации протоколов (+ 18 подключённых мёртвых путей, trim ltcg -80KB).
@@ -203,7 +203,7 @@ flashpilot/
 │   │   ├── device_info.py    #   live device identity
 │   │   ├── actions.py        #   action helpers
 │   │   ├── experimental.py   #   per-run ack gates + audit log
-│   │   ├── fus.py            #   Samsung FUS helpers
+│   │   ├── firmware_hub.py   #   Firmware Hub helpers
 │   │   └── (no flows/ dir)   #   flows live in src/flows.rs; Python only delegates
 │   └── gui/
 │       ├── qt_app.py         #   the PyQt6 studio (~12k LOC)

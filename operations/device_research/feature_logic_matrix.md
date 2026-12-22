@@ -5,9 +5,19 @@ exposes, how a device row's transport flags map to the actions the device page
 lights up, and which operations remain unwired. It is a planning document, not a
 user manual — the CLI is the source of truth (`src/main.rs`).
 
-Status legend: **wired** = command exists and is exercised in a flow;
-**partial** = command exists but one path is a stub or hardware-unverified;
-**absent** = no command.
+Status legend:
+- **wired/code-implemented** = a CLI/bridge path and/or Rust flow exists;
+- **researched** = protocol/device behavior has source/corpus review but may not
+  have a complete implementation;
+- **mock/unit-tested** = synthetic, mocked, or fixture tests exercise the code;
+- **live-hardware-verified** = a real device/bootloader was exercised and the
+  result was captured. Unless this label is present, do not infer live success;
+- **partial** = code exists but one path is incomplete or hardware-unverified;
+- **absent** = no command or supported implementation.
+
+These categories are independent: a feature may be wired and unit-tested while
+remaining hardware-unverified. A lit GUI action means the model/engine row permits
+that action and wiring exists; it does not prove per-model support or device success.
 
 ---
 
@@ -22,7 +32,7 @@ enabled_actions(model) = actions_for(engine) ∩ model.actions
 
 | Row signal | Engine | Actions that light up |
 |---|---|---|
-| `Brom` / `Preloader` / `auth` | `mtk` | info, da-upload, flash, read, backup, frp, imei, factory, adb-enable |
+| `Brom` / `Preloader` / `auth` | `mtk` | info, da-upload, flash, read, backup, frp, imei-read/restore, factory, adb-enable |
 | `Edl` | `qcom` | info, sahara/firehose, flash, partitions, backup, frp-reset |
 | `spd` | `spd` | info, flash, partitions, format, backup, frp, spl-patch |
 | `Odin` | `odin` | info, pit, flash, agent |
@@ -46,6 +56,13 @@ engine supports it", not "this button is finished".
 | `status: "planned"` | row | Actions render disabled; research only. |
 | loader/programmer source | runtime | MTK needs a DA/scatter, Qualcomm a Firehose programmer, SPD an FDL. FlashPilot ships no firmware images. |
 | experimental flag | runtime | IMEI, NV/EFS backup and SAM/knox operations are audit-logged and confirmation-gated. |
+
+**IMEI policy:** repair is restore-only, from a backup belonging to the same
+device. Arbitrary IMEI values, foreign/device-mismatched IMEI changes, and
+legitimacy circumvention are not supported policies. Where MTK/SPD change commands
+exist, they are experimental workbench placeholders/gates and are not evidence of
+a confirmed arbitrary NV writer. QCN/IMEI repair is likewise backed by restore
+constraints, not arbitrary change capability.
 
 ---
 
@@ -172,10 +189,13 @@ Samsung-specific flows (FRP, factory reset, ADB enable, Knox/KG) ride
 | `apple-detect` | list iDevices (normal/recovery/DFU) | wired |
 | `apple-info` | device info | wired |
 
-No restore/update flow: that requires a signed IPSW chain and is intentionally
-out of scope for a Linux-native tool. The Firmware Hub *downloads* official
-IPSWs (ipsw.me index of Apple CDN links, SHA-256 verified) — restore/TSS
-signing remains a non-goal (`firmware_sources.md` §5).
+No restore/update flow is implemented. A restore requires Apple TSS/SHSH
+signing, an eligible signed IPSW/build for the target and ECID, and a compatible
+recovery/DFU restore chain. `signed=true` in the ipsw.me index describes the
+provider's signing status; it is not a verified local restore capability. The
+Firmware Hub downloads official Apple CDN IPSWs and verifies provider checksums,
+but downloaded signed or unsigned packages are not proof of restore readiness
+or live-hardware support (`firmware_sources.md` §5).
 
 ## 7. Shared infrastructure
 
@@ -219,6 +239,10 @@ from the user.
 |---|---|---|---|
 | info | `mtk-detect` | `qcom-detect` | `spd-detect` |
 | FRP (no ADB) | `mtk-frp-brom auto <bundled-da-dir>` — BROM exploit, per-chip DA, erase `frp`/lock partitions from the device GPT | `qcom-frp-reset auto [--wipe-data]` — Sahara programmer, Firehose erase `frp, frp_a, frp_b, persist, config, misc` (all LUNs) | `spd-flash-pac auto <pac> --mode frp` (or `spd-frp` with FDLs typed) |
+
+These FRP names describe wired erase/partition workflows, not guaranteed
+outcomes. Success depends on model/layout and security state and remains
+hardware-unverified unless a specific live-device note is cited below the row.
 | screen lock (no ADB) | `mtk-screen-lock auto <da>` — erase `metadata, persistent, keystore, oemkeystore, protect1/2, misc`; `--wipe-userdata` adds `userdata, cache, nvdata` | ADB `locksettings` path; EDL `--wipe-data` BCB write to `misc` | `spd-flash-pac --mode erase` |
 | backup | `mtk-backup-gpt auto <da> <dir>` — every GPT partition + `manifest.json` | `qcom-backup auto <dir>` — every partition/LUN + manifest; errors on an empty table | `spd-flash-pac --mode backup --out <dir>` (or `spd-backup`) |
 | flash | `mtk-flash-auto auto <folder>` — discovers the scatter, expands sparse/`.lz4`, skips boot regions, A/B slot fallback | `qcom-flash auto <rawprogram.xml> <folder>` — sparse expansion, per-op LUN, storage auto (emmc→ufs), `<patch>`/erase semantics | `spd-flash-pac <pac> --mode flash` — FDLs read from the PAC |
@@ -236,7 +260,7 @@ needed.
 | 2 | Add the watchdog disable before long dumps (see `mtk_gap_analysis.md` §4.3) | removes mid-dump resets on armed BROMs | S |
 | 3 | ~~Extend the Qualcomm programmer index beyond the bundled set (per-model `~/.local/share/flashpilot/payloads/qcom/<soc>/`)~~ **Done** — the per-model user dir, alphabetical drop-in subdirs and SoC/env-hint resolution already existed and are index/sha-verified; the missing piece was visibility, now covered by `qcom-payload-check [soc]` (per-dir candidates, skip reasons, Sahara try order) | covers models whose programmer is not in the bundle | M |
 | 4 | Add more FRP bypass methods for MTK/QC/SPD | already covered per engine; more variants possible | M |
-| 5 | Add more IMEI repair methods | already covered per engine; more variants possible | M |
+| 5 | Extend same-device IMEI restore methods only | Repair remains restore-only and audit-gated; no arbitrary/foreign IMEI-change capability is supported. MTK/SPD change entries are experimental placeholders/workbench gates, not proven NV writers. | M |
 | 6 | ~~Add more partition operations (restore-in-place, region clone)~~ **Done (MTK)** — `mtk-restore-gpt` writes `mtk-backup-gpt` images back in place (manifest sha-verified first, live-GPT geometry must match or the entry is refused, `--only`/`--dry-run`/`--no-verify`, read-back verification) and `mtk-clone-part` copies one partition to another (staged via a temp image, no truncation, no same-partition clone, read-back verified); both require `--i-understand` unless `--dry-run`. Qualcomm parity: single-image restore rides `qcom-flash` | format/backup/restore/readback exist; more possible | S/M |
 | 7 | Add vendor buckets for the 148 unbucketed catalogue rows | brand-count gain, no protocol work | S |
 

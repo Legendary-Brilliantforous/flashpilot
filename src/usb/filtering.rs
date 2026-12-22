@@ -303,9 +303,7 @@ pub fn compute_transports(usb: &DeviceInfo, adb_serials: &HashSet<String>) -> Ve
     }
 
     if vid == 0x04E8 {
-        if pid == 0x685C {
-            transports.push("Samsung BROM".to_string());
-        } else if crate::usb::SAMSUNG_ODIN_PIDS.contains(&pid) && !has_adb_iface {
+        if crate::usb::SAMSUNG_ODIN_PIDS.contains(&pid) && !has_adb_iface {
             transports.push("Download mode".to_string());
         } else if crate::usb::SAMSUNG_ADB_PIDS.contains(&pid) && !has_adb_iface {
             // ADB composites that don't expose the 255/66/1 descriptor.
@@ -511,17 +509,17 @@ pub struct FilterCriteria {
 pub fn classify_mode(vid: u16, pid: u16, interfaces: &[InterfaceInfo]) -> String {
     let has_adb_iface = interfaces
         .iter()
-        .any(|i| i.class == 255 && i.subclass == 66);
+        .any(|i| i.class == 255 && i.subclass == 66 && i.protocol == 1);
 
     match vid {
         0x04E8 => {
             if crate::usb::SAMSUNG_ODIN_PIDS.contains(&pid) && !has_adb_iface {
                 return "samsung-odin".to_string();
             }
-            if pid == 0x685C {
-                return "samsung-brom".to_string();
-            }
-            if pid == 0x6860 {
+            // 0x685c is a normal-boot Samsung MTP/mass-storage PID, not a
+            // BootROM. Samsung MediaTek BROMs enumerate under MediaTek VIDs
+            // (0x0e8d:0003 / 0x0e8d:2000), handled by the MTK arms below.
+            if pid == 0x6860 || pid == 0x685C {
                 return "android-mtp".to_string();
             }
             if has_adb_iface {
@@ -679,6 +677,9 @@ mod tests {
     #[test]
     fn classify_mode_samsung_odin_and_mtk_brom() {
         assert_eq!(classify_mode(0x04E8, 0x685D, &[]), "samsung-odin");
+        // 0x685c is normal-boot MTP, never a Samsung BootROM. Samsung MTK
+        // BROM/preloader phones enumerate under the MediaTek VIDs.
+        assert_eq!(classify_mode(0x04E8, 0x685C, &[]), "android-mtp");
         assert_eq!(classify_mode(0x0E8D, 0x0003, &[]), "mediatek-brom");
         assert_eq!(classify_mode(0x0E8D, 0x2000, &[]), "mediatek-preloader");
         // Preloader USB-VCOM variant + OEM preloader family are preloader.
@@ -792,6 +793,34 @@ mod tests {
             let t = compute_transports(&dev(0x04E8, pid, None, vec![]), &adb);
             assert!(t.contains(&"ADB".to_string()), "pid {pid:04x}: {t:?}");
         }
+    }
+
+    #[test]
+    fn compute_transports_samsung_685c_is_normal_mtp_not_brom() {
+        // 0x685c is a normal-boot Samsung MTP/mass-storage PID. It must
+        // never offer a fake "Samsung BROM" transport; with an ADB
+        // descriptor it is ADB, otherwise MTP.
+        let adb: HashSet<String> = HashSet::new();
+        assert_eq!(
+            compute_transports(&dev(0x04E8, 0x685C, None, vec![]), &adb),
+            vec!["MTP".to_string()]
+        );
+        let with_adb = dev(
+            0x04E8,
+            0x685C,
+            None,
+            vec![InterfaceInfo {
+                number: 0,
+                class: 255,
+                subclass: 66,
+                protocol: 1,
+                endpoints: vec![],
+            }],
+        );
+        assert_eq!(
+            compute_transports(&with_adb, &adb),
+            vec!["ADB".to_string()]
+        );
     }
 
     #[test]

@@ -15,14 +15,36 @@ export default function Gallery() {
         </div>
 
         <div className="gallery">
-          {SHOTS.map((shot) => (
-            <figure className="shot" key={shot.file}>
-              <img src={shot.file} alt={t('{title} view in the FlashPilot studio', { title: shot.title })} loading="lazy" />
-              <figcaption>
-                <b>{shot.title}</b> — {t(shot.caption)}
-              </figcaption>
-            </figure>
-          ))}
+          {SHOTS.map((shot) => {
+            // WebP variants at the two widths we actually render: the PNG
+            // originals are 1280x800 and ~260-320 KB each, ten times what a
+            // phone-sized screen needs.
+            const base = shot.file.replace(/\.png$/, '')
+            return (
+              <figure className="shot" key={shot.file}>
+                <picture>
+                  <source
+                    type="image/webp"
+                    srcSet={`${base}-640.webp 640w, ${base}-1280.webp 1280w`}
+                    sizes="(max-width: 760px) 100vw, (max-width: 960px) 50vw, 560px"
+                  />
+                  <img
+                    src={shot.file}
+                    alt={t('{title} view in the FlashPilot studio', {
+                      title: shot.title,
+                    })}
+                    width={1280}
+                    height={800}
+                    loading="lazy"
+                    decoding="async"
+                  />
+                </picture>
+                <figcaption>
+                  <b>{shot.title}</b> — {t(shot.caption)}
+                </figcaption>
+              </figure>
+            )
+          })}
         </div>
       </div>
     </section>

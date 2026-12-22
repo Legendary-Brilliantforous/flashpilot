@@ -413,6 +413,39 @@ def detect_all():
     return json.loads(_run(["detect-all"]))
 
 
+def serial_list():
+    """USB serial ports (sysfs: ttyACM*/ttyUSB*) with driver + mode.
+
+    Each row: ``{"port", "driver", "vid", "pid", "iface", "bus", "dev",
+    "mode", "usb_path"}`` — ``mode`` uses the same classify_mode labels as
+    ``detect`` (e.g. ``mediatek-preloader``, ``qualcomm-edl``). Linux only;
+    returns ``[]`` elsewhere or when no ports are bound."""
+    return json.loads(_run(["serial-list"]))
+
+
+def usb_watch(seconds=30):
+    """Stream USB/tty hotplug events for *seconds* (udev primary, dmesg
+    fallback). Returns the Rust summary: ``{"events": [...], "sources":
+    ["udev"|"dmesg"], "watched_seconds": N}``."""
+    seconds = max(1, min(int(seconds), 300))
+    return json.loads(
+        _run(["usb-watch", "--seconds", str(seconds)], timeout=seconds + 15)
+    )
+
+
+def serial_poke(port, baud=115200, cmd="", ms=500):
+    """One-shot serial probe: open *port*, send *cmd*, read the reply.
+
+    Returns the Rust report (``{"port", "baud", "sent", "reply", ...}``).
+    Read-only diagnostics — nothing here writes to a device."""
+    ms = max(50, min(int(ms), 10000))
+    timeout = (ms + 4000) // 1000
+    return json.loads(
+        _run(["serial-poke", str(port), str(int(baud)), str(cmd), str(ms)],
+             timeout=timeout)
+    )
+
+
 def setup_check(with_apple=False):
     """Diagnose the USB access setup: udev rules, plugdev membership,
     ModemManager and (with ``with_apple``) usbmuxd for Apple work.
@@ -686,9 +719,11 @@ def qcom_reboot(target, mode, timeout=60):
     return _run(["qcom-reboot", target, mode], timeout=timeout)
 
 
-def qcom_frp_reset(target, timeout=300):
+def qcom_frp_reset(target, timeout=300, i_understand=False):
     """FRP reset on a Qualcomm EDL device."""
-    return _run(["qcom-frp-reset", target], timeout=timeout)
+    if not i_understand:
+        raise BridgeError("qcom_frp_reset requires i_understand=True", code="FRP_CONFIRMATION_REQUIRED")
+    return _run(["qcom-frp-reset", target, "--i-understand"], timeout=timeout)
 
 
 def spd_detect(timeout=30):
@@ -1322,26 +1357,59 @@ def bundled_qcom_dir():
     return ""
 
 
-def mtk_frp_brom(target="auto", timeout=900):
+def mtk_frp_brom(target="auto", timeout=900, i_understand=False):
     """FRP bypass for ANY MediaTek device via BROM with NO user-supplied DA:
     the bundled mtkclient DA containers are parsed natively (per-chip DA
     picked by dacode), uploaded (kamakiri2 first on SBC/SLA/DAA-protected
     BROMs) and the lock partitions are erased from the device GPT."""
+    if not i_understand:
+        raise BridgeError("mtk_frp_brom requires i_understand=True", code="FRP_CONFIRMATION_REQUIRED")
     da_dir = bundled_mtk_da_dir()
     if not da_dir:
         raise BridgeError(
             "bundled MTK DA containers missing (root/tools/mtk/MTK_DA_V5.bin)",
             code="MTK_NO_BUNDLED_DA",
         )
-    return _run(["mtk-frp-brom", target, da_dir], timeout=timeout)
+    return _run(["mtk-frp-brom", target, da_dir, "--i-understand"], timeout=timeout)
 
 
 def odin_connect(target, timeout=30):
     return _run(["odin-connect", target], timeout=timeout)
 
 
+def download_mode_device(key=None, timeout=30):
+    """First Samsung USB device genuinely in Odin/download mode, or None.
+
+    The selection (Samsung VID, known Odin PID, ADB-interface exclusion,
+    stable-key match) lives in the Rust engine; this is transport only.
+    """
+    args = ["download-mode-device"]
+    if key:
+        args.append(str(key))
+    out = _run(args, timeout=timeout)
+    return json.loads(out) if out and out.strip() else None
+
+
+def firmware_model(name, timeout=15):
+    """Samsung model token from a firmware filename (Rust parser)."""
+    return json.loads(_run(["firmware-model", str(name)], timeout=timeout))
+
+
+def model_match(a, b, timeout=15):
+    """True/False when both sides are recognizable models, None when unverifiable."""
+    return json.loads(_run(["model-match", str(a), str(b)], timeout=timeout))
+
+
 def odin_pit(target, outfile=None, timeout=90):
     args = ["odin-pit", target]
+    if outfile:
+        args.append(outfile)
+    return _run(args, timeout=timeout)
+
+
+def odin_pit_mtk(target, outfile=None, timeout=90):
+    """Dump a PIT from a Samsung MediaTek download-mode device (raw ODIN probe)."""
+    args = ["odin-pit-mtk", target]
     if outfile:
         args.append(outfile)
     return _run(args, timeout=timeout)

@@ -352,8 +352,8 @@ def test_bundled_qcom_dir_reports_repo_payloads():
 
 
 def test_bundled_qcom_dir_empty_when_absent(tmp_path, monkeypatch):
-    fake = tmp_path / "python" / "core" / "bridge.py"
-    monkeypatch.setattr(bridge, "__file__", str(fake))
+    stub = tmp_path / "python" / "core" / "bridge.py"
+    monkeypatch.setattr(bridge, "__file__", str(stub))
     # An installed FlashPilot (/usr/lib, ~/.local) must not leak into the
     # "nothing bundled" case, so isolate every candidate root.
     monkeypatch.setattr(

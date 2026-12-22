@@ -39,7 +39,7 @@ Android रिपेयर की दुनिया बंद, केवल Win
 
 ## 🚀 हाइलाइट्स — 1.2.2 Stable (0 warnings)
 
-- **9 transport modes** — ADB, MTP, Samsung Download mode, Samsung BROM, MTK, MTK BROM, Fastboot, Qualcomm EDL, SPD.
+- **9 transport modes** — ADB, MTP, Samsung Download mode, Rockchip, MTK, MTK BROM, Fastboot, Qualcomm EDL, SPD.
 - **13 job categories** — Flash Firmware, Remove FRP, Remove Screen Lock, Remove MDM, Unlock Carrier, Read Device Info, Detect Devices, Reboot, Repair Settings, और per-chip EXPERIMENTAL: Knox / Warranty (Samsung), QCN / Modem (Qualcomm), IMEI Repair / Change (MTK/SPD/Qualcomm), eMMC / UFS.
 - **Multi-device** — कई फोन plug करें: connection bar हर एक को list करता है, हर operation पूछता है कि वह किस फोन पर लागू हो (या जब केवल एक match हो तो silently चलता है), और अलग-अलग फोन एक साथ operations चला सकते हैं (प्रति डिवाइस एक op, STOP सभी को broadcast होता है)।
 - **Rust core (`flashpilot-bridge`, ~9.3k LOC) — 0 `cargo check` warnings** — raw USB *vendored libusb* (कोई system deps नहीं), असली protocol implementations (+ 18 wired dead-paths, `-80KB` ltcg trim).
@@ -203,7 +203,7 @@ flashpilot/
 │   │   ├── device_info.py    #   live device identity
 │   │   ├── actions.py        #   action helpers
 │   │   ├── experimental.py   #   per-run ack gates + audit log
-│   │   ├── fus.py            #   Samsung FUS helpers
+│   │   ├── firmware_hub.py   #   Firmware Hub helpers
 │   │   └── (no flows/ dir)   #   flows live in src/flows.rs; Python only delegates
 │   └── gui/
 │       ├── qt_app.py         #   the PyQt6 studio (~12k LOC)

@@ -342,7 +342,7 @@ Diseño de la suite de tests:
 - `tests/test_carrier_lock.py` — veredicto de bloqueo SIM + gating de parche MTK + discovery de DA.
 - `tests/test_odin_safety.py` — verificación de tar.md5, puertas BL, negociación de flags de odin4.
 - `tests/test_pit.py` — parseo de PIT de Samsung.
-- `tests/test_bridge_io.py`, `tests/test_fus.py` — I/O del puente + descargador de firmware Samsung.
+- `tests/test_bridge_io.py`, `tests/test_firmware_hub.py` — I/O del puente + descargador de firmware Samsung.
 
 Si añades lógica Rust, añade módulos `#[test]` en el mismo archivo. Si añades
 flujos, añade un pytest que ejecute el flujo con un contexto falso/offline cuando

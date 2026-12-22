@@ -304,6 +304,28 @@ class FirmwareHubPageMixin:
             lambda _i: self._firmware_hub_remember("mi_region", self.firmware_hub_mi_region_combo.currentData()))
         grid.addWidget(_field_label(self.tr("Region:")), 1, 0)
         grid.addWidget(self.firmware_hub_mi_region_combo, 1, 1)
+
+        self.firmware_hub_mi_branch_combo = _combo([
+            (self.tr("Stable"), "stable"), (self.tr("Developer"), "developer")],
+            _saved("mi_branch", "stable"))
+        self.firmware_hub_mi_branch_combo.currentIndexChanged.connect(
+            lambda _i: self._firmware_hub_remember("mi_branch", self.firmware_hub_mi_branch_combo.currentData()))
+        grid.addWidget(_field_label(self.tr("Branch:")), 1, 2)
+        grid.addWidget(self.firmware_hub_mi_branch_combo, 1, 3)
+
+        self.firmware_hub_mi_phone_id_input = QLineEdit(_saved("mi_phone_id"))
+        self.firmware_hub_mi_phone_id_input.setPlaceholderText(self.tr("Optional phone ID"))
+        self.firmware_hub_mi_phone_id_input.editingFinished.connect(
+            lambda: self._firmware_hub_remember("mi_phone_id", self.firmware_hub_mi_phone_id_input.text().strip()))
+        grid.addWidget(_field_label(self.tr("Phone ID:")), 2, 0)
+        grid.addWidget(self.firmware_hub_mi_phone_id_input, 2, 1)
+
+        self.firmware_hub_mi_phone_name_input = QLineEdit(_saved("mi_phone_name"))
+        self.firmware_hub_mi_phone_name_input.setPlaceholderText(self.tr("Optional phone name"))
+        self.firmware_hub_mi_phone_name_input.editingFinished.connect(
+            lambda: self._firmware_hub_remember("mi_phone_name", self.firmware_hub_mi_phone_name_input.text().strip()))
+        grid.addWidget(_field_label(self.tr("Phone Name:")), 2, 2)
+        grid.addWidget(self.firmware_hub_mi_phone_name_input, 2, 3)
         grid.setColumnStretch(1, 1)
 
         # --- Motorola ------------------------------------------------------
@@ -352,6 +374,16 @@ class FirmwareHubPageMixin:
             lambda: self._firmware_hub_remember("apple_identifier", self.firmware_hub_identifier_input.text().strip()))
         grid.addWidget(_field_label(self.tr("Device Identifier:")), 0, 0)
         grid.addWidget(self.firmware_hub_identifier_input, 0, 1)
+
+        self.firmware_hub_apple_signing_combo = _combo([
+            (self.tr("All Signing States"), "all"),
+            (self.tr("Signed Only"), "signed"),
+            (self.tr("Unsigned Only"), "unsigned")],
+            _saved("apple_signing", "all"))
+        self.firmware_hub_apple_signing_combo.currentIndexChanged.connect(
+            lambda _i: self._firmware_hub_remember("apple_signing", self.firmware_hub_apple_signing_combo.currentData()))
+        grid.addWidget(_field_label(self.tr("Signing:")), 0, 2)
+        grid.addWidget(self.firmware_hub_apple_signing_combo, 0, 3)
         grid.setColumnStretch(1, 1)
 
         # Query buttons (wrapping row: long translations drop to a second line)
@@ -427,6 +459,7 @@ class FirmwareHubPageMixin:
             ("cp", "Modem (CP)", True),
             ("size", "Size", False),
             ("file", "File", False),
+            ("signed", "Signing Status", False),
             ("url", "URL", False),
             ("md5", "MD5 Checksum", False),
             ("sha256", "SHA-256 Checksum", False),

@@ -26,7 +26,7 @@ from . import devices as _devices
 __version__ = "1.2.5"
 APP_VERSION = __version__
 
-MODES = ["ADB", "MTP", "Download mode", "Samsung BROM", "MTK", "MTK BROM", "FASTBOOT", "EDL", "SPD", "Rockchip"]
+MODES = ["ADB", "MTP", "Download mode", "MTK", "MTK BROM", "FASTBOOT", "EDL", "SPD", "Rockchip"]
 
 _registry = None
 _registry_lock = threading.Lock()
@@ -120,7 +120,7 @@ class _RustFlow:
             args.append(serial)
         # Optional provisions the runner supplies: the unlock code (the
         # Motorola token), a partition, a file path, a firmware dir
-        # (moto_fb_frp staged flash) and a DPC choice (frp_fake_login*).
+        # (moto_fb_frp staged flash) and a DPC choice (frp_easy_login*).
         if isinstance(ctx, dict):
             code = (ctx.get("unlock_code") or ctx.get("code") or "").strip()
             if code:
@@ -153,7 +153,7 @@ class _RustFlow:
             ctx["_proc"] = proc
         steps_done = 0
         steps_total = 0
-        qr_dir_hint = {"mdm_qr": "mdm_qr", "frp_qr_provision": "frp_qr", "frp_fake_login": "mdm_qr", "frp_fake_login_testdpc": "mdm_qr", "frp_fake_login_adp": "mdm_qr"}.get(key)
+        qr_dir_hint = {"mdm_qr": "mdm_qr", "frp_qr_provision": "frp_qr", "frp_easy_login": "mdm_qr", "frp_easy_login_testdpc": "mdm_qr", "frp_easy_login_adp": "mdm_qr"}.get(key)
         qr_files = []
         # Reader thread + queue: the Rust side can be silent for long
         # stretches (waiting for a device), and a blocking
@@ -247,9 +247,9 @@ _flow_objs["reboot_normal"] = _RustFlow("reboot_normal", "reboot normally")
 _flow_objs["mtk_auth_flash"] = _RustFlow("mtk_auth_flash", "MTK auth-bypass flash (signed devices)")
 _flow_objs["adb_frp"] = _RustFlow("adb_frp", "ADB FRP clear")
 _flow_objs["frp_qr_provision"] = _RustFlow("frp_qr_provision", "FRP bypass (QR provisioning, Android 10-14)")
-_flow_objs["frp_fake_login"] = _RustFlow("frp_fake_login", "FRP fake-login (own DPC + QR provisioning)")
-_flow_objs["frp_fake_login_testdpc"] = _RustFlow("frp_fake_login_testdpc", "FRP fake-login (TestDPC + QR)")
-_flow_objs["frp_fake_login_adp"] = _RustFlow("frp_fake_login_adp", "FRP fake-login (Device Policy + QR)")
+_flow_objs["frp_easy_login"] = _RustFlow("frp_easy_login", "FRP easy-login (own DPC + QR provisioning)")
+_flow_objs["frp_easy_login_testdpc"] = _RustFlow("frp_easy_login_testdpc", "FRP easy-login (TestDPC + QR)")
+_flow_objs["frp_easy_login_adp"] = _RustFlow("frp_easy_login_adp", "FRP easy-login (Device Policy + QR)")
 _flow_objs["frp_alliance"] = _RustFlow("frp_alliance", "FRP bypass (Alliance Shield, Knox admin)")
 _flow_objs["frp_browser"] = _RustFlow("frp_browser", "frp bypass (browser)")
 _flow_objs["frp_emergency"] = _RustFlow("frp_emergency", "frp bypass (emergency call)")
@@ -290,6 +290,7 @@ _flow_objs["at_info"] = _RustFlow("at_info", "at read info (MTP/AT)")
 _flow_objs["download_mode_info"] = _RustFlow("download_mode_info", "download mode info (real Odin read)")
 _flow_objs["mtk_download_info"] = _RustFlow("mtk_download_info", "MediaTek download info")
 _flow_objs["mtk_brom_info"] = _RustFlow("mtk_brom_info", "MediaTek BROM / preloader detection")
+_flow_objs["samsung_mtk_detect"] = _RustFlow("samsung_mtk_detect", "Samsung MTK BROM / preloader detection (read-only)")
 _flow_objs["mtk_brom_backup"] = _RustFlow("mtk_brom_backup", "MTK BROM read & backup (bootloader + security area)")
 _flow_objs["mtk_crash_brom"] = _RustFlow("mtk_crash_brom", "MTK crash preloader into BROM")
 _flow_objs["mtk_verify"] = _RustFlow("mtk_verify", "MTK verify-after-write (SHA-256)")
@@ -353,7 +354,6 @@ JOBS = {
         "ADB": ["odin_preflight", "odin_advanced_flash", "odin_flash_tar", "odin_check_tar", "odin_efs_backup", "odin_efs_restore", "odin_sales_code", "odin_flash_tar", "odin_check_tar", "odin_sales_code", "odin_efs_backup", "odin_efs_restore"],
         "MTP": ["odin_preflight", "odin_advanced_flash", "odin_flash_tar", "odin_check_tar", "odin_list_devices", "odin_list_devices"],
         "Download mode": ["odin_preflight", "odin_advanced_flash", "odin_flash_tar", "odin_check_tar", "odin_list_devices", "odin_pit_tools", "odin_flash_partition", "odin_flash_multi", "odin_send_pit", "odin_erase_userdata", "odin_t_flash", "odin_set_sales_code", "odin_reboot_download", "odin_vbmeta", "drk_repair", "reboot_normal", "drk_repair", "odin_pit_tools", "odin_flash_partition", "odin_flash_multi", "odin_send_pit", "odin_preflight"],
-        "Samsung BROM": ["odin_preflight", "odin_advanced_flash", "odin_flash_tar", "odin_check_tar", "odin_list_devices", "odin_pit_tools", "odin_flash_partition", "odin_flash_multi", "odin_send_pit", "odin_vbmeta"],
         "MTK": ["mtk_auth_flash", "mtk_auth_flash"],
         "MTK BROM": ["mtk_auth_flash"],
         "FASTBOOT": ["fastboot_flash", "fastboot_format", "fastboot_lock", "fastboot_set_active", "fastboot_oem", "fastboot_set_active", "fastboot_lock"],
@@ -363,7 +363,6 @@ JOBS = {
         "ADB": ["adb_frp", "frp_alliance", "frp_browser", "frp_emergency", "frp_settings", "huawei_frp_guide", "moto_frp_adb", "factory_reset", "setup_wizard"],
         "MTP": ["at_method", "enable_adb", "test_mode", "test_mode"],
         "Download mode": ["download_frp", "odin_enable_adb", "download_frp", "odin_enable_adb"],
-        "Samsung BROM": ["download_frp", "odin_enable_adb"],
         "MTK": ["mtk_combo_flash", "mtk_combo_flash"],
         "FASTBOOT": ["fastboot_frp", "fastboot_unlock", "fastboot_wipe", "moto_frp_fastboot", "moto_fb_frp"],
         "EDL": ["edl_auto", "edl_frp", "edl_enable_adb", "edl_detect", "qcom_verify", "edl_auto", "edl_frp", "edl_enable_adb"],
@@ -372,7 +371,6 @@ JOBS = {
         "ADB": ["screen_lock_remove", "screen_lock_locksettings", "screen_lock_csc", "screen_lock_recovery", "screen_lock_comprehensive", "screen_lock_locksettings", "screen_lock_csc", "screen_lock_comprehensive", "screen_lock_recovery"],
         "MTP": ["enable_adb", "test_mode"],
         "Download mode": ["screen_lock_download", "screen_lock_csc", "odin_enable_adb", "screen_lock_download"],
-        "Samsung BROM": ["screen_lock_download", "screen_lock_csc", "odin_enable_adb"],
         "MTK": ["mtk_recovery_reset", "mtk_combo_flash", "mtk_recovery_reset"],
         "FASTBOOT": ["fastboot_wipe", "fastboot_erase", "fastboot_frp"],
         "EDL": ["screen_lock_edl", "screen_lock_edl"],
@@ -381,8 +379,7 @@ JOBS = {
         "ADB": ["adb_info", "kg_state_check", "oem_unlock_guide", "recovery", "apple_info", "apple_passcode_guide", "apple_icloud_remove", "apple_icloud_add", "recovery", "adb_info", "kg_state_check", "oem_unlock_guide", "apple_info", "apple_passcode_guide"],
         "MTP": ["at_info", "enable_adb", "test_mode", "at_info"],
         "Download mode": ["download_mode_info", "kg_state_check", "download_mode_info"],
-        "Samsung BROM": ["download_mode_info"],
-        "MTK": ["mtk_download_info", "mtk_brom_info", "mtk_brom_backup", "mtk_download_info"],
+        "MTK": ["mtk_download_info", "mtk_brom_info", "mtk_brom_backup", "samsung_mtk_detect", "mtk_download_info"],
         "MTK BROM": ["mtk_crash_brom", "mtk_brom_info", "mtk_brom_backup", "mtk_verify", "mtk_verify", "mtk_brom_info", "mtk_crash_brom", "mtk_brom_backup"],
         "FASTBOOT": ["fastboot_devices", "fastboot_getvar", "fastboot", "oem_unlock_guide"],
         "EDL": ["edl_detect", "qcom_detect_info", "qcom_verify", "qcom_detect_info", "qcom_verify"],
@@ -392,8 +389,7 @@ JOBS = {
         "ADB": ["detect", "detect"],
         "MTP": ["detect"],
         "Download mode": ["detect"],
-        "Samsung BROM": ["detect"],
-        "MTK": ["mtk_download_info", "mtk_brom_info", "mtk_brom_backup"],
+        "MTK": ["mtk_download_info", "mtk_brom_info", "mtk_brom_backup", "samsung_mtk_detect"],
         "MTK BROM": ["mtk_crash_brom", "mtk_brom_info", "mtk_brom_backup"],
         "FASTBOOT": ["fastboot_devices", "fastboot_getvar", "fastboot", "fastboot_devices", "fastboot_getvar", "fastboot"],
         "EDL": ["detect", "qcom_detect_info", "edl_detect"],
@@ -403,7 +399,6 @@ JOBS = {
         "ADB": ["reboot_recovery", "reboot_download", "reboot_normal", "reboot_edl", "reboot_bootloader", "reboot_normal", "reboot_recovery", "reboot_download", "reboot_edl", "reboot_bootloader"],
         "MTP": ["reboot_recovery", "reboot_download", "reboot_normal"],
         "Download mode": ["reboot_normal"],
-        "Samsung BROM": ["reboot_normal"],
         "MTK": ["reboot_normal"],
         "FASTBOOT": ["fastboot_reboot", "fastboot_reboot_bootloader", "fastboot_recovery", "fastboot_continue", "fastboot_reboot_bootloader", "fastboot_recovery", "fastboot_continue"],
         "EDL": ["reboot_normal"],
@@ -425,7 +420,6 @@ JOBS = {
     "Knox / Warranty": {
         "ADB": ["knox_check", "kg_remove", "knox_check", "knox_bypass", "kg_remove"],
         "Download mode": ["knox_check", "knox_bypass"],
-        "Samsung BROM": ["knox_check", "knox_bypass"],
     },
     "QCN / Modem": {
         "ADB": ["qcn_backup", "qcn_nv_browser", "qcn_efs_explorer"],

@@ -20,7 +20,7 @@ export default function Contribute() {
                   <div className="install__body">
                     <p className="install__text">{t(step.text)}</p>
                     <div className="codeblock">
-                      <code>{step.command}</code>
+                      <code dir="ltr" translate="no">{step.command}</code>
                     </div>
                   </div>
                 </div>

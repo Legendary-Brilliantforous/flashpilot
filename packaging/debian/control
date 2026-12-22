@@ -12,8 +12,8 @@ Description: Open-source FRP reset and firmware flashing toolbox
  talks directly to the bootloader of Samsung, MediaTek, Qualcomm and
  Spreadtrum/UNISOC phones.
  .
-  * 8 transport modes (ADB, MTP, Download mode, Samsung BROM, MTK, MTK BROM,
-    Fastboot, Qualcomm EDL) and ~120 operation methods.
+  * 9 transport modes (ADB, MTP, Download mode, Rockchip, MTK, MTK BROM,
+    Fastboot, Qualcomm EDL, SPD) and ~120 operation methods.
   * Reverse-engineered Odin session protocol (Heimdall-based), PIT read/write,
     MediaTek BROM/DA flashing (scatter + GPT), Qualcomm Sahara/Firehose,
     UNISOC BSL, plus ADB/MTP/AT plumbing.

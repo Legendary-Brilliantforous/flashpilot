@@ -37,7 +37,7 @@ Language switcher: [English](../../frp/INDEX.md) · [Français](../../fr/frp/IND
 | `frp_browser` | ADB عام | فتح `chrome://settings/` على الجهاز عبر intent |
 | `frp_emergency` | ADB عام | فتح Settings عبر dialer called Emergency (على الجهاز) |
 | `frp_settings` | ADB عام | فتح Settings via مسار shade الإشعارات (على الجهاز) |
-| `frp_fake_login` (+`_testdpc`، `+_adp`) | ADB عام | Provisioning عبر QR مع DPC device-owner، ثم مسح FRP |
+| `frp_easy_login` (+`_testdpc`، `+_adp`) | ADB عام | Provisioning عبر QR مع DPC device-owner، ثم مسح FRP |
 | `at_info` | Samsung MTP/AT | قراءة mode + devconinfo через canal AT (Samsung pre-Android 8) |
 | `at_method` | Samsung MTP/AT | AT+DEBUGLVC لتمكين ADB через port diag |
 | `download_frp` | وضع Download Samsung | إزالة FRP through firmware CSC/Combination (عقد أمان PIT) |

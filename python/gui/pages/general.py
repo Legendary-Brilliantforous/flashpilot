@@ -85,8 +85,9 @@ class GeneralPageMixin:
         cards.addWidget(
             action_card(
                 "Battery Report",
-                "Accurate health % from the fuel gauge, level, temperature, "
-                "voltage, current draw and top consumers.",
+                "Fuel-gauge capacity, cycle count, voltage sag and internal "
+                "resistance under load - with a plain GOOD / AGING / REPLACE "
+                "verdict.",
                 "Run Report",
                 self._battery_report,
             ),
@@ -105,8 +106,10 @@ class GeneralPageMixin:
         cards.addWidget(
             action_card(
                 "Load Test",
-                "Stress the battery under heavy load and measure voltage sag / "
-                "internal resistance to confirm a weak cell.",
+                "Stress CPU + screen for ~12 s and measure voltage sag / "
+                "internal resistance. Works over USB: the report judges the "
+                "measured current change, and says so when USB power masks "
+                "the sag.",
                 "Start Load Test",
                 self._battery_load_test,
             ),
@@ -114,10 +117,11 @@ class GeneralPageMixin:
         lay.addWidget(cards, 1)
 
         tip = QLabel(
-            self.tr("Tip: for accurate battery health the device must expose the "
-            "fuel-gauge sysfs (charge_full / charge_full_design). Connect the "
-            "phone, authorize USB debugging, then run any tool - they work on "
-            "any connected device.")
+            self.tr("Tip: capacity health comes from charge_full / "
+            "charge_full_design or BatteryService ASOC; when the gauge hides "
+            "wear the report says so and falls back to the load test. Connect "
+            "the phone, authorize USB debugging, then run any tool - they work "
+            "on any connected device.")
         )
         tip.setStyleSheet(f"color:{C['dim']}; font-size:11px;")
         tip.setWordWrap(True)

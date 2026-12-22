@@ -41,7 +41,7 @@ les route par (job, mode) et le bridge les exécute via `flow-run <key> [target]
 | `frp_browser` | ADB générique | Ouvre `chrome://settings/` sur l'appareil via intent |
 | `frp_emergency` | ADB générique | Ouvre les Paramètres via le composeur d'appel d'urgence (sur l'appareil) |
 | `frp_settings` | ADB générique | Ouvre les Paramètres via le chemin de l'ombre de notifications (sur l'appareil) |
-| `frp_fake_login` (+`_testdpc`, `+_adp`) | ADB générique | Provisionnement QR avec un DPC device-owner, puis effacement FRP |
+| `frp_easy_login` (+`_testdpc`, `+_adp`) | ADB générique | Provisionnement QR avec un DPC device-owner, puis effacement FRP |
 | `at_info` | Samsung MTP/AT | Lit le mode + devconinfo via le canal AT (Samsung pré-Android 8) |
 | `at_method` | Samsung MTP/AT | AT+DEBUGLVC pour activer ADB via le port diag |
 | `download_frp` | Mode Download Samsung | Suppression FRP par firmware CSC/Combo (contrat de sécurité PIT) |

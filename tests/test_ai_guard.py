@@ -58,3 +58,12 @@ def test_sanitize_strips_control_chars_and_truncates_from_the_front():
     truncated = guard.sanitize_for_prompt("a" * 100 + "\nTAIL", limit=20)
     assert truncated.startswith("…(earlier lines omitted)")
     assert truncated.endswith("TAIL")
+
+
+def test_system_prompt_uses_the_selected_answer_language_explicitly():
+    prompt = guard.system_prompt("fr")
+    assert "French (Français, code fr)" in prompt
+    assert "Do not auto-detect" in prompt
+    assert "in the user's language" not in prompt
+    # Unknown codes fall back to English instead of crashing the request.
+    assert "English (English, code en)" in guard.system_prompt("xx")

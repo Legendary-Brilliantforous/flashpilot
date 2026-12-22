@@ -1,3 +1,10 @@
 # FlashPilot - Spreadtrum / UNISOC BROM + FDL download mode access (plugdev)
 # 1782:4d00 = BROM/FDL download window, 1782:4001 and other PIDs = normal mode
 SUBSYSTEM=="usb", ATTR{idVendor}=="1782", MODE="0660", GROUP="plugdev"
+
+# Stable aliases for the option-driver serial ports on SPD download
+# composites: the first port is where FDL/console traffic lands; the second
+# interface (when the adapter exposes one, commonly ttyUSB1) gets its own
+# alias via ATTRS{bInterfaceNumber}.
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1782", ATTRS{idProduct}=="4d00", ATTRS{bInterfaceNumber}=="00", SYMLINK+="flashpilot-spd0"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1782", ATTRS{idProduct}=="4d00", ATTRS{bInterfaceNumber}=="01", SYMLINK+="flashpilot-spd1"

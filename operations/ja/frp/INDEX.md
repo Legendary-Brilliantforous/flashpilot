@@ -41,7 +41,7 @@ GUI の FRP アクションが呼び出せるすべてのフロー。キーは R
 | `frp_browser` | Generic ADB | intent 経由でデバイス上の `chrome://settings/` を開く |
 | `frp_emergency` | Generic ADB | Emergency-call ダイアラー経由で Settings を開く（デバイス上） |
 | `frp_settings` | Generic ADB | 通知シェード経路経由で Settings を開く（デバイス上） |
-| `frp_fake_login` (+`_testdpc`, `+_adp`) | Generic ADB | デバイスオーナー DPC による QR プロビジョニング、続いて FRP クリア |
+| `frp_easy_login` (+`_testdpc`, `+_adp`) | Generic ADB | デバイスオーナー DPC による QR プロビジョニング、続いて FRP クリア |
 | `at_info` | Samsung MTP/AT | AT チャネル経由でモード + devconinfo を読み取る（Samsung pre-Android 8） |
 | `at_method` | Samsung MTP/AT | AT+DEBUGLVC で diag ポート経由の ADB を有効化 |
 | `download_frp` | Samsung Download mode | CSC / Combination ファームウェアの FRP 除去（PIT 安全契約） |

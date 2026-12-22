@@ -7,7 +7,7 @@ import pytest
 from python.core.ai import keys
 
 
-class _FakeKeyring:
+class _StubKeyring:
     def __init__(self):
         self.store: dict[tuple[str, str], str] = {}
 
@@ -23,27 +23,27 @@ class _FakeKeyring:
         del self.store[(service, username)]
 
 
-class _FakeBackend:
+class _StubBackend:
     pass
 
 
 @pytest.fixture()
-def fake_keyring(monkeypatch):
-    fake = _FakeKeyring()
-    monkeypatch.setattr(keys, "keyring", fake)
+def stub_keyring(monkeypatch):
+    stub = _StubKeyring()
+    monkeypatch.setattr(keys, "keyring", stub)
     monkeypatch.setattr(
         keys, "KeyringError", type("KeyringError", (Exception,), {})
     )
-    monkeypatch.setattr(keys, "_backend", lambda: _FakeBackend())
-    return fake
+    monkeypatch.setattr(keys, "_backend", lambda: _StubBackend())
+    return stub
 
 
-def test_roundtrip_store_get_delete(fake_keyring):
+def test_roundtrip_store_get_delete(stub_keyring):
     assert keys.available()[0] is True
     assert keys.get_key("openai") is None
     keys.set_key("openai", "sk-secret")
     assert keys.get_key("openai") == "sk-secret"
-    assert fake_keyring.store[(keys.SERVICE, "openai")] == "sk-secret"
+    assert stub_keyring.store[(keys.SERVICE, "openai")] == "sk-secret"
     keys.delete_key("openai")
     assert keys.get_key("openai") is None
 

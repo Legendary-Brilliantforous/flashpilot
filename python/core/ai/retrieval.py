@@ -15,12 +15,13 @@ from __future__ import annotations
 import math
 import os
 import re
+import threading
 from collections import Counter
 from dataclasses import dataclass
 
 _STOPWORDS = frozenset(
     """a an and are as at be been but by can could did do does for from had has
-    have how i if in into is it its may might more most no not of on or other
+    have how i if in into is it its may might more most my no not of on or other
     our out over said same see should so some such than that the their them
     then there these they this those to too under up use used using was we
     were what when where which while who why will with would you your""".split()
@@ -28,6 +29,10 @@ _STOPWORDS = frozenset(
 
 _WORD_RE = re.compile(r"[a-z0-9][a-z0-9_.:+-]{1,}")
 _HEADING_RE = re.compile(r"^(#{2,3})\s+(.*)$")
+# Locale folders contain translated copies of the same research/README files.
+_LOCALE_DIRS = frozenset(
+    {"ar", "de", "es", "fr", "hi", "ja", "pt", "ru", "tr", "zh"}
+)
 
 
 @dataclass(frozen=True)
@@ -147,11 +152,20 @@ class KnowledgeIndex:
 
 
 def build_from_root(root: str) -> KnowledgeIndex | None:
-    """Index every ``*.md`` under *root*; ``None`` when the tree is absent."""
+    """Index every knowledge ``*.md`` under *root*; ``None`` when absent.
+
+    Localized copies of the operation notes (``operations/<lang>/…``) are
+    skipped: indexing the same document in ten languages made BM25 rank a
+    translated README above the English research note that actually answers
+    the question.
+    """
     if not root or not os.path.isdir(root):
         return None
     chunks: list[Chunk] = []
-    for dirpath, _dirnames, filenames in os.walk(root):
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(
+            name for name in dirnames if name.lower() not in _LOCALE_DIRS
+        )
         for name in sorted(filenames):
             if not name.lower().endswith(".md"):
                 continue
@@ -212,17 +226,24 @@ def build_combined(roots: list[str], flows_path: str | None = None) -> Knowledge
 
 _INDEX: KnowledgeIndex | None = None
 _INDEX_BUILT = False
+# Guards the one-time build: the GUI thread and a worker thread can both ask
+# for the index at the same moment, and building it takes ~0.6 s.
+_INDEX_LOCK = threading.Lock()
 
 
 def candidate_roots() -> list[str]:
-    """Where the corpora may live (repo checkout, then install)."""
+    """Where the corpora may live (repo checkout, then install).
+
+    ``operations/`` is the hand-written research corpus. The ``docs/`` tree is
+    deliberately not indexed: it is project/marketing documentation (README,
+    CHANGELOG, UI notes, translations), not device-repair knowledge, and it
+    used to outrank the real operation notes on simple questions.
+    """
     here = os.path.dirname(os.path.abspath(__file__))
     repo = os.path.dirname(os.path.dirname(os.path.dirname(here)))
     return [
         os.path.join(repo, "operations"),
-        os.path.join(repo, "docs"),
         "/usr/share/flashpilot/operations",
-        "/usr/share/flashpilot/docs",
     ]
 
 
@@ -239,16 +260,32 @@ def candidate_flows_path() -> str | None:
 
 
 def default_index() -> KnowledgeIndex | None:
-    """The shared index for this process (built on first use, then cached)."""
+    """The shared index for this process (built on first use, then cached).
+
+    Thread-safe: concurrent callers wait for one build and then share it, so
+    the GUI never pays for a second ~0.6 s index while a worker builds it.
+    """
     global _INDEX, _INDEX_BUILT
-    if _INDEX_BUILT:
+    if _INDEX_BUILT:  # fast path: already built, no lock needed
         return _INDEX
-    _INDEX = build_combined(candidate_roots(), candidate_flows_path())
-    _INDEX_BUILT = True
-    return _INDEX
+    with _INDEX_LOCK:
+        if not _INDEX_BUILT:  # another thread may have built it while we waited
+            _INDEX = build_combined(candidate_roots(), candidate_flows_path())
+            _INDEX_BUILT = True
+        return _INDEX
+
+
+def prewarm() -> KnowledgeIndex | None:
+    """Build the shared index now, e.g. from a worker before the first question.
+
+    Returns the same object :func:`default_index` will serve; a no-op when the
+    index is already cached.
+    """
+    return default_index()
 
 
 def reset_default_index() -> None:
     """Drop the cached index (tests, or after an install changes the corpus)."""
     global _INDEX, _INDEX_BUILT
-    _INDEX, _INDEX_BUILT = None, False
+    with _INDEX_LOCK:
+        _INDEX, _INDEX_BUILT = None, False

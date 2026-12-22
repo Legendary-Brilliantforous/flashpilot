@@ -17,28 +17,57 @@ import { t } from './i18n'
 export default function App() {
   useEffect(() => {
     if (typeof window === 'undefined') return
-    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     const sections = Array.from(document.querySelectorAll('section, .hero, .footer'))
-    if (reduced) {
+    const revealAll = () => {
       sections.forEach((el) => el.classList.add('reveal--visible'))
+    }
+
+    if (
+      typeof window.matchMedia !== 'function' ||
+      typeof IntersectionObserver !== 'function'
+    ) {
+      revealAll()
       return
     }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (entry.isIntersecting) {
-            entry.target.classList.add('reveal--visible')
-            observer.unobserve(entry.target)
+
+    let observer: IntersectionObserver | undefined
+    try {
+      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        revealAll()
+        return
+      }
+
+      observer = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            if (entry.isIntersecting) {
+              entry.target.classList.add('reveal--visible')
+              observer?.unobserve(entry.target)
+            }
           }
-        }
-      },
-      { threshold: 0.1, rootMargin: '0px 0px -60px 0px' },
-    )
-    sections.forEach((el) => {
-      el.classList.add('reveal')
-      observer.observe(el)
-    })
-    return () => observer.disconnect()
+        },
+        { threshold: 0.1, rootMargin: '0px 0px -60px 0px' },
+      )
+      sections.forEach((el) => {
+        el.classList.add('reveal')
+        observer?.observe(el)
+      })
+    } catch {
+      observer?.disconnect()
+      revealAll()
+      return
+    }
+
+    // Safety net: content must never depend on the animation running. If the
+    // observer never reports (throttled tab, headless capture, a browser that
+    // quietly drops callbacks), reveal everything after a short delay rather
+    // than leaving the page blank.
+    const failsafe = window.setTimeout(revealAll, 2500)
+
+    return () => {
+      window.clearTimeout(failsafe)
+      observer?.disconnect()
+    }
   }, [])
 
   return (

@@ -307,6 +307,8 @@ _BRAND_FLAGS = {
         ("region", "--region"),
         ("kind", "--kind"),
         ("branch", "--branch"),
+        ("phone_id", "--phone-id"),
+        ("phone_name", "--phone-name"),
     ),
     "motorola": (
         ("model", "--model"),
@@ -323,7 +325,10 @@ _BRAND_FLAGS = {
 
 # Valueless (boolean) flags per brand.
 _BRAND_BOOL_FLAGS = {
-    "apple": (("signed_only", "--signed-only"),),
+    "apple": (
+        ("signed_only", "--signed-only"),
+        ("unsigned_only", "--unsigned-only"),
+    ),
 }
 
 # Bridge timeouts: provider lookups are multi-round-trip HTTPS (Motorola adds

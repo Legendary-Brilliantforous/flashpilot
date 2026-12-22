@@ -1,3 +1,13 @@
 # FlashPilot - MediaTek BROM/Preloader/DA access (plugdev)
-# 0e8d:2000 = BROM, 0e8d:0003 = preloader, 0e8d:0004/1004 = DA, 0e8d:2008+ = ADB composite
-SUBSYSTEM=="usb", ATTR{idVendor}=="0e8d", MODE="0660", GROUP="plugdev"
+# 0e8d:0003 = BROM (held state), 0e8d:2000 = preloader (USB VCOM),
+# 0e8d:0004/1004 = DA, 0e8d:2008+ = ADB composite (normal boot).
+# PID meanings follow src/mtk.rs boot_stage_for() / classify_mode().
+# ID_MM_DEVICE_IGNORE + ID_MM_PORT_IGNORE keep ModemManager from stealing
+# the preloader CDC-ACM port (MM probes it as a modem and holds it busy,
+# which reads back as "Resource busy" on claim).
+SUBSYSTEM=="usb", ATTR{idVendor}=="0e8d", ENV{ID_MM_DEVICE_IGNORE}="1", ENV{ID_MM_PORT_IGNORE}="1", MODE="0660", GROUP="plugdev"
+
+# Stable alias for the preloader/BROM serial port exposed via cdc_acm.
+# ID_MM_PORT_IGNORE on the tty event itself (belt and braces alongside the
+# inherited device-level guard above).
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0e8d", ENV{ID_MM_PORT_IGNORE}="1", SYMLINK+="flashpilot-mtk0"

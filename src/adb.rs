@@ -1579,7 +1579,7 @@ mod tests {
         stream.write_all(msg.as_bytes()).unwrap();
     }
 
-    /// Spawn a scripted fake daemon; returns its addr. The script runs on a
+    /// Spawn a scripted stub daemon; returns its addr. The script runs on a
     /// thread and ends when the client disconnects or the script finishes.
     fn mock_daemon(script: impl FnOnce(&mut std::net::TcpStream) + Send + 'static) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

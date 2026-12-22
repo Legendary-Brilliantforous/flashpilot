@@ -27,13 +27,32 @@ import sys
 #: Prefix of the notice to drop — the family and script number vary.
 FONT_FALLBACK_PREFIX = "OpenType support missing for "
 
+#: Informational lines Qt's FFmpeg backend prints once per recording start.
+#: They are not errors and made the console look like it was stuck recording.
+_MEDIA_INFO_PREFIXES = (
+    "Using Qt multimedia with FFmpeg version",
+    "Recording new media with muxer",
+)
+_MEDIA_CATEGORY_PREFIX = "qt.multimedia.ffmpeg"
+
 #: Enable the notices again, e.g. when checking which font actually renders.
 SHOW_ENV = "FLASHPILOT_SHOW_FONT_WARNINGS"
+
+#: Enable the FFmpeg backend info lines again when debugging voice recording.
+SHOW_MEDIA_ENV = "FLASHPILOT_SHOW_MEDIA_LOG"
 
 
 def is_font_fallback_notice(message) -> bool:
     """True for Qt's per-candidate font fallback notice."""
     return str(message or "").startswith(FONT_FALLBACK_PREFIX)
+
+
+def is_media_info_notice(context, message) -> bool:
+    """True for the benign FFmpeg backend recording/version info lines."""
+    category = str(getattr(context, "category", "") or "")
+    if not category.startswith(_MEDIA_CATEGORY_PREFIX):
+        return False
+    return str(message or "").startswith(_MEDIA_INFO_PREFIXES)
 
 
 def format_message(context, message) -> str:
@@ -51,10 +70,21 @@ def handler(mode, context, message):
     """Qt message handler: drop the fallback notice, forward the rest."""
     if is_font_fallback_notice(message):
         return
+    if _show_media_log() is False and is_media_info_notice(context, message):
+        return
     try:
         print(format_message(context, message), file=sys.stderr, flush=True)
     except Exception:
         pass
+
+
+def _show_media_log() -> bool:
+    return str(os.environ.get(SHOW_MEDIA_ENV, "") or "").strip() not in (
+        "",
+        "0",
+        "false",
+        "False",
+    )
 
 
 def install() -> bool:

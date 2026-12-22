@@ -2057,28 +2057,61 @@ fn select_misc_for_wipe(partitions: &[QcomPartition]) -> Result<&QcomPartition> 
         })
 }
 
-/// Erase the FRP (Factory Reset Protection) partition set - the standard
-/// service-tool "FRP reset" for Qualcomm devices.
-///
-/// Signs of life are explicit: an empty erase set is an error, every erased
-/// partition is reported with its LUN/sector range, and absent partitions
-/// are logged one by one.
-pub fn qcom_frp_reset(target: &str) -> Result<String> {
-    qcom_frp_reset_v(target, None, false, StorageType::Auto)
+/// Validate the sector geometry used by Firehose before any destructive
+/// command is issued. `size` may be omitted by a device, but if present it
+/// must fit within the reported sector range.
+fn validate_frp_partition_geometry(partition: &QcomPartition) -> Result<u64> {
+    if partition.num_sectors == 0 {
+        return Err(protocol_fail(format!(
+            "refusing to erase '{}' on LUN {}: device reports 0 sectors",
+            partition.name, partition.physical_partition
+        )));
+    }
+    if partition.sector_size == 0 {
+        return Err(protocol_fail(format!(
+            "refusing to use '{}' on LUN {}: device reports 0-byte sectors",
+            partition.name, partition.physical_partition
+        )));
+    }
+    partition
+        .start_sector
+        .checked_add(partition.num_sectors)
+        .ok_or_else(|| {
+            protocol_fail(format!(
+                "refusing to use '{}' on LUN {}: sector range overflows",
+                partition.name, partition.physical_partition
+            ))
+        })?;
+    let capacity = partition
+        .num_sectors
+        .checked_mul(partition.sector_size as u64)
+        .ok_or_else(|| {
+            protocol_fail(format!(
+                "refusing to use '{}' on LUN {}: byte geometry overflows",
+                partition.name, partition.physical_partition
+            ))
+        })?;
+    if partition.size > capacity {
+        return Err(protocol_fail(format!(
+            "refusing to use '{}' on LUN {}: reported size {} exceeds sector capacity {}",
+            partition.name, partition.physical_partition, partition.size, capacity
+        )));
+    }
+    Ok(if partition.size > 0 {
+        partition.size
+    } else {
+        capacity
+    })
 }
 
-pub fn qcom_frp_reset_v(
-    target: &str,
-    programmer: Option<&str>,
+/// Pure FRP preflight: validate every erase range and the optional misc BCB
+/// destination before the caller can issue its first erase.
+fn preflight_frp_reset(
+    partitions: &[QcomPartition],
     wipe_data: bool,
-    storage: StorageType,
-) -> Result<String> {
-    let session = open_firehose_session(target, programmer, storage)?;
-    let programmer_used = session.programmer.display().to_string();
-    let mut firehose = session.firehose;
-
-    let partitions = firehose.get_partition_table_all(storage.max_luns())?;
-    let plan = plan_frp_erase(&partitions);
+    write_sector_size: u32,
+) -> Result<(FrpErasePlan, Option<QcomPartition>, Option<Vec<u8>>)> {
+    let plan = plan_frp_erase(partitions);
     if plan.is_empty() {
         return Err(protocol_fail(format!(
             "no FRP-related partition found on any LUN (looked for: {}; device has {} partition(s))",
@@ -2086,18 +2119,77 @@ pub fn qcom_frp_reset_v(
             partitions.len()
         )));
     }
+    for partition in &plan.erase {
+        validate_frp_partition_geometry(partition)?;
+    }
+
+    if !wipe_data {
+        return Ok((plan, None, None));
+    }
+
+    let misc = select_misc_for_wipe(partitions)?.clone();
+    let misc_capacity = validate_frp_partition_geometry(&misc)?;
+    let block = build_wipe_data_bcb()?;
+    let sector_size = if write_sector_size == 0 {
+        512
+    } else {
+        write_sector_size
+    } as u64;
+    let write_sectors = (block.len() as u64).div_ceil(sector_size);
+    let padded_len = write_sectors.checked_mul(sector_size).ok_or_else(|| {
+        protocol_fail("--wipe-data: misc write geometry overflows")
+    })?;
+    if misc_capacity < padded_len {
+        return Err(protocol_fail(format!(
+            "--wipe-data: misc is only {misc_capacity} bytes, needs {padded_len} for the padded bootloader message"
+        )));
+    }
+    if write_sectors > misc.num_sectors {
+        return Err(protocol_fail(
+            "--wipe-data: bootloader message extends beyond the misc sector range",
+        ));
+    }
+    Ok((plan, Some(misc), Some(block)))
+}
+
+/// Erase the FRP (Factory Reset Protection) partition set - the standard
+/// service-tool "FRP reset" for Qualcomm devices.
+///
+/// Signs of life are explicit: an empty erase set is an error, every erased
+/// partition is reported with its LUN/sector range, and absent partitions
+/// are logged one by one.
+pub fn qcom_frp_reset(target: &str, i_understand: bool) -> Result<String> {
+    qcom_frp_reset_v(target, None, false, StorageType::Auto, i_understand)
+}
+
+pub fn qcom_frp_reset_v(
+    target: &str,
+    programmer: Option<&str>,
+    wipe_data: bool,
+    storage: StorageType,
+    i_understand: bool,
+) -> Result<String> {
+    if !i_understand {
+        return Err(BridgeError::InvalidArgument(
+            "refusing Qualcomm FRP erase without --i-understand".to_string(),
+        ));
+    }
+    let session = open_firehose_session(target, programmer, storage)?;
+    let programmer_used = session.programmer.display().to_string();
+    let mut firehose = session.firehose;
+
+    let partitions = firehose.get_partition_table_all(storage.max_luns())?;
+    // Validate every planned erase and the complete optional misc write before
+    // the first destructive Firehose command. A bad misc row must never be
+    // discovered after the FRP partitions have already been erased.
+    let (plan, misc, wipe_block) =
+        preflight_frp_reset(&partitions, wipe_data, firehose.sector_size)?;
     for name in &plan.absent {
         eprintln!("[frp] '{name}' not present on this device — skipped");
     }
 
     let mut erased = Vec::new();
     for partition in &plan.erase {
-        if partition.num_sectors == 0 {
-            return Err(protocol_fail(format!(
-                "refusing to erase '{}' on LUN {}: device reports 0 sectors",
-                partition.name, partition.physical_partition
-            )));
-        }
         eprintln!(
             "[frp] erasing '{}' (LUN {}, {} sectors @ {})",
             partition.name,
@@ -2120,16 +2212,7 @@ pub fn qcom_frp_reset_v(
     }
 
     let mut wiped_data = false;
-    if wipe_data {
-        let misc = select_misc_for_wipe(&partitions)?;
-        let block = build_wipe_data_bcb()?;
-        if misc.size_bytes() < BOOTLOADER_MESSAGE_SIZE as u64 {
-            return Err(protocol_fail(format!(
-                "--wipe-data: misc is only {} bytes, needs {} for the bootloader message",
-                misc.size_bytes(),
-                BOOTLOADER_MESSAGE_SIZE
-            )));
-        }
+    if let (Some(misc), Some(block)) = (misc.as_ref(), wipe_block.as_ref()) {
         eprintln!(
             "[frp] writing {}-byte bootloader message (boot-recovery/--wipe_data) to 'misc' LUN {} @ {}",
             block.len(),
@@ -2138,7 +2221,7 @@ pub fn qcom_frp_reset_v(
         );
         firehose.program_data_for_lun(
             &misc.name,
-            &block,
+            block,
             misc.start_sector,
             misc.physical_partition,
         )?;

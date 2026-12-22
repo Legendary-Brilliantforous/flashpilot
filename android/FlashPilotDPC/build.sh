@@ -4,9 +4,25 @@
 # Usage: ./build.sh   (reads ANDROID_SDK_ROOT or ~/.android-sdk)
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
-SDK="${ANDROID_SDK_ROOT:-$HOME/.android-sdk}"
-BT="$SDK/build-tools/34.0.0"
-AJAR="$SDK/platforms/android-28/android.jar"
+SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/.android-sdk}}"
+# Common default SDK location (Android Studio / sdkmanager layout) as fallback.
+if [ ! -d "$SDK/build-tools" ] && [ -d "$HOME/Android/Sdk/build-tools" ]; then
+    SDK="$HOME/Android/Sdk"
+fi
+# Build-tools / platform: prefer the original pinned versions (34.0.0 /
+# android-28) when installed, else the newest available. aapt2/d8 output is
+# stable across recent build-tools; compiling against a newer platform jar is
+# fine (the manifest still targets SDK 28).
+if [ -d "$SDK/build-tools/34.0.0" ]; then
+    BT="$SDK/build-tools/34.0.0"
+else
+    BT="$(ls -1d "$SDK/build-tools"/* 2>/dev/null | sort -V | tail -1)"
+fi
+if [ -d "$SDK/platforms/android-28" ]; then
+    AJAR="$SDK/platforms/android-28/android.jar"
+else
+    AJAR="$(ls -1d "$SDK/platforms"/android-* 2>/dev/null | sort -V | tail -1)/android.jar"
+fi
 for f in "$BT/aapt2" "$BT/d8" "$BT/zipalign" "$BT/apksigner" "$AJAR"; do
     [ -e "$f" ] || { echo "missing: $f (install: platforms;android-28 + build-tools;34.0.0)"; exit 1; }
 done
@@ -38,7 +54,7 @@ if [ ! -f "$KS" ]; then
         -validity 10950 -dname "CN=Android Debug,O=Android,C=US"
 fi
 "$BT/zipalign" -f 4 "$OUT/unaligned.apk" "$OUT/aligned.apk"
-"$BT/apksigner" sign --ks "$KS" --ks-pass:android \
+"$BT/apksigner" sign --ks "$KS" --ks-pass pass:android \
     --out "$APK_OUT" "$OUT/aligned.apk"
 "$BT/apksigner" verify --print-certs "$APK_OUT" | head -3
 echo "APK: $APK_OUT"

@@ -25,11 +25,11 @@ needs_bridge = pytest.mark.skipif(
 def test_bridge_forwards_confirmation_flags(monkeypatch):
     calls = []
 
-    def fake_run(args, timeout=None, **kwargs):
+    def stub_run(args, timeout=None, **kwargs):
         calls.append((args, timeout, kwargs))
         return "{}"
 
-    monkeypatch.setattr(bridge, "_run", fake_run)
+    monkeypatch.setattr(bridge, "_run", stub_run)
 
     # Bare call: no ack, no dry-run — the Rust side rejects it.
     bridge.odin_send_pit("vid:pid@1:2", "/tmp/x.pit")
@@ -63,7 +63,7 @@ def test_gui_pit_send_requires_typed_phrase(test_window, monkeypatch):
     win = test_window()
     seen = {}
 
-    def fake_overlay(title, text, confirm_label, on_confirm, chip=None,
+    def stub_overlay(title, text, confirm_label, on_confirm, chip=None,
                      require_phrase=None):
         seen.update(
             title=title, text=text, confirm_label=confirm_label,
@@ -71,7 +71,7 @@ def test_gui_pit_send_requires_typed_phrase(test_window, monkeypatch):
         )
 
     runs = []
-    monkeypatch.setattr(win, "_confirm_overlay", fake_overlay)
+    monkeypatch.setattr(win, "_confirm_overlay", stub_overlay)
     monkeypatch.setattr(
         win, "_run_ops_flow",
         lambda *a, **kw: runs.append((a, kw)),

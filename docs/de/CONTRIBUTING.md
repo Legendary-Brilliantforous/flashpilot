@@ -341,7 +341,7 @@ Test-Suite-Layout:
 - `tests/test_carrier_lock.py` — SIM-Lock-Verdikt + MTK-Patch-Gating + DA-Discovery.
 - `tests/test_odin_safety.py` — tar.md5-Verifizierung, BL-Gates, odin4-Flag-Negotiation.
 - `tests/test_pit.py` — Samsung-PIT-Parsing.
-- `tests/test_bridge_io.py`, `tests/test_fus.py` — Bridge-I/O + Samsung-Firmware-Downloader.
+- `tests/test_bridge_io.py`, `tests/test_firmware_hub.py` — Bridge-I/O + Samsung-Firmware-Downloader.
 
 Wenn du Rust-Logik hinzufügst, füge `#[test]`-Module in dieselbe Datei ein.
 Wenn du Flows hinzufügst, füge ein pytest hinzu, das den Flow mit einem

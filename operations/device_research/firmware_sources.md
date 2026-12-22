@@ -1,7 +1,17 @@
 # Firmware sources — Firmware Hub provider register
 
-Status: researched (web-verified 2026-12-21). Scope: host-side lookup +
-download of **official** firmware packages from vendor-operated sources.
+Status: provider protocols are **researched and code-wired** as of 2026-12-22.
+Scope: host-side lookup + download of **official** firmware packages from
+vendor-operated sources. This is not proof that a provider result or download
+has been exercised on a physical repair target.
+
+Evidence levels used here:
+- **wired/code-implemented**: Rust/Python commands and provider parsing exist;
+- **researched**: protocol/source review or a provider API response is documented;
+- **mock/unit-tested**: synthetic fixtures or local tests exercise parsing/safety;
+- **live-hardware-verified**: only a real attached device plus the operation was
+  exercised and captured; no entry here should be inferred from a network lookup.
+
 Every provider is a clean-room reimplementation of the wire protocol; no
 code is copied from the reference tools, and reference licenses are noted
 for provenance only. Bundling policy is unchanged: we never ship firmware
@@ -209,7 +219,10 @@ publish date in the details card.
 
 ## 5. Apple — `apple`
 
-Primary: **ipsw.me API v4** (live-verified 2026-12-21).
+Primary: **ipsw.me API v4** (provider API/lookup wire checked 2026-12-21).
+This date means provider indexing and response handling were observed over the
+network; it does **not** mean Apple hardware, TSS, decryption, or restoration
+was verified live.
 - `GET https://api.ipsw.me/v4/device/{identifier}` (e.g. `iPhone15,2`) →
   `{"name", "identifier", "boards[]", "firmwares":[...]}`; each firmware:
   `version`, `buildid`, `sha1sum`, `md5sum`, `sha256sum`, `filesize`,
@@ -222,8 +235,15 @@ Primary: **ipsw.me API v4** (live-verified 2026-12-21).
   alternative only until probed).
 - Download: plain zip, huge (5–12 GB); verify SHA-256/SHA-1/MD5 from the API
   (strong verification, best of all providers). `.ipsw` is a zip containing
-  the restore images + BuildManifest; we do not restore (TSS/shsh signing is
-  an explicit non-goal) — documented in `feature_logic_matrix.md`.
+  the restore images + BuildManifest.
+- **Signed IPSWs**: indexed and downloadable; `signed=true` describes Apple's
+  current signing state as reported by ipsw.me, not a promise of local restore
+  support. **Unsigned IPSWs**: indexed/downloadable as an archive where the
+  provider exposes them, but Apple will not normally accept them for restore;
+  this project does not bypass TSS/SHSH signing.
+- **No Apple restore/update execution is implemented**. The download is
+  code-wired and provider/unit-tested, while restoration, TSS/SHSH signing,
+  recovery/DFU restore, and device acceptance remain hardware/non-goals.
 
 ## 6. Cross-provider contract (Rust bridge)
 
@@ -250,6 +270,13 @@ the source provides one), cancel through the existing bridge cancel path.
   global only for v1; CN devices stay a documented gap.
 - Motorola: depends on a user Lenovo account token (short-lived); token
   entry must be keyring-backed; fingerprint clock-skew (412) needs a hint.
-- ipsw.me is a third-party index of Apple URLs (Apple CDN links are official).
+- Samsung: FUS lookup/download is wired/researched; no hardware/flash verification.
+- Transsion: GMS OTA availability is model/build publication-dependent.
+- Oplus: RUI-1, CN-region and serial lookup behavior retain upstream gaps.
+- Xiaomi: global APIs are wired; China-rom tracking is outside v1 scope.
+- Motorola: LMSA lookup requires a short-lived user Lenovo/Motorola token.
+- Apple: ipsw.me is a third-party index of official Apple CDN URLs. The index's
+  `signed` field is provider-reported signing metadata, not local restore proof.
 - No provider is hardware-verified end-to-end yet; all lookups are read-only
-  and downloads write only to the user-chosen output directory.
+  and downloads write only to the user-chosen output directory. Downloads are
+  not restore/flash operations and Apple TSS/SHSH restore remains out of scope.

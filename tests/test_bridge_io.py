@@ -14,8 +14,8 @@ from python.core import bridge
 from python.core import core
 
 
-def _fake_bridge(tmp_path):
-    """A fake bridge executable that emits progress to stderr then exits with
+def _stub_bridge(tmp_path):
+    """A stub bridge executable that emits progress to stderr then exits with
     a chosen code."""
     script = (
         "#!/usr/bin/env python3\n"
@@ -25,14 +25,14 @@ def _fake_bridge(tmp_path):
         "sys.stderr.flush()\n"
         "sys.exit(int(sys.argv[1]) if len(sys.argv) > 1 else 0)\n"
     )
-    path = tmp_path / "fake_bridge.py"
+    path = tmp_path / "stub_bridge.py"
     path.write_text(script)
     path.chmod(0o755)
     return str(path)
 
 
 def test_stderr_is_streamed_to_log_hook(monkeypatch, tmp_path):
-    path = _fake_bridge(tmp_path)
+    path = _stub_bridge(tmp_path)
     monkeypatch.setattr(bridge, "BRIDGE", path)
     lines = []
     bridge.set_log_hook(lines.append)
@@ -45,7 +45,7 @@ def test_stderr_is_streamed_to_log_hook(monkeypatch, tmp_path):
 
 
 def test_error_carries_bridge_log_tail(monkeypatch, tmp_path):
-    path = _fake_bridge(tmp_path)
+    path = _stub_bridge(tmp_path)
     monkeypatch.setattr(bridge, "BRIDGE", path)
     try:
         with pytest.raises(bridge.BridgeError) as exc:
@@ -57,7 +57,7 @@ def test_error_carries_bridge_log_tail(monkeypatch, tmp_path):
 
 def test_success_returns_stdout(monkeypatch, tmp_path):
     script = "#!/usr/bin/env python3\nprint('{\"ok\": true}')\n"
-    path = tmp_path / "fake_bridge2.py"
+    path = tmp_path / "stub_bridge2.py"
     path.write_text(script)
     path.chmod(0o755)
     monkeypatch.setattr(bridge, "BRIDGE", path)
@@ -65,7 +65,7 @@ def test_success_returns_stdout(monkeypatch, tmp_path):
 
 
 def _flow_bridge(tmp_path, code, lines):
-    """Fake bridge for flow-run: prints `lines`, then exits with `code`."""
+    """Stub bridge for flow-run: prints `lines`, then exits with `code`."""
     body = "".join(f"print({line!r})\n" for line in lines)
     script = "#!/usr/bin/env python3\nimport sys\n" + body + f"sys.exit({code})\n"
     path = tmp_path / f"flow_bridge_{code}.py"
@@ -208,13 +208,13 @@ def test_ai_transcribe_returns_stdout_and_runs_bridge(monkeypatch):
     transcribed text."""
     captured = {}
 
-    def fake_run(args, timeout=15, env=None):
+    def stub_run(args, timeout=15, env=None):
         captured["args"] = list(args)
         captured["timeout"] = timeout
         captured["env"] = env
         return "  transcribed text  "
 
-    monkeypatch.setattr(bridge, "_run", fake_run)
+    monkeypatch.setattr(bridge, "_run", stub_run)
     text = bridge.ai_transcribe(
         "/tmp/flashpilot-test/clip.wav",
         "https://api.example.test/v1",
@@ -241,11 +241,11 @@ def test_ai_transcribe_env_is_full_environment(monkeypatch):
     env= is given) with the AI key layered on top of the current environment."""
     captured = {}
 
-    def fake_run(args, timeout=15, env=None):
+    def stub_run(args, timeout=15, env=None):
         captured["env"] = env
         return ""
 
-    monkeypatch.setattr(bridge, "_run", fake_run)
+    monkeypatch.setattr(bridge, "_run", stub_run)
     bridge.ai_transcribe(
         "/tmp/flashpilot-test/clip.wav", "https://api.example.test/v1", "sk-x", "whisper-1"
     )
@@ -260,10 +260,10 @@ def test_ai_transcribe_propagates_bridge_errors(monkeypatch):
     """Failures from the bridge must surface as BridgeError, not become an
     empty transcription."""
 
-    def fake_run(args, timeout=15, env=None):
+    def stub_run(args, timeout=15, env=None):
         raise bridge.BridgeError("transcription failed")
 
-    monkeypatch.setattr(bridge, "_run", fake_run)
+    monkeypatch.setattr(bridge, "_run", stub_run)
     with pytest.raises(bridge.BridgeError):
         bridge.ai_transcribe(
             "/tmp/flashpilot-test/clip.wav", "https://api.example.test/v1", "sk-x", "whisper-1"
@@ -281,7 +281,7 @@ def test_odin_model_probes_are_serialized(monkeypatch):
     max_in_flight = 0
     guard = threading.Lock()
 
-    def fake_run(args, timeout=40):
+    def stub_run(args, timeout=40):
         nonlocal in_flight, max_in_flight
         assert args[0] == "odin-model"
         with guard:
@@ -292,7 +292,7 @@ def test_odin_model_probes_are_serialized(monkeypatch):
             in_flight -= 1
         return '{"model": "SM-A145M"}'
 
-    monkeypatch.setattr(bridge, "_run", fake_run)
+    monkeypatch.setattr(bridge, "_run", stub_run)
     threads = [
         threading.Thread(target=bridge.odin_model, args=("t", 5))
         for _ in range(4)
@@ -314,11 +314,11 @@ def test_odin_model_waits_for_inflight_probe(monkeypatch):
 
     entered = threading.Event()
 
-    def fake_run(args, timeout=40):
+    def stub_run(args, timeout=40):
         entered.set()
         return '{"model": "SM-A145M"}'
 
-    monkeypatch.setattr(bridge, "_run", fake_run)
+    monkeypatch.setattr(bridge, "_run", stub_run)
     assert bridge._odin_probe_lock.acquire(blocking=False)
     try:
         done = []
@@ -338,11 +338,11 @@ def test_list_merged_wraps_detect_merged(monkeypatch):
     """list_merged() shells out to `detect-merged` and parses merged rows."""
     calls = []
 
-    def fake_run(args, timeout=30):
+    def stub_run(args, timeout=30):
         calls.append(list(args))
         return '[{"key":"adb:R9X","label":"Samsung Galaxy · R9X","transports":["ADB"],"vid":1256,"pid":26717,"bus":1,"address":2,"serial":"R9X","is_adb":true,"adb_state":"device"}]'
 
-    monkeypatch.setattr(bridge, "_run", fake_run)
+    monkeypatch.setattr(bridge, "_run", stub_run)
     rows = bridge.list_merged()
     assert rows[0]["key"] == "adb:R9X"
     assert rows[0]["transports"] == ["ADB"]
@@ -352,10 +352,44 @@ def test_list_merged_wraps_detect_merged(monkeypatch):
 def test_list_merged_passes_vid_filter(monkeypatch):
     captured = []
 
-    def fake_run(args, timeout=30):
+    def stub_run(args, timeout=30):
         captured.append(list(args))
         return "[]"
 
-    monkeypatch.setattr(bridge, "_run", fake_run)
+    monkeypatch.setattr(bridge, "_run", stub_run)
     bridge.list_merged(vid_filter=0x04E8)
     assert captured[-1] == ["detect-merged", "--vid=04e8"]
+
+
+def test_serial_list_and_watch_and_poke_args(monkeypatch):
+    """New USB/serial discovery commands pass the right args + timeouts."""
+    captured = []
+
+    def stub_run(args, timeout=30):
+        captured.append((list(args), timeout))
+        if args[0] == "usb-watch":
+            return '{"events": [], "sources": ["udev"], "watched_seconds": 2}'
+        if args[0] == "serial-poke":
+            return '{"port": "/dev/ttyACM0", "reply": "OK"}'
+        return "[]"
+
+    monkeypatch.setattr(bridge, "_run", stub_run)
+
+    assert bridge.serial_list() == []
+    assert captured[-1] == (["serial-list"], 30)
+
+    out = bridge.usb_watch(seconds=2)
+    assert out["watched_seconds"] == 2 and out["sources"] == ["udev"]
+    assert captured[-1] == (["usb-watch", "--seconds", "2"], 17)
+
+    out = bridge.serial_poke("/dev/ttyACM0", baud=115200, cmd="AT", ms=500)
+    assert out["reply"] == "OK"
+    args, timeout = captured[-1]
+    assert args == ["serial-poke", "/dev/ttyACM0", "115200", "AT", "500"]
+    assert timeout == 4
+
+    # clamps: seconds 1..300, ms 50..10000
+    bridge.usb_watch(seconds=0)
+    assert captured[-1] == (["usb-watch", "--seconds", "1"], 16)
+    bridge.serial_poke("/dev/ttyUSB1", ms=99999)
+    assert captured[-1][0][-1] == "10000"

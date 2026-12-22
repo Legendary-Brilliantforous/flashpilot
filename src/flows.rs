@@ -208,66 +208,6 @@ pub fn flows() -> Vec<FlowSpec> {
             "Download mode"
         ),
         flow!(
-            "odin_preflight",
-            "Pre-flight validation",
-            "Flash Firmware",
-            "Samsung BROM"
-        ),
-        flow!(
-            "odin_advanced_flash",
-            "Advanced flash (AP/BL/CP/CSC + Unofficial)",
-            "Flash Firmware",
-            "Samsung BROM"
-        ),
-        flow!(
-            "odin_flash_tar",
-            "Flash firmware tar (native)",
-            "Flash Firmware",
-            "Samsung BROM"
-        ),
-        flow!(
-            "odin_check_tar",
-            "Check firmware archive (native)",
-            "Flash Firmware",
-            "Samsung BROM"
-        ),
-        flow!(
-            "odin_list_devices",
-            "List download devices (native)",
-            "Flash Firmware",
-            "Samsung BROM"
-        ),
-        flow!(
-            "odin_pit_tools",
-            "PIT tools (dump/compare/repartition)",
-            "Flash Firmware",
-            "Samsung BROM"
-        ),
-        flow!(
-            "odin_flash_partition",
-            "Flash single partition (raw)",
-            "Flash Firmware",
-            "Samsung BROM"
-        ),
-        flow!(
-            "odin_flash_multi",
-            "Flash multiple partitions (native Odin)",
-            "Flash Firmware",
-            "Samsung BROM"
-        ),
-        flow!(
-            "odin_send_pit",
-            "Send PIT to device (repartition)",
-            "Flash Firmware",
-            "Samsung BROM"
-        ),
-        flow!(
-            "odin_vbmeta",
-            "VBMETA / AVB signature control",
-            "Flash Firmware",
-            "Samsung BROM"
-        ),
-        flow!(
             "mtk_auth_flash",
             "MTK auth-bypass flash (signed devices)",
             "Flash Firmware",
@@ -287,19 +227,19 @@ pub fn flows() -> Vec<FlowSpec> {
             "ADB"
         ),
         flow!(
-            "frp_fake_login",
+            "frp_easy_login",
             "Easy Login - FlashPilot DPC (QR provisioning)",
             "Remove FRP",
             "ADB"
         ),
         flow!(
-            "frp_fake_login_testdpc",
+            "frp_easy_login_testdpc",
             "Easy Login - TestDPC (QR)",
             "Remove FRP",
             "ADB"
         ),
         flow!(
-            "frp_fake_login_adp",
+            "frp_easy_login_adp",
             "Easy Login - Device Policy (QR)",
             "Remove FRP",
             "ADB"
@@ -359,18 +299,6 @@ pub fn flows() -> Vec<FlowSpec> {
             "Enable ADB (download mode - combo firmware)",
             "Remove FRP",
             "Download mode"
-        ),
-        flow!(
-            "download_frp",
-            "FRP clear (download mode - combo firmware + ADB)",
-            "Remove FRP",
-            "Samsung BROM"
-        ),
-        flow!(
-            "odin_enable_adb",
-            "Enable ADB (download mode - combo firmware)",
-            "Remove FRP",
-            "Samsung BROM"
         ),
         flow!(
             "mtk_combo_flash",
@@ -485,24 +413,6 @@ pub fn flows() -> Vec<FlowSpec> {
             "Download mode"
         ),
         flow!(
-            "screen_lock_download",
-            "Remove Screen Lock (download mode - combo firmware + ADB)",
-            "Remove Screen Lock",
-            "Samsung BROM"
-        ),
-        flow!(
-            "screen_lock_csc",
-            "screen lock remove (adb or CSC flash - factory reset)",
-            "Remove Screen Lock",
-            "Samsung BROM"
-        ),
-        flow!(
-            "odin_enable_adb",
-            "Enable ADB (download mode - combo firmware)",
-            "Remove Screen Lock",
-            "Samsung BROM"
-        ),
-        flow!(
             "mtk_recovery_reset",
             "recovery factory reset (MediaTek)",
             "Remove Screen Lock",
@@ -540,6 +450,7 @@ pub fn flows() -> Vec<FlowSpec> {
         ),
         flow!("adb_info", "adb read info", "Read Device Info", "ADB"),
         flow!("battery_health", "battery health + load test", "Battery Repair", "ADB"),
+        flow!("battery_load_test", "battery load test (sag + resistance)", "Battery Repair", "ADB"),
         flow!(
             "kg_state_check",
             "KG state check",
@@ -584,12 +495,6 @@ pub fn flows() -> Vec<FlowSpec> {
             "Download mode"
         ),
         flow!(
-            "download_mode_info",
-            "download mode info (real Odin read)",
-            "Read Device Info",
-            "Samsung BROM"
-        ),
-        flow!(
             "mtk_download_info",
             "MediaTek download info",
             "Read Device Info",
@@ -598,6 +503,12 @@ pub fn flows() -> Vec<FlowSpec> {
         flow!(
             "mtk_brom_info",
             "MediaTek BROM / preloader detection",
+            "Read Device Info",
+            "MTK"
+        ),
+        flow!(
+            "samsung_mtk_detect",
+            "Samsung MTK BROM / preloader detection (read-only)",
             "Read Device Info",
             "MTK"
         ),
@@ -677,7 +588,6 @@ pub fn flows() -> Vec<FlowSpec> {
         flow!("detect", "detect", "Detect Devices", "ADB"),
         flow!("detect", "detect", "Detect Devices", "MTP"),
         flow!("detect", "detect", "Detect Devices", "Download mode"),
-        flow!("detect", "detect", "Detect Devices", "Samsung BROM"),
         flow!(
             "mtk_download_info",
             "MediaTek download info",
@@ -687,6 +597,12 @@ pub fn flows() -> Vec<FlowSpec> {
         flow!(
             "mtk_brom_info",
             "MediaTek BROM / preloader detection",
+            "Detect Devices",
+            "MTK"
+        ),
+        flow!(
+            "samsung_mtk_detect",
+            "Samsung MTK BROM / preloader detection (read-only)",
             "Detect Devices",
             "MTK"
         ),
@@ -774,7 +690,6 @@ pub fn flows() -> Vec<FlowSpec> {
             "Reboot",
             "Download mode"
         ),
-        flow!("reboot_normal", "reboot normally", "Reboot", "Samsung BROM"),
         flow!("reboot_normal", "reboot normally", "Reboot", "MTK"),
         flow!("fastboot_reboot", "fastboot reboot", "Reboot", "FASTBOOT"),
         flow!(
@@ -915,18 +830,6 @@ pub fn flows() -> Vec<FlowSpec> {
             "Knox bypass (EXPERIMENTAL — irreversible)",
             "Knox / Warranty",
             "Download mode"
-        ),
-        flow!(
-            "knox_check",
-            "Knox warranty check (EXPERIMENTAL)",
-            "Knox / Warranty",
-            "Samsung BROM"
-        ),
-        flow!(
-            "knox_bypass",
-            "Knox bypass (EXPERIMENTAL — irreversible)",
-            "Knox / Warranty",
-            "Samsung BROM"
         ),
         flow!(
             "qcn_backup",
@@ -1168,6 +1071,7 @@ pub fn flows() -> Vec<FlowSpec> {
         ),
         flow!("adb_info", "adb read info", "Read Device Info", "ADB"),
         flow!("battery_health", "battery health + load test", "Battery Repair", "ADB"),
+        flow!("battery_load_test", "battery load test (sag + resistance)", "Battery Repair", "ADB"),
         flow!(
             "kg_state_check",
             "Knox Guard (KG) state check",
@@ -1439,19 +1343,19 @@ pub fn flows() -> Vec<FlowSpec> {
             "ADB"
         ),
         flow!(
-            "frp_fake_login",
+            "frp_easy_login",
             "Easy Login - FlashPilot DPC",
             "Remove FRP",
             "ADB"
         ),
         flow!(
-            "frp_fake_login_testdpc",
+            "frp_easy_login_testdpc",
             "Easy Login - TestDPC",
             "Remove FRP",
             "ADB"
         ),
         flow!(
-            "frp_fake_login_adp",
+            "frp_easy_login_adp",
             "Easy Login - Device Policy",
             "Remove FRP",
             "ADB"
@@ -2081,16 +1985,71 @@ fn frp_readbacks(
     readbacks
 }
 
+/// Read-only FRP preflight results (see `frp_preflight_from_props`).
+/// Both fields inform the report; neither ever blocks the clear.
+struct FrpPreflight {
+    /// `ro.frp.pst` — the FRP partition path; None when unset/unreadable.
+    frp_pst: Option<String>,
+    /// Knox Guard looks ACTIVE from `ro.boot.kgstate` / `ro.boot.kg_status`.
+    kg_active: bool,
+}
+
+/// True only for unambiguous ACTIVE Knox Guard readings. Unset/unknown
+/// values count as not active — the KG warning is additive and must not nag
+/// every ordinary FRP run on a device that simply does not report the props.
+fn kg_state_active(kgstate: &str, kg_status: &str) -> bool {
+    let is_active = |v: &str| {
+        let t = v.trim().to_ascii_lowercase();
+        t == "active" || t == "1"
+    };
+    is_active(kgstate) || is_active(kg_status)
+}
+
+/// Pure preflight builder so fixtures can stand in for getprop output in
+/// tests. An unreadable prop only means "not reported" — never an error.
+fn frp_preflight_from_props<F>(mut prop: F) -> FrpPreflight
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    let frp_pst = prop("ro.frp.pst")
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+    let kgstate = prop("ro.boot.kgstate").unwrap_or_default();
+    let kg_status = prop("ro.boot.kg_status").unwrap_or_default();
+    FrpPreflight {
+        frp_pst,
+        kg_active: kg_state_active(&kgstate, &kg_status),
+    }
+}
+
+/// Live preflight for a connected ADB device, run BEFORE any write so the
+/// report can state the starting condition honestly.
+fn frp_preflight(serial: &str) -> FrpPreflight {
+    frp_preflight_from_props(|name| {
+        adb_shell_text(serial, 8_000, &format!("getprop {name}"))
+            .ok()
+            .map(|v| v.trim().to_string())
+    })
+}
+
+/// KG preflight warning: a Knox-Guard-locked unit can re-lock after the
+/// wizard flags clear, so the KG removal path comes first. Warning only —
+/// the FRP clear itself is never blocked by it.
+const KG_RELOCK_WARNING: &str = "  WARNING: Knox Guard appears ACTIVE - the wizard flags may clear but Knox Guard can re-lock at reboot. Run the KG removal path first (Read Device Info > 'KG state check', then the Remove MDM / KG flows) and re-run this FRP clear afterwards.";
+
 /// Print the honest outcome of an ADB FRP attempt and return the flow result.
 ///
 /// Shared by `adb_frp` and `moto_frp_adb`: both clear FRP by the same flags,
-/// so both decide success the same way and word it the same way.
+/// so both decide success the same way and word it the same way. `preflight`
+/// is `Some` only for Samsung runs (see `frp_preflight`); the Moto path passes
+/// `None` and its report is unchanged.
 fn frp_report(
     out: &mut Vec<String>,
     required_failed: &[&str],
     optional_skipped: &[&str],
     readbacks: &[(&'static str, Option<String>, &'static str)],
     reboot_hint: &str,
+    preflight: Option<&FrpPreflight>,
 ) -> Result<()> {
     match frp_clear_verdict(required_failed, readbacks) {
         Ok(()) => {
@@ -2103,6 +2062,15 @@ fn frp_report(
                 "Done. Verified on the phone: {}.",
                 confirmed.join(", ")
             ));
+            if let Some(pf) = preflight {
+                match &pf.frp_pst {
+                    Some(pst) => out.push(format!("  FRP partition (ro.frp.pst): {pst}")),
+                    None => out.push(
+                        "  Note: FRP partition marker not reported (ro.frp.pst unset/unreadable)."
+                            .to_string(),
+                    ),
+                }
+            }
             if !optional_skipped.is_empty() {
                 out.push(format!(
                     "  Note: {} optional clean-up step(s) skipped ({}). \
@@ -2110,6 +2078,11 @@ fn frp_report(
                     optional_skipped.len(),
                     optional_skipped.join(", ")
                 ));
+            }
+            if let Some(pf) = preflight {
+                if pf.kg_active {
+                    out.push(KG_RELOCK_WARNING.to_string());
+                }
             }
             out.push(reboot_hint.to_string());
             Ok(())
@@ -2126,6 +2099,11 @@ fn frp_report(
                 "  Re-run once the phone is authorized and unlocked; nothing was lost."
                     .to_string(),
             );
+            if let Some(pf) = preflight {
+                if pf.kg_active {
+                    out.push(KG_RELOCK_WARNING.to_string());
+                }
+            }
             Err(BridgeError::Io(format!(
                 "ADB FRP did not take effect: {reason}"
             )))
@@ -2139,6 +2117,9 @@ pub fn flow_adb_frp(serial_want: &str, out: &mut Vec<String>) -> Result<()> {
     out.push("PHONE: USB debugging must be on and this PC authorized".to_string());
     out.push("  (plug in, tap 'Always allow' on the 'Allow USB debugging' dialog).".to_string());
     let serial = wait_authorized_adb_result(serial_want, Duration::from_secs(30), out)?;
+    // Read-only preflight BEFORE any write: the FRP partition marker and the
+    // Knox Guard state. Both inform the report; neither blocks the clear.
+    let preflight = frp_preflight(&serial);
     out.push("  Writing the flags that gate FRP ...".to_string());
 
     let mut required_failed: Vec<&str> = Vec::new();
@@ -2163,6 +2144,7 @@ pub fn flow_adb_frp(serial_want: &str, out: &mut Vec<String>) -> Result<()> {
         optional_skipped.as_slice(),
         readbacks.as_slice(),
         "Reboot the phone (adb reboot) - it should go straight to the launcher.",
+        Some(&preflight),
     )
 }
 
@@ -2431,7 +2413,7 @@ pub fn flow_repair_settings(serial_want: &str, out: &mut Vec<String>) -> Result<
 // Fastboot / moto flows — the native fastboot transport (fastboot::run_command)
 // with a target-pinned `vid:pid@bus:addr` (never first-match; the multi-device
 // rule). The unlock code comes in explicitly via flow-run --code — no hidden
-// env, no fake automation: the code is per-device and server-issued.
+// env, no simulated automation: the code is per-device and server-issued.
 // ---------------------------------------------------------------------------
 
 /// Wait for a fastboot device; returns the pinned target
@@ -3020,7 +3002,8 @@ pub fn flow_reboot_download(serial_want: &str, out: &mut Vec<String>) -> Result<
             "power off the phone",
             "hold Volume Down + Home + Power (or Volume Down + Power)",
             "release on the 'Downloading...' warning",
-            "press Volume Up to continue -> download mode (04e8:685d)",
+            "HOLD Volume Up until the blue 'Downloading...' screen appears (a long press on recent models) -> download mode (04e8:685d)",
+            "Knox Guard / MDM-locked units may show an extra lock screen before Download mode completes",
         ],
         out,
     )
@@ -3315,17 +3298,26 @@ fn battery_volts(raw: f64) -> Option<f64> {
     (1.5..=6.0).contains(&v).then_some(v)
 }
 
-/// `current_now` is microamps on Android; return magnitude in mA.
-fn battery_milliamps(raw: f64) -> f64 {
-    // `current_now` is microamps on Android, but a few kernels already report
-    // milliamps. 10 A is beyond any phone battery, so anything above that is
-    // certainly microamps - 64 mA arrives as 64_000 and must not be read as
-    // 64 A.
-    if raw.abs() > 10_000.0 {
-        raw.abs() / 1000.0
+/// Infer the current unit across a run of samples and return magnitudes in
+/// mA. Android's power_supply class reports `current_now` in microamps, but
+/// some kernels already report milliamps. A single value is ambiguous (5 mA
+/// idle arrives as 5,000 in µA or 5 in mA), so when a run has several samples
+/// decide from the largest magnitude: a phone battery never draws >20 A, so
+/// any reading above 20,000 must be microamps.
+fn battery_current_scale(raws: &[f64]) -> f64 {
+    let max = raws.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+    if max > 20_000.0 {
+        1.0 / 1000.0
     } else {
-        raw.abs()
+        1.0
     }
+}
+
+/// Returns magnitudes in mA using the run-wide current unit scale.
+#[cfg(test)]
+fn battery_currents_milliamps(raws: &[f64]) -> Vec<f64> {
+    let scale = battery_current_scale(raws);
+    raws.iter().map(|v| v.abs() * scale).collect()
 }
 
 /// `charge_full*` is microamp-hours on Android; return mAh.
@@ -3347,29 +3339,577 @@ fn battery_median(mut v: Vec<f64>) -> Option<f64> {
     Some(v[v.len() / 2])
 }
 
+/// Resistance estimate from a measured voltage sag (mV) and the measured
+/// battery-current change between idle and load (mA, sign-agnostic). Trusted
+/// only when the stress actually dropped the voltage AND moved the current by
+/// >=100 mA — otherwise the USB charger held the rail steady (or the gauge is
+/// unreadable) and any number would be a guess. mV / mA * 1000 == mOhm.
+fn battery_resistance_mohm(sag_mv: f64, delta_ma: f64) -> Option<f64> {
+    (sag_mv > 0.0 && delta_ma >= 100.0).then(|| sag_mv / delta_ma * 1000.0)
+}
+
 fn battery_tier(health: Option<f64>) -> &'static str {
     match health {
         Some(h) if h >= 90.0 => "Excellent - battery is healthy",
-        Some(h) if h >= 80.0 => "Good - normal capacity for its age",
-        Some(h) if h >= 70.0 => "Fair - degrading, monitor runtime",
-        Some(h) if h >= 50.0 => "Poor - significant capacity loss, plan a replacement",
-        Some(_) => "Critical - replace the battery",
+        Some(h) if h >= 85.0 => "Good - battery is healthy",
+        Some(h) if h >= 70.0 => "Aging - monitor runtime, plan a replacement",
+        Some(_) => "Weak - replace the battery",
         None => "not estimable from the fuel gauge",
     }
 }
 
+/// BatteryService (`dumpsys battery`) fields that carry wear evidence the
+/// fuel-gauge sysfs often does not expose.
+#[derive(Debug, Default, PartialEq)]
+struct DumpsysBattery {
+    /// `mSavedBatteryAsoc` — state-of-health estimate in percent (0-100).
+    asoc: Option<f64>,
+    /// `mSavedBatteryUsage` — cumulative usage counter (not exactly cycles).
+    usage: Option<f64>,
+    /// `health:` — BatteryService health code (2 = good).
+    health_code: Option<u32>,
+    /// `cycle count` / `cycle_count`.
+    cycle_count: Option<f64>,
+    /// `charge counter` in µAh.
+    charge_counter_uah: Option<f64>,
+    /// `voltage:` in mV (fallback when sysfs is missing).
+    voltage_mv: Option<f64>,
+    /// `temperature:` in tenths of °C.
+    temp_tenths_c: Option<f64>,
+    /// `level:` in percent.
+    level: Option<f64>,
+    /// `status:` BatteryManager code (2 charging, 3 discharging, 4 not
+    /// charging, 5 full).
+    status_code: Option<u32>,
+    /// AC / USB / wireless powered true (charger holds the rail up).
+    any_powered: bool,
+}
+
+/// Parse the fields we need out of `dumpsys battery`. Defensive: unknown
+/// keys, negative sentinels (-1) and non-numeric values are ignored.
+fn parse_dumpsys_battery(text: &str) -> DumpsysBattery {
+    let mut b = DumpsysBattery::default();
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let key = key.trim().to_ascii_lowercase();
+        let value = value.trim();
+        let num = || value.parse::<f64>().ok().filter(|v| *v >= 0.0);
+        match key.as_str() {
+            "msavedbatteryasoc" => b.asoc = num().filter(|v| (1.0..=100.0).contains(v)),
+            "msavedbatteryusage" => b.usage = num(),
+            "health" => {
+                b.health_code = value.parse::<u32>().ok().filter(|v| *v > 0);
+            }
+            "cycle count" | "cycle_count" | "cyclecount" => b.cycle_count = num(),
+            "charge counter" | "charge_counter" => b.charge_counter_uah = num(),
+            "voltage" => b.voltage_mv = num().filter(|v| (1500.0..=6000.0).contains(v)),
+            "temperature" => b.temp_tenths_c = num().filter(|v| (-400.0..=1000.0).contains(v)),
+            "level" => b.level = num().filter(|v| (0.0..=100.0).contains(v)),
+            "status" => {
+                b.status_code = value.parse::<u32>().ok().filter(|v| *v > 0);
+            }
+            "ac powered" | "usb powered" | "wireless powered" => {
+                if value.eq_ignore_ascii_case("true") {
+                    b.any_powered = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    b
+}
+
+/// Human label for the kernel/BatteryService health evidence.
+fn battery_health_label(sysfs: &str, code: Option<u32>) -> String {
+    let from_sysfs = match sysfs {
+        "" | "-" | "N/A" | "Unknown" | "unknown" => None,
+        other => Some(other.to_string()),
+    };
+    if let Some(label) = from_sysfs {
+        return label;
+    }
+    match code {
+        Some(2) => "Good (BatteryService)".to_string(),
+        Some(3) => "Overheat (BatteryService)".to_string(),
+        Some(4) => "Dead (BatteryService)".to_string(),
+        Some(5) => "Over voltage (BatteryService)".to_string(),
+        Some(6) => "Unspecified failure (BatteryService)".to_string(),
+        Some(7) => "Cold (BatteryService)".to_string(),
+        Some(other) => format!("code {other} (BatteryService)"),
+        None => "not reported".to_string(),
+    }
+}
+
+/// Health codes that describe a failed cell (not normal wear). Thermal
+/// conditions (overheat / cold) are handled separately: they are transient
+/// conditions, not proof that the cell is worn out.
+fn battery_health_is_fault(label: &str) -> bool {
+    let l = label.to_ascii_lowercase();
+    l.contains("dead") || l.contains("over voltage") || l.contains("unspecified failure")
+}
+
+/// Health codes that mean the phone is too hot / too cold to grade right now.
+fn battery_health_is_thermal(label: &str) -> bool {
+    let l = label.to_ascii_lowercase();
+    l.contains("overheat") || l.contains("cold")
+}
+
+/// True when the battery status text means a charger is holding the rail up
+/// (so voltage sag cannot be measured). `false` on Discharging even with a
+/// USB cable attached: a heavy load can outrun the USB supply and still give
+/// a valid sag measurement.
+fn battery_status_external_power(status: &str) -> Option<bool> {
+    let s = status.trim().to_ascii_lowercase();
+    if s.is_empty() || s == "-" || s == "unknown" {
+        return None;
+    }
+    if s.contains("discharg") {
+        Some(false)
+    } else if s.contains("charg") || s.contains("full") {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+/// Decide whether external power holds the battery rail up.
+fn battery_rail_held(
+    status_text: &str,
+    dumpsys_status: Option<u32>,
+    any_powered: bool,
+) -> bool {
+    if let Some(v) = battery_status_external_power(status_text) {
+        return v;
+    }
+    match dumpsys_status {
+        // BatteryManager: 2 CHARGING, 4 NOT_CHARGING, 5 FULL
+        Some(2) | Some(4) | Some(5) => true,
+        // BatteryManager: 3 DISCHARGING
+        Some(3) => false,
+        _ => any_powered,
+    }
+}
+
+/// Everything the verdict is allowed to use. Pure so the decision is testable
+/// without a phone.
+struct BatteryEvidence<'a> {
+    /// Capacity health from `charge_full` / `charge_full_design`.
+    health: Option<f64>,
+    /// `mSavedBatteryAsoc` state-of-health estimate.
+    asoc: Option<f64>,
+    cycles: Option<f64>,
+    sag_mv: Option<f64>,
+    r_mohm: Option<f64>,
+    kernel_health: &'a str,
+    load_temp_c: Option<f64>,
+    /// A charger is holding the battery rail up (sag is not meaningful).
+    rail_held: bool,
+    /// A real delta current (>=100 mA) confirmed the resistance reading.
+    load_verified: bool,
+}
+
+/// The one-line verdict the user reads. Deliberately plain: it names the
+/// battery state and the next action, never leaves the reader guessing.
+///
+/// Thresholds (researched 2026-12; sources actually read):
+///   - Capacity health: Battery University BU-808 (`bu-808-how-to-prolong-
+///     lithium-based-batteries`: 300-500 cycles historically, modern
+///     smartphone requirement 800 cycles and more) and BU-902 (`bu-902-how-
+///     to-measure-internal-resistance`: capacity is the leading health
+///     indicator; resistance often stays flat until late life). Grading:
+///     >=85% good/healthy, 70-84% aging, <70% weak/replace.
+///   - Cycle count: modern smartphone cells are rated around 800 cycles to
+///     ~80% capacity (BU-808). >600 watch, >1200 replace.
+///   - Internal resistance: phone-cell chart `batteryswapcabinet.com/
+///     lithium-ion-battery-internal-resistance` gives small pouch cells
+///     50-150 mOhm AC / 100-300 mOhm DC IR healthy and replacement around
+///     >2.5x initial. Sustained DC load-step here includes polarization, so
+///     use conservative >450 mOhm replace, 300-450 mOhm aging, only when the
+///     measured current rise was >=100 mA.
+///   - Voltage sag depends on current (sag = I * R), so only use it with a
+///     verified load: >300 mV weak, 150-300 mV aging.
+///   - Battery temperature: sustained >50 C under load is a heat warning
+///     (not by itself proof of capacity wear).
+fn battery_result(ev: &BatteryEvidence<'_>) -> String {
+    if battery_health_is_thermal(ev.kernel_health) {
+        return format!(
+            "NOT ENOUGH DATA - the battery reports {}; let the phone reach room \
+             temperature and run the report again.",
+            ev.kernel_health
+        );
+    }
+    let fault = battery_health_is_fault(ev.kernel_health);
+    let health = ev.health.or(ev.asoc);
+    let verified = ev.load_verified;
+    let sag = if verified { ev.sag_mv } else { None };
+    let r = if verified { ev.r_mohm } else { None };
+    let weak = health.map(|h| h < 70.0).unwrap_or(false)
+        || ev.cycles.map(|c| c > 1200.0).unwrap_or(false)
+        || r.map(|x| x > 450.0).unwrap_or(false)
+        || sag.map(|s| s > 300.0).unwrap_or(false)
+        || fault;
+    let aging = health.map(|h| (70.0..85.0).contains(&h)).unwrap_or(false)
+        || ev.cycles.map(|c| (600.0..=1200.0).contains(&c)).unwrap_or(false)
+        || r.map(|x| (300.0..=450.0).contains(&x)).unwrap_or(false)
+        || sag.map(|s| (150.0..=300.0).contains(&s)).unwrap_or(false)
+        || ev.load_temp_c.map(|t| t > 50.0).unwrap_or(false);
+
+    let mut facts: Vec<String> = Vec::new();
+    if let Some(h) = health {
+        facts.push(format!("health {h:.0}%"));
+    }
+    if let Some(c) = ev.cycles {
+        facts.push(format!("{c:.0} cycles"));
+    }
+    if let Some(s) = sag {
+        facts.push(format!("{s:.0} mV sag"));
+    }
+    if let Some(x) = r {
+        facts.push(format!("{x:.0} mOhm internal R"));
+    }
+    if let Some(t) = ev.load_temp_c {
+        if t > 50.0 {
+            facts.push(format!("{t:.0} C under load"));
+        }
+    }
+    if fault {
+        facts.push(format!("kernel health: {}", ev.kernel_health));
+    }
+    // A sag was measured but the current change never verified it (USB power
+    // held the rail steady). Skips (low battery / unreadable voltage) leave
+    // sag as None and get no fact here.
+    if ev.rail_held && ev.sag_mv.is_some() && !verified {
+        facts.push("sag unverified on USB power".to_string());
+    }
+    let detail = if facts.is_empty() {
+        "no wear evidence could be read".to_string()
+    } else {
+        facts.join(", ")
+    };
+
+    if weak {
+        return format!(
+            "BATTERY IS WEAK - REPLACE THIS BATTERY ({detail})."
+        );
+    }
+    if aging {
+        return format!(
+            "BATTERY IS AGING - still usable, but plan a replacement ({detail})."
+        );
+    }
+    if health.is_some() || verified {
+        return format!("BATTERY IS GOOD - healthy, no replacement needed ({detail}).");
+    }
+    if ev.rail_held {
+        return "NOT ENOUGH DATA - no capacity health is exposed and the load test gave \
+                no verified sag on USB power. Try a weaker USB port (USB 2.0, ~500 mA), \
+                or enable Wireless debugging and unplug the cable, then run again."
+            .to_string();
+    }
+    "NOT ENOUGH DATA - the gauge exposes no capacity wear and the load test could \
+     not confirm a >=100 mA battery-current change (charge level may be below the \
+     20% safety floor). Charge above 20% and run again."
+        .to_string()
+}
+
+const BATTERY_GAUGE: &str = "/sys/class/power_supply/battery";
+const BATTERY_NODES: &[&str] = &[
+    "voltage_now",
+    "current_now",
+    "temp",
+    "capacity",
+    "status",
+    "health",
+    "cycle_count",
+    "charge_full",
+    "charge_full_design",
+    "charge_counter",
+    "technology",
+    "present",
+    "online",
+];
+
+/// One round-trip per sample: every node we need as `name=value` lines.
+fn battery_snapshot(serial: &str) -> Vec<(String, String)> {
+    let mut cmd = String::from("for n in");
+    for n in BATTERY_NODES {
+        cmd.push(' ');
+        cmd.push_str(n);
+    }
+    cmd.push_str("; do printf '%s=%s\\n' \"$n\" \"$(cat ");
+    cmd.push_str(BATTERY_GAUGE);
+    cmd.push_str("/$n 2>/dev/null)\"; done");
+    match adb_shell_text(serial, 8_000, &cmd) {
+        Ok(text) => text
+            .lines()
+            .filter_map(|l| {
+                let (k, v) = l.split_once('=')?;
+                Some((k.trim().to_string(), v.trim().to_string()))
+            })
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn battery_field<'a>(snap: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    snap.iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.as_str())
+        .filter(|v| !v.is_empty() && *v != "N/A")
+}
+
+fn battery_num(snap: &[(String, String)], key: &str) -> Option<f64> {
+    battery_field(snap, key).and_then(|v| v.trim().parse::<f64>().ok())
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct LoadProbe {
+    sag_mv: Option<f64>,
+    r_mohm: Option<f64>,
+    load_verified: bool,
+    peak_temp_c: Option<f64>,
+}
+
+/// Run the automatic battery load test: save/restore brightness, start six
+/// bounded CPU burn workers, sample voltage/current/temperature for ~12 s,
+/// then kill the workers and restore the display. The workers self-terminate
+/// after 15 s even if cleanup cannot reach the device.
+fn battery_load_probe(serial: &str, out: &mut Vec<String>) -> LoadProbe {
+    let mut result = LoadProbe::default();
+
+    // Idle baseline (median of a short quiet window).
+    let mut idle_vs: Vec<f64> = Vec::new();
+    let mut idle_is: Vec<f64> = Vec::new();
+    for _ in 0..6 {
+        let s = battery_snapshot(serial);
+        if let Some(v) = battery_num(&s, "voltage_now").and_then(battery_volts) {
+            idle_vs.push(v);
+        }
+        if let Some(i) = battery_num(&s, "current_now") {
+            idle_is.push(i);
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+    let base_v = battery_median(idle_vs);
+
+    // Remember the user's display settings so the stress cannot leave them
+    // pinned at full brightness / manual mode.
+    let orig_mode = adb_shell_text(serial, 8_000, "settings get system screen_brightness_mode")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| s == "0" || s == "1");
+    let orig_brightness = adb_shell_text(serial, 8_000, "settings get system screen_brightness")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()));
+
+    out.push("   stressing CPU + screen for ~12 s (display settings restored after)...".to_string());
+    let _ = adb_shell_text(serial, 8_000, "settings put system screen_brightness_mode 0");
+    let _ = adb_shell_text(serial, 8_000, "settings put system screen_brightness 255");
+
+    // CPU burn: a short-lived shell loop per worker, bounded by wall clock so
+    // even a lost cleanup cannot leave the phone hot/busy forever. The script
+    // also restores the display itself after the burn window, so a killed or
+    // disconnected host (cable yanked, STOP pressed) still leaves the phone
+    // with the user's original brightness — the workers are the fallback, not
+    // the host.
+    const STRESS_SCRIPT: &str = "/data/local/tmp/flashpilot_batt_stress.sh";
+    const STRESS_PIDS: &str = "/data/local/tmp/flashpilot_batt_stress.pids";
+    let restore_mode = match &orig_mode {
+        Some(m) => format!("settings put system screen_brightness_mode {m}"),
+        None => "settings delete system screen_brightness_mode".to_string(),
+    };
+    let restore_bright = match &orig_brightness {
+        Some(b) => format!("settings put system screen_brightness {b}"),
+        None => "settings delete system screen_brightness".to_string(),
+    };
+    let script_body = format!(
+        "end=$(($(date +%s)+15)); i=0; while [ $(date +%s) -lt $end ]; do \
+         while [ $i -lt 200000 ]; do i=$((i+1)); done; i=0; done; \
+         {restore_bright}; {restore_mode}; rm -f {STRESS_PIDS} {STRESS_SCRIPT}"
+    );
+    let _ = adb_shell_text(
+        serial,
+        8_000,
+        &format!("printf '%s\\n' '{script_body}' > {STRESS_SCRIPT}"),
+    );
+    let launch = format!(
+        "rm -f {STRESS_PIDS}; for i in 1 2 3 4 5 6; do nohup sh {STRESS_SCRIPT} >/dev/null 2>&1 </dev/null & echo $! >> {STRESS_PIDS}; done; echo ok"
+    );
+    let _ = adb_shell_text(serial, 8_000, &launch);
+
+    let mut samples: Vec<(Option<f64>, Option<f64>, Option<f64>)> = Vec::new();
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(12) {
+        let s = battery_snapshot(serial);
+        samples.push((
+            battery_num(&s, "voltage_now").and_then(battery_volts),
+            battery_num(&s, "current_now"),
+            battery_num(&s, "temp").map(|t| t / 10.0),
+        ));
+        thread::sleep(Duration::from_millis(250));
+    }
+
+    // Stop the CPU workers and restore the display before reporting.
+    let cleanup = format!(
+        "for p in $(cat {STRESS_PIDS} 2>/dev/null); do kill $p 2>/dev/null; done; rm -f {STRESS_PIDS} {STRESS_SCRIPT}; true"
+    );
+    let _ = adb_shell_text(serial, 8_000, &cleanup);
+    match orig_brightness {
+        Some(b) => {
+            let _ = adb_shell_text(
+                serial,
+                8_000,
+                &format!("settings put system screen_brightness {b}"),
+            );
+        }
+        None => {
+            let _ = adb_shell_text(serial, 8_000, "settings delete system screen_brightness");
+        }
+    }
+    match orig_mode {
+        Some(m) => {
+            let _ = adb_shell_text(
+                serial,
+                8_000,
+                &format!("settings put system screen_brightness_mode {m}"),
+            );
+        }
+        None => {
+            let _ = adb_shell_text(
+                serial,
+                8_000,
+                "settings delete system screen_brightness_mode",
+            );
+        }
+    }
+
+    // Settled part of the load window (skip the first ~2 s ramp).
+    let skip_n = samples.len().min(8);
+    let settled_vs: Vec<f64> = samples
+        .iter()
+        .skip(skip_n)
+        .filter_map(|s| s.0)
+        .collect();
+    let all_vs: Vec<f64> = samples.iter().filter_map(|s| s.0).collect();
+    let load_v = battery_median(settled_vs.clone()).or_else(|| battery_median(all_vs));
+
+    // Detect the current unit once across the whole run so a low idle value
+    // (e.g. 5 mA as 5,000 µA) is not mistaken for 5 A on its own.
+    let mut all_raw_is = idle_is.clone();
+    for s in &samples {
+        if let Some(i) = s.1 {
+            all_raw_is.push(i);
+        }
+    }
+    let scale = battery_current_scale(&all_raw_is);
+    // SIGNED medians: the sign is the gauge's own charge/discharge direction,
+    // and the CHANGE between idle and load is what proves the stress reached
+    // the battery. Magnitudes would miss the common USB case where charging
+    // current (+) collapses or flips negative under load — exactly the
+    // transition that makes a sag measurement valid while still plugged in.
+    let idle_ma = battery_median(idle_is.iter().map(|v| v * scale).collect::<Vec<_>>());
+    let load_ma = battery_median(
+        samples
+            .iter()
+            .skip(skip_n)
+            .filter_map(|s| s.1)
+            .map(|v| v * scale)
+            .collect::<Vec<_>>(),
+    );
+    let peak_temp = samples
+        .iter()
+        .skip(skip_n)
+        .filter_map(|s| s.2)
+        .fold(f64::NEG_INFINITY, f64::max);
+    if peak_temp.is_finite() {
+        result.peak_temp_c = Some(peak_temp);
+    }
+
+    let volt_samples = samples.iter().filter(|s| s.0.is_some()).count();
+    let curr_samples = samples.iter().filter(|s| s.1.is_some()).count();
+    out.push(format!(
+        "   Samples             : {volt_samples} voltage, {curr_samples} current"
+    ));
+    match (base_v, load_v) {
+        (Some(b), Some(l)) => {
+            let sag = (b - l) * 1000.0;
+            result.sag_mv = Some(sag);
+            out.push(format!("   Idle / under load   : {b:.3} V  ->  {l:.3} V"));
+            out.push(format!("   Voltage sag         : {sag:.0} mV"));
+            if let (Some(im), Some(lm)) = (idle_ma, load_ma) {
+                // Sign-agnostic current change: charging +450 mA collapsing to
+                // -850 mA under load is a 1300 mA change, not a 400 mA one.
+                let delta = (lm - im).abs();
+                out.push(format!(
+                    "   Battery current     : {:.0} mA idle -> {:.0} mA load  (change {delta:.0} mA)",
+                    im.abs(),
+                    lm.abs()
+                ));
+                match battery_resistance_mohm(sag, delta) {
+                    Some(r) => {
+                        result.r_mohm = Some(r);
+                        result.load_verified = true;
+                        out.push(format!(
+                            "   Est. internal R     : {r:.0} mOhm  (verified >=100 mA current change)"
+                        ));
+                    }
+                    None => {
+                        out.push(
+                            "   [warn] no trustworthy resistance: the stress needs a voltage \
+                             drop AND a >=100 mA battery-current change (USB power can hold \
+                             the rail steady and mask the sag) - the sag above is shown for \
+                             information only and is not a verdict"
+                                .to_string(),
+                        );
+                    }
+                }
+            } else {
+                out.push(
+                    "   [warn] current_now was unreadable during the stress - voltage sag is \
+                     shown for information but no resistance estimate is trusted"
+                        .to_string(),
+                );
+            }
+            if let Some(t) = result.peak_temp_c {
+                out.push(format!("   Temp under load     : {t:.1} C"));
+            }
+        }
+        _ => out.push("   [error] load test: no usable voltage samples".to_string()),
+    }
+    result
+}
+
 /// `battery_health` — ADB battery diagnostics: reads the fuel-gauge sysfs,
 /// runs an automatic load test (CPU stress + voltage sampling) and prints a
-/// truthful verdict (Excellent/Good/Fair/Poor/Critical incl. replace advice).
+/// truthful verdict (good / aging / weak-replace / not enough data).
 ///
 /// Two independent evidences:
-///   * capacity  — `charge_full` vs `charge_full_design` (health %). A gauge
-///     that reports full == design is not exposing degradation, so the
-///     health is reported as "not estimable" rather than a fake 100%.
+///   * capacity  — `charge_full` vs `charge_full_design` (health %), with
+///     BatteryService `mSavedBatteryAsoc` as fallback. A gauge that reports
+///     full == design is not exposing degradation, so the health is reported
+///     as "not estimable" rather than a fabricated 100%.
 ///   * behaviour — voltage sag and internal resistance measured under load.
-///     That needs the phone unplugged: while charging, the charger holds the
-///     rail up and the sag reads ~0, which would look like a new battery.
+///     ADB needs USB and USB powers the phone, so the stress runs regardless
+///     of charge status and is judged by the measured battery-current change:
+///     deltaV / deltaI is only trusted when the current moved >=100 mA.
 pub fn flow_battery_health(serial_want: &str, out: &mut Vec<String>) -> Result<()> {
+    battery_health_impl(serial_want, out, false)
+}
+
+/// `battery_load_test` — same accurate load measurement, used by the General
+/// > Battery > "Start Load Test" button.
+pub fn flow_battery_load_test(serial_want: &str, out: &mut Vec<String>) -> Result<()> {
+    battery_health_impl(serial_want, out, true)
+}
+
+fn battery_health_impl(
+    serial_want: &str,
+    out: &mut Vec<String>,
+    load_only: bool,
+) -> Result<()> {
     let serial = wait_authorized_adb(serial_want, Duration::from_secs(30), out)
         .ok_or_else(|| {
             BridgeError::DeviceState(crate::error::DeviceStateError::WrongMode {
@@ -3378,72 +3918,31 @@ pub fn flow_battery_health(serial_want: &str, out: &mut Vec<String>) -> Result<(
             })
         })?;
 
-    const GAUGE: &str = "/sys/class/power_supply/battery";
-    const NODES: &[&str] = &[
-        "voltage_now",
-        "current_now",
-        "temp",
-        "capacity",
-        "status",
-        "health",
-        "cycle_count",
-        "charge_full",
-        "charge_full_design",
-        "charge_counter",
-        "technology",
-        "present",
-        "online",
-    ];
-
-    /// One round-trip per sample: every node we need as `name=value` lines.
-    fn snapshot(serial: &str) -> Vec<(String, String)> {
-        let mut cmd = String::from("for n in");
-        for n in NODES {
-            cmd.push(' ');
-            cmd.push_str(n);
-        }
-        cmd.push_str("; do printf '%s=%s\\n' \"$n\" \"$(cat ");
-        cmd.push_str(GAUGE);
-        cmd.push_str("/$n 2>/dev/null)\"; done");
-        match adb_shell_text(serial, 8_000, &cmd) {
-            Ok(text) => text
-                .lines()
-                .filter_map(|l| {
-                    let (k, v) = l.split_once('=')?;
-                    Some((k.trim().to_string(), v.trim().to_string()))
-                })
-                .collect(),
-            Err(_) => Vec::new(),
-        }
+    if load_only {
+        out.push("BATTERY LOAD TEST (over ADB)".to_string());
+    } else {
+        out.push("BATTERY HEALTH (over ADB)".to_string());
     }
-
-    fn field<'a>(snap: &'a [(String, String)], key: &str) -> Option<&'a str> {
-        snap.iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| v.as_str())
-            .filter(|v| !v.is_empty() && *v != "N/A")
-    }
-
-    fn num(snap: &[(String, String)], key: &str) -> Option<f64> {
-        field(snap, key).and_then(|v| v.trim().parse::<f64>().ok())
-    }
-
-    out.push("BATTERY HEALTH (over ADB)".to_string());
     out.push(String::new());
 
     // -- snapshot ---------------------------------------------------------
-    let snap = snapshot(&serial);
+    let snap = battery_snapshot(&serial);
     if snap.is_empty() {
         out.push(format!(
-            "[error] no fuel-gauge data: {GAUGE} is not readable on this device"
+            "[error] no fuel-gauge data: {BATTERY_GAUGE} is not readable on this device"
         ));
         return Ok(());
     }
 
+    // BatteryService carries wear evidence the sysfs often omits.
+    let dumpsys_text = adb::shell_cli(&serial, 15_000, &["dumpsys battery".to_string()])
+        .unwrap_or_default();
+    let dumpsys = parse_dumpsys_battery(&dumpsys_text);
+
     out.push("--- Fuel gauge ---".to_string());
-    let health = match (
-        num(&snap, "charge_full").map(battery_milliamp_hours),
-        num(&snap, "charge_full_design").map(battery_milliamp_hours),
+    let gauge_health = match (
+        battery_num(&snap, "charge_full").map(battery_milliamp_hours),
+        battery_num(&snap, "charge_full_design").map(battery_milliamp_hours),
     ) {
         (Some(full), Some(design)) if design > 0.0 => {
             out.push(format!(
@@ -3452,7 +3951,7 @@ pub fn flow_battery_health(serial_want: &str, out: &mut Vec<String>) -> Result<(
             let pct = full / design * 100.0;
             // Only a ratio strictly below 100% is evidence of degradation; a
             // gauge reporting full == design is not exposing it at all.
-            if pct < 99.5 && pct > 30.0 {
+            if pct > 1.0 && pct < 99.5 {
                 Some(pct)
             } else {
                 out.push(
@@ -3473,36 +3972,92 @@ pub fn flow_battery_health(serial_want: &str, out: &mut Vec<String>) -> Result<(
         }
     };
 
-    if let Some(h) = health {
+    // Capacity health: sysfs gauge ratio first, then BatteryService ASOC.
+    let asoc = dumpsys.asoc;
+    let health = gauge_health.or(asoc);
+    if let Some(h) = gauge_health {
         out.push(format!(
             "   Capacity health      : {:.0}%  ({})",
             h.round(),
             battery_tier(Some(h))
         ));
+    } else if let Some(h) = asoc {
+        out.push(format!(
+            "   Capacity health      : {:.0}%  ({}; from BatteryService doze ASOC)",
+            h.round(),
+            battery_tier(Some(h))
+        ));
+    }
+    if let Some(u) = dumpsys.usage {
+        out.push(format!("   Battery usage        : {u:.0}  (BatteryService)"));
+    }
+    if let Some(c) = dumpsys.charge_counter_uah {
+        out.push(format!(
+            "   Charge counter       : {:.0} mAh  (BatteryService)",
+            battery_milliamp_hours(c)
+        ));
     }
 
-    let level = num(&snap, "capacity");
-    let kernel_health = field(&snap, "health").unwrap_or("-").to_string();
-    let cycles = num(&snap, "cycle_count");
-    let technology = field(&snap, "technology").unwrap_or("-").to_string();
-    let status = field(&snap, "status").unwrap_or("-").to_string();
-    let online = num(&snap, "online").unwrap_or(0.0) > 0.5;
-    let charging = online
-        || matches!(status.as_str(), "Charging" | "Full" | "Not charging");
-    let idle_v = num(&snap, "voltage_now").and_then(battery_volts);
-    let idle_ma = num(&snap, "current_now").map(battery_milliamps);
-    let idle_temp = num(&snap, "temp").map(|t| t / 10.0);
+    let sysfs_status = battery_field(&snap, "status").unwrap_or("");
+    let status = if sysfs_status.is_empty() || sysfs_status == "N/A" {
+        dumpsys
+            .status_code
+            .map(|c| match c {
+                2 => "Charging",
+                3 => "Discharging",
+                4 => "Not charging",
+                5 => "Full",
+                _ => "Unknown",
+            })
+            .unwrap_or("-")
+            .to_string()
+    } else {
+        sysfs_status.to_string()
+    };
+    let rail_held = battery_rail_held(sysfs_status, dumpsys.status_code, dumpsys.any_powered);
+    let level = battery_num(&snap, "capacity").or(dumpsys.level);
+    let kernel_health = battery_health_label(
+        battery_field(&snap, "health").unwrap_or("-"),
+        dumpsys.health_code,
+    );
+    let cycles = battery_num(&snap, "cycle_count").or(dumpsys.cycle_count);
+    let technology = battery_field(&snap, "technology").unwrap_or("-").to_string();
+    let idle_v = battery_num(&snap, "voltage_now")
+        .and_then(battery_volts)
+        .or_else(|| {
+            dumpsys
+                .voltage_mv
+                .map(|mv| mv / 1000.0)
+                .filter(|v| (1.5..=6.0).contains(v))
+        });
+    let idle_temp = battery_num(&snap, "temp")
+        .map(|t| t / 10.0)
+        .or_else(|| dumpsys.temp_tenths_c.map(|t| t / 10.0));
 
-    out.push(format!("   Charge level        : {}", level.map(|l| format!("{l:.0}%")).unwrap_or_else(|| "n/a".into())));
-    out.push(format!("   Status              : {status}{}", if charging { " (on power)" } else { "" }));
+    out.push(format!(
+        "   Charge level        : {}",
+        level
+            .map(|l| format!("{l:.0}%"))
+            .unwrap_or_else(|| "n/a".into())
+    ));
+    out.push(format!(
+        "   Status              : {status}{}",
+        if rail_held { " (external power / charging)" } else { "" }
+    ));
     out.push(format!("   Kernel health       : {kernel_health}"));
-    out.push(format!("   Cycle count         : {}", cycles.map(|c| format!("{c:.0}")).unwrap_or_else(|| "not exposed".into())));
+    out.push(format!(
+        "   Cycle count         : {}",
+        cycles
+            .map(|c| format!("{c:.0}"))
+            .unwrap_or_else(|| "not exposed".into())
+    ));
     out.push(format!("   Technology          : {technology}"));
     if let Some(v) = idle_v {
         out.push(format!(
-            "   Idle voltage        : {v:.3} V  {:.0} mA  {:.1} C",
-            idle_ma.unwrap_or(0.0),
-            idle_temp.unwrap_or(0.0)
+            "   Idle voltage        : {v:.3} V  {}",
+            idle_temp
+                .map(|t| format!("{t:.1} C"))
+                .unwrap_or_else(|| "temp n/a".into())
         ));
     }
     out.push(String::new());
@@ -3511,13 +4066,15 @@ pub fn flow_battery_health(serial_want: &str, out: &mut Vec<String>) -> Result<(
     out.push("--- Load test (automatic) ---".to_string());
     let mut sag_mv: Option<f64> = None;
     let mut r_mohm: Option<f64> = None;
+    let mut load_verified = false;
+    let mut load_temp_c: Option<f64> = None;
 
-    let skip = if charging {
-        Some(
-            "skipped: the phone is on a charger, and a powered rail hides the voltage sag - \
-             unplug it and run again for the resistance reading",
-        )
-    } else if level.map(|l| l < 20.0).unwrap_or(false) {
+    // ADB needs USB and USB always powers the phone, so "charging" cannot
+    // disqualify the test: run the stress anyway and judge by the measured
+    // battery-current change (a PC port is weak; the stress usually outruns
+    // it and the charging current collapses, which is a valid measurement).
+    // Only skip when stressing would be unsafe or pointless.
+    let skip = if level.map(|l| l < 20.0).unwrap_or(false) {
         Some("skipped: charge level is below 20%, too low to stress safely")
     } else if idle_v.is_none() {
         Some("skipped: voltage_now is unreadable on this device")
@@ -3528,167 +4085,70 @@ pub fn flow_battery_health(serial_want: &str, out: &mut Vec<String>) -> Result<(
     if let Some(reason) = skip {
         out.push(format!("   {reason}"));
     } else {
-        // Idle baseline (median of a short quiet window).
-        let mut idle_samples = Vec::new();
-        for _ in 0..6 {
-            if let Some(v) = num(&snapshot(&serial), "voltage_now").and_then(battery_volts) {
-                idle_samples.push(v);
-            }
-            thread::sleep(Duration::from_millis(250));
-        }
-        let base_v = battery_median(idle_samples).or(idle_v);
-
-        // Remember the user's brightness so the stress cannot leave it pinned.
-        let orig_brightness = adb_shell_text(&serial, 8_000, "settings get system screen_brightness")
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| s.chars().all(|c| c.is_ascii_digit()) && !s.is_empty());
-
-        out.push("   stressing CPU + screen for ~12 s (brightness will be restored)...".to_string());
-        let _ = adb_shell_text(&serial, 8_000, "settings put system screen_brightness 255");
-        let _ = adb_shell_text(
-            &serial,
-            8_000,
-            "for i in 1 2 3 4 5 6 7 8; do nohup yes >/dev/null 2>&1 </dev/null & done; echo ok",
-        );
-
-        let mut voltages: Vec<f64> = Vec::new();
-        let mut currents: Vec<f64> = Vec::new();
-        let mut temps: Vec<f64> = Vec::new();
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(12) {
-            let s = snapshot(&serial);
-            if let Some(v) = num(&s, "voltage_now").and_then(battery_volts) {
-                voltages.push(v);
-            }
-            if let Some(i) = num(&s, "current_now") {
-                currents.push(battery_milliamps(i));
-            }
-            if let Some(t) = num(&s, "temp") {
-                temps.push(t / 10.0);
-            }
-            thread::sleep(Duration::from_millis(250));
-        }
-
-        // Stop the stress first, then restore the display.
-        let _ = adb_shell_text(&serial, 8_000, "pkill yes; true");
-        match orig_brightness {
-            Some(b) => {
-                let _ = adb_shell_text(
-                    &serial,
-                    8_000,
-                    &format!("settings put system screen_brightness {b}"),
-                );
-            }
-            None => {
-                let _ = adb_shell_text(&serial, 8_000, "settings delete system screen_brightness");
-            }
-        }
-
-        // Settled part of the load window (skip the first 2 s ramp).
-        let settled: Vec<f64> = voltages.iter().skip(voltages.len().min(4)).cloned().collect();
-        let load_v = battery_median(settled).or_else(|| battery_median(voltages.clone()));
-        let load_ma = battery_median(currents.clone()).unwrap_or(0.0);
-        let load_temp = temps.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-
-        out.push(format!("   Samples             : {} voltage, {} current", voltages.len(), currents.len()));
-
-        match (base_v, load_v) {
-            (Some(b), Some(l)) => {
-                let sag = (b - l) * 1000.0;
-                out.push(format!("   Idle / under load   : {b:.3} V  ->  {l:.3} V"));
-                out.push(format!("   Voltage sag         : {:.0} mV", sag));
-                if load_ma >= 150.0 {
-                    // mV / mA == ohm
-                    let r = sag / load_ma * 1000.0;
-                    out.push(format!(
-                        "   Load current        : {:.0} mA   (idle {:.0} mA)",
-                        load_ma,
-                        idle_ma.unwrap_or(0.0)
-                    ));
-                    out.push(format!("   Est. internal R     : {r:.0} mOhm"));
-                    sag_mv = Some(sag);
-                    r_mohm = Some(r);
-                } else {
-                    out.push(
-                        "   [warn] the CPU stress did not draw measurable current (under \
-                         150 mA) - no resistance estimate is trustworthy on this device"
-                            .to_string(),
-                    );
-                    sag_mv = Some(sag);
-                }
-                if load_temp.is_finite() {
-                    out.push(format!("   Temp under load     : {load_temp:.1} C"));
-                }
-            }
-            _ => {
-                out.push("   [error] load test: no usable voltage samples".to_string());
-            }
-        }
+        let probe = battery_load_probe(&serial, out);
+        sag_mv = probe.sag_mv;
+        r_mohm = probe.r_mohm;
+        load_verified = probe.load_verified;
+        load_temp_c = probe.peak_temp_c;
     }
     out.push(String::new());
 
     // -- verdict ----------------------------------------------------------
-    let replace = health.map(|h| h < 70.0).unwrap_or(false)
-        || sag_mv.map(|s| s > 250.0).unwrap_or(false)
-        || r_mohm.map(|r| r > 250.0).unwrap_or(false)
-        || cycles.map(|c| c > 800.0).unwrap_or(false)
-        || matches!(
-            kernel_health.as_str(),
-            "Overheat" | "Cold" | "Dead" | "Unspecified failure"
-        );
-
-    let verdict = if replace {
-        "REPLACE - the battery is worn".to_string()
-    } else {
-        match (health, sag_mv) {
-            (Some(h), Some(s)) if h >= 90.0 && s < 100.0 => "Excellent - battery is healthy".into(),
-            (Some(h), _) if h >= 80.0 => "Good - normal capacity for its age".into(),
-            (Some(h), _) if h >= 70.0 => "Fair - degrading, monitor runtime".into(),
-            (Some(h), _) if h >= 50.0 => "Poor - plan a replacement".into(),
-            (None, Some(s)) if s > 100.0 => format!(
-                "Capacity wear is not exposed by the gauge; the {s:.0} mV sag under load \
-                 is high for a fresh cell - watch for unexpected shutdowns"
-            ),
-            (None, Some(s)) => format!(
-                "No capacity wear exposed by the gauge; the {s:.0} mV sag under load \
-                 looks healthy"
-            ),
-            (None, None) => match cycles {
-                Some(c) if c <= 300.0 => format!(
-                    "No capacity wear exposed by the gauge and only {c:.0} cycles - run it \
-                     unplugged to measure the sag for a definite verdict"
-                ),
-                Some(c) => format!(
-                    "No capacity wear exposed by the gauge, {c:.0} cycles - run it unplugged \
-                     to measure the sag for a definite verdict"
-                ),
-                None => "Not conclusive - the gauge exposes neither capacity wear nor load \
-                         behaviour"
-                    .into(),
-            },
-            _ => "Not conclusive - the gauge exposes neither capacity wear nor load behaviour"
-                .into(),
-        }
-    };
+    let verdict = battery_result(&BatteryEvidence {
+        health,
+        asoc,
+        cycles,
+        sag_mv,
+        r_mohm,
+        kernel_health: &kernel_health,
+        load_temp_c,
+        rail_held,
+        load_verified,
+    });
 
     out.push("--- Verdict ---".to_string());
     if let Some(h) = health {
-        out.push(format!("   Capacity health : {:.0}%", h.round()));
+        out.push(format!(
+            "   Capacity health : {:.0}%  ({})",
+            h.round(),
+            battery_tier(Some(h))
+        ));
     }
     if let Some(s) = sag_mv {
-        out.push(format!("   Voltage sag     : {s:.0} mV"));
+        if load_verified {
+            out.push(format!("   Voltage sag     : {s:.0} mV"));
+        } else {
+            out.push(format!("   Voltage sag     : {s:.0} mV (unverified)"));
+        }
     }
-    if let Some(r) = r_mohm {
-        out.push(format!("   Internal R      : {r:.0} mOhm"));
+    if load_verified {
+        if let Some(r) = r_mohm {
+            out.push(format!("   Internal R      : {r:.0} mOhm"));
+        }
     }
     if let Some(c) = cycles {
         out.push(format!("   Cycles          : {c:.0}"));
     }
+    if let Some(t) = load_temp_c {
+        out.push(format!("   Peak temp       : {t:.1} C"));
+    }
     out.push(format!("   >>> {verdict}"));
     out.push(String::new());
-    out.push("Reference: health >=90% excellent, >=80% good, >=70% fair, <70% replace;".to_string());
-    out.push("sag >250 mV or internal resistance >250 mOhm means a worn cell.".to_string());
+    out.push(
+        "Reference: capacity health >=85% good, 70-84% aging, <70% weak/replace \
+         (capacity is the leading health indicator); cycles >1200 weak, 600-1200 \
+         watch; internal R >450 mOhm (or sag >300 mV at a verified load) weak, \
+         300-450 mOhm / 150-300 mV aging (phone-cell DC IR chart, Battery University \
+         BU-808/BU-902)."
+            .to_string(),
+    );
+    out.push(
+        "Internal resistance is deltaV / deltaI between idle and load and is trusted \
+         only with a >=100 mA battery-current change; ADB needs USB and USB powers the \
+         phone, so the stress runs anyway and reports the sag as unverified when the \
+         rail is held perfectly steady."
+            .to_string(),
+    );
     align_battery_labels(out);
     Ok(())
 }
@@ -3731,14 +4191,49 @@ mod battery_health_tests {
 
     #[test]
     fn current_and_capacity_are_normalised_to_ma_and_mah() {
-        assert!((battery_milliamps(238_000.0) - 238.0).abs() < 1e-9);
-        assert!((battery_milliamps(-238_000.0) - 238.0).abs() < 1e-9);
-        assert!((battery_milliamps(238.0) - 238.0).abs() < 1e-9);
-        // The regression seen on the Infinix: 64 mA arrives as 64_000 uA and
-        // must not be reported as 64_000 mA.
-        assert!((battery_milliamps(64_000.0) - 64.0).abs() < 1e-9);
+        // Microamp run: magnitude >20,000 settles the unit for the whole run,
+        // so even the low idle value is scaled correctly.
+        let ua = battery_currents_milliamps(&[5_000.0, 238_000.0, 64_000.0]);
+        assert_eq!(ua, vec![5.0, 238.0, 64.0]);
+        // Milliamp run: values stay as-is.
+        let ma = battery_currents_milliamps(&[450.0, 850.0]);
+        assert_eq!(ma, vec![450.0, 850.0]);
+        // Sign only says charge/discharge; magnitudes are compared.
+        let neg = battery_currents_milliamps(&[-238_000.0, -100_000.0]);
+        assert_eq!(neg, vec![238.0, 100.0]);
         assert!((battery_milliamp_hours(4_950_000.0) - 4950.0).abs() < 1e-9);
         assert!((battery_milliamp_hours(4950.0) - 4950.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn rail_power_detection_distinguishes_charging_from_discharging() {
+        assert_eq!(battery_status_external_power("Discharging"), Some(false));
+        assert_eq!(battery_status_external_power("Charging"), Some(true));
+        assert_eq!(battery_status_external_power("Not charging"), Some(true));
+        assert_eq!(battery_status_external_power("Full"), Some(true));
+        assert_eq!(battery_status_external_power("-"), None);
+        // A discharging status wins even with a USB cable attached: a heavy
+        // load can outrun the USB supply and still yield a valid sag.
+        assert!(!battery_rail_held("Discharging", Some(2), true));
+        assert!(battery_rail_held("", Some(2), false));
+        assert!(!battery_rail_held("", Some(3), true));
+        // Unknown status + powered flag = assume rail held (do not fake sag).
+        assert!(battery_rail_held("", None, true));
+        assert!(!battery_rail_held("", None, false));
+    }
+
+    #[test]
+    fn resistance_needs_sag_and_a_real_current_change() {
+        // 60 mV at a 300 mA change -> 200 mOhm, verified.
+        assert!((battery_resistance_mohm(60.0, 300.0).unwrap() - 200.0).abs() < 1e-9);
+        // The common USB case: charging +450 mA collapses to -850 mA under
+        // load — the SIGNED change is 1300 mA, and 78 mV over it is 60 mOhm.
+        let delta = (-850.0_f64 - 450.0).abs();
+        assert!((battery_resistance_mohm(78.0, delta).unwrap() - 60.0).abs() < 1.0);
+        // Tiny current change (USB power holding the rail): never trusted.
+        assert!(battery_resistance_mohm(25.0, 40.0).is_none());
+        // Current moved but the voltage did not drop: never trusted.
+        assert!(battery_resistance_mohm(-12.0, 300.0).is_none());
     }
 
     #[test]
@@ -3753,10 +4248,9 @@ mod battery_health_tests {
     fn tiers_follow_the_documented_thresholds() {
         assert!(battery_tier(Some(95.0)).starts_with("Excellent"));
         assert!(battery_tier(Some(90.0)).starts_with("Excellent"));
-        assert!(battery_tier(Some(80.0)).starts_with("Good"));
-        assert!(battery_tier(Some(70.0)).starts_with("Fair"));
-        assert!(battery_tier(Some(50.0)).starts_with("Poor"));
-        assert!(battery_tier(Some(49.0)).starts_with("Critical"));
+        assert!(battery_tier(Some(87.0)).starts_with("Good"));
+        assert!(battery_tier(Some(70.0)).starts_with("Aging"));
+        assert!(battery_tier(Some(50.0)).starts_with("Weak"));
         assert!(battery_tier(None).contains("not estimable"));
     }
 
@@ -3776,10 +4270,262 @@ mod battery_health_tests {
         assert_eq!(out[3], "   skipped: charger attached");
         assert_eq!(out[4], "   >>> REPLACE - the battery is worn");
     }
+
+    #[test]
+    fn dumpsys_battery_parses_asoc_usage_health_and_cycles() {
+        let text = "Current Battery Service state:\n\
+                    health: 2\n\
+                    level: 87\n\
+                    voltage: 4012\n\
+                    temperature: 295\n\
+                    status: 3\n\
+                    usb powered: true\n\
+                    cycle count: 214\n\
+                    mSavedBatteryAsoc: 86\n\
+                    mSavedBatteryUsage: 1450\n\
+                    charge counter: 4200000\n\
+                    mSavedBatteryMaxTemp: -1\n";
+        let d = parse_dumpsys_battery(text);
+        assert_eq!(d.health_code, Some(2));
+        assert_eq!(d.cycle_count, Some(214.0));
+        assert_eq!(d.asoc, Some(86.0));
+        assert_eq!(d.usage, Some(1450.0));
+        assert_eq!(d.charge_counter_uah, Some(4_200_000.0));
+        assert_eq!(d.level, Some(87.0));
+        assert_eq!(d.voltage_mv, Some(4012.0));
+        assert_eq!(d.temp_tenths_c, Some(295.0));
+        assert_eq!(d.status_code, Some(3));
+        assert!(d.any_powered);
+        // Negative sentinels and malformed lines are ignored, never guessed.
+        let bad = parse_dumpsys_battery("mSavedBatteryAsoc: -1\nhealth: nope\ngarbage\n");
+        assert_eq!(bad, DumpsysBattery::default());
+    }
+
+    #[test]
+    fn health_label_prefers_sysfs_and_falls_back_to_service_code() {
+        assert_eq!(battery_health_label("Good", Some(3)), "Good");
+        assert_eq!(
+            battery_health_label("-", Some(2)),
+            "Good (BatteryService)"
+        );
+        assert_eq!(
+            battery_health_label("", Some(3)),
+            "Overheat (BatteryService)"
+        );
+        assert_eq!(battery_health_label("-", None), "not reported");
+        assert!(battery_health_is_thermal("Overheat (BatteryService)"));
+        assert!(battery_health_is_thermal("Cold"));
+        assert!(!battery_health_is_fault("Overheat (BatteryService)"));
+        assert!(battery_health_is_fault("Dead"));
+        assert!(battery_health_is_fault("Unspecified failure"));
+        assert!(!battery_health_is_fault("Good"));
+    }
+
+    fn evidence<'a>(
+        health: Option<f64>,
+        rail_held: bool,
+        load_verified: bool,
+    ) -> BatteryEvidence<'a> {
+        BatteryEvidence {
+            health,
+            asoc: None,
+            cycles: None,
+            sag_mv: None,
+            r_mohm: None,
+            kernel_health: "Good",
+            load_temp_c: None,
+            rail_held,
+            load_verified,
+        }
+    }
+
+    #[test]
+    fn verdict_states_the_battery_state_and_next_action_plainly() {
+        let good = battery_result(&BatteryEvidence {
+            sag_mv: Some(40.0),
+            r_mohm: Some(80.0),
+            cycles: Some(210.0),
+            load_temp_c: Some(36.0),
+            load_verified: true,
+            ..evidence(Some(91.0), false, true)
+        });
+        assert!(good.starts_with("BATTERY IS GOOD"), "{good}");
+        assert!(good.contains("health 91%"), "{good}");
+
+        let weak = battery_result(&BatteryEvidence {
+            sag_mv: Some(350.0),
+            r_mohm: Some(500.0),
+            load_verified: true,
+            ..evidence(Some(62.0), false, true)
+        });
+        assert!(weak.starts_with("BATTERY IS WEAK"), "{weak}");
+        assert!(weak.contains("REPLACE THIS BATTERY"), "{weak}");
+
+        // A very high resistance (>450 mOhm) is enough to condemn the cell.
+        let weak_r = battery_result(&BatteryEvidence {
+            r_mohm: Some(500.0),
+            load_verified: true,
+            ..evidence(Some(95.0), false, true)
+        });
+        assert!(weak_r.starts_with("BATTERY IS WEAK"), "{weak_r}");
+
+        // 300-450 mOhm with healthy capacity is aging, not replace.
+        let aging_r = battery_result(&BatteryEvidence {
+            r_mohm: Some(320.0),
+            load_verified: true,
+            ..evidence(Some(95.0), false, true)
+        });
+        assert!(aging_r.starts_with("BATTERY IS AGING"), "{aging_r}");
+        assert!(aging_r.contains("plan a replacement"), "{aging_r}");
+
+        let aging = battery_result(&evidence(Some(78.0), false, true));
+        assert!(aging.starts_with("BATTERY IS AGING"), "{aging}");
+
+        // An unverified sag/resistance must never condemn (or clear) the cell.
+        let unverified = battery_result(&BatteryEvidence {
+            sag_mv: Some(500.0),
+            r_mohm: Some(700.0),
+            load_verified: false,
+            ..evidence(Some(92.0), false, false)
+        });
+        assert!(unverified.starts_with("BATTERY IS GOOD"), "{unverified}");
+
+        // Dead/failure health code is a fault, not a wear reading.
+        let fault = battery_result(&BatteryEvidence {
+            kernel_health: "Dead (BatteryService)",
+            ..evidence(Some(95.0), false, true)
+        });
+        assert!(fault.starts_with("BATTERY IS WEAK"), "{fault}");
+
+        // Overheat/cold is transient: ask to cool/warm and retest.
+        let thermal = battery_result(&BatteryEvidence {
+            kernel_health: "Overheat (BatteryService)",
+            ..evidence(None, false, true)
+        });
+        assert!(thermal.starts_with("NOT ENOUGH DATA"), "{thermal}");
+        assert!(thermal.contains("room temperature"), "{thermal}");
+
+        // On USB power a measured-but-unverified sag is labelled, and known
+        // capacity health can still say the battery is good (or weak).
+        let on_charger_good = battery_result(&BatteryEvidence {
+            sag_mv: Some(30.0),
+            ..evidence(Some(92.0), true, false)
+        });
+        assert!(on_charger_good.starts_with("BATTERY IS GOOD"), "{on_charger_good}");
+        assert!(on_charger_good.contains("unverified on USB power"), "{on_charger_good}");
+        let on_charger_weak = battery_result(&evidence(Some(60.0), true, false));
+        assert!(on_charger_weak.starts_with("BATTERY IS WEAK"), "{on_charger_weak}");
+        let on_charger_unknown = battery_result(&evidence(None, true, false));
+        assert!(on_charger_unknown.starts_with("NOT ENOUGH DATA"), "{on_charger_unknown}");
+        assert!(on_charger_unknown.contains("Wireless debugging"), "{on_charger_unknown}");
+
+        // No health reading and no load test: say so, do not call it good.
+        let unknown = battery_result(&evidence(None, false, false));
+        assert!(unknown.starts_with("NOT ENOUGH DATA"), "{unknown}");
+        assert!(unknown.contains("20%"), "{unknown}");
+
+        // ASOC fallback is used when the gauge health is missing.
+        let asoc_weak = battery_result(&BatteryEvidence {
+            asoc: Some(65.0),
+            ..evidence(None, false, true)
+        });
+        assert!(asoc_weak.starts_with("BATTERY IS WEAK"), "{asoc_weak}");
+    }
+}
+
+/// Honest skip copy for KG/Knox reads started without an ADB transport: the
+/// state lives in Android system properties, so Download mode / Samsung BROM
+/// cannot answer. The flow skips with this line instead of erroring mid-job
+/// after a doomed 30 s ADB wait.
+const KG_NEEDS_ADB: &str = "KG/Knox state requires authorized ADB — not readable in Download mode. Reboot to Android, authorize USB debugging, re-run.";
+
+/// Refusal copy for the EXPERIMENTAL Knox bypass outside ADB: a destructive
+/// operation must never half-run from a Download-mode / BROM context.
+const KG_BYPASS_REFUSED: &str = "Knox bypass NOT run: it is EXPERIMENTAL and destructive, and requires authorized ADB — it never half-runs in Download mode.";
+
+/// What a KG/Knox flow must do when no authorized ADB device is present and
+/// a Samsung bootloader transport is on the bus. Pure so the download-mode
+/// behaviour is testable without USB.
+///
+/// * read-only checks skip with the honest line (never a hard error);
+/// * the EXPERIMENTAL bypass refuses outright (never half-runs);
+/// * any other transport picture keeps the caller's existing ADB wait path.
+#[derive(Debug, PartialEq)]
+enum KgNonAdb {
+    Skip(&'static str),
+    Refuse(&'static str),
+}
+
+fn kg_non_adb_decision(
+    adb_authorized: bool,
+    samsung_bootloader: bool,
+    destructive: bool,
+) -> Option<KgNonAdb> {
+    if adb_authorized || !samsung_bootloader {
+        return None;
+    }
+    Some(if destructive {
+        KgNonAdb::Refuse(KG_BYPASS_REFUSED)
+    } else {
+        KgNonAdb::Skip(KG_NEEDS_ADB)
+    })
+}
+
+/// True when `vid:pid` is a Samsung Download-mode (Odin PIDs) or Samsung MTK
+/// BROM/preloader device — transports where an ADB-only KG/Knox read can
+/// never answer. Note the explicit exclusion of `04e8:685c` (normal-boot
+/// Samsung MTP, not a bootloader mode). Pure for tests.
+fn is_samsung_bootloader_transport(vid: u16, pid: u16) -> bool {
+    (vid == 0x04E8 && crate::usb::SAMSUNG_ODIN_PIDS.contains(&pid))
+        || (crate::mtk::is_mtk_vid(vid) && crate::mtk::is_mtk_flashing_stage(pid))
+}
+
+/// Enumerate the bus once and report whether any Samsung bootloader
+/// transport (Download mode / Samsung MTK BROM) is attached. USB errors
+/// degrade to "not present" — the gate only ever adds a skip, it never
+/// invents one.
+fn samsung_bootloader_device_present() -> bool {
+    crate::usb::collect_devices(None)
+        .map(|devices| {
+            devices
+                .iter()
+                .any(|d| is_samsung_bootloader_transport(d.vid, d.pid))
+        })
+        .unwrap_or(false)
+}
+
+/// Mode gate shared by `kg_state_check` / `knox_check` / `knox_bypass`.
+/// Applies `kg_non_adb_decision` to the live transport picture: when a
+/// Samsung Download-mode / BROM device answers instead of an authorized
+/// ADB phone, the flow stops with the honest skip/refusal line. Returns
+/// `Ok(true)` when the caller must stop (decision applied to `out`).
+fn kg_non_adb_gate(
+    serial_want: &str,
+    destructive: bool,
+    out: &mut Vec<String>,
+) -> Result<bool> {
+    if find_authorized_adb_serial(serial_want, out)?.is_some() {
+        return Ok(false);
+    }
+    match kg_non_adb_decision(false, samsung_bootloader_device_present(), destructive) {
+        Some(KgNonAdb::Skip(line)) => {
+            out.push(line.to_string());
+            Ok(true)
+        }
+        Some(KgNonAdb::Refuse(line)) => {
+            out.push(line.to_string());
+            out.push(KG_NEEDS_ADB.to_string());
+            Err(BridgeError::Io(line.to_string()))
+        }
+        None => Ok(false),
+    }
 }
 
 /// `kg_state_check` — Knox Guard state via ADB properties.
 pub fn flow_kg_state_check(serial_want: &str, out: &mut Vec<String>) -> Result<()> {
+    if kg_non_adb_gate(serial_want, false, out)? {
+        return Ok(());
+    }
     let serial =
         wait_authorized_adb(serial_want, Duration::from_secs(30), out).ok_or_else(|| {
             BridgeError::DeviceState(crate::error::DeviceStateError::WrongMode {
@@ -4021,6 +4767,7 @@ pub fn flow_moto_frp_adb(serial_want: &str, out: &mut Vec<String>) -> Result<()>
         optional_skipped.as_slice(),
         readbacks.as_slice(),
         "Reboot the phone - it should boot past FRP as a fresh device.",
+        None,
     );
     // Moto-specific flags are required: a failed write can never be reported
     // as a successful clear, even if the generic flags happen to read back.
@@ -4726,6 +5473,20 @@ pub fn flow_mtk_brom_info(out: &mut Vec<String>) -> Result<()> {
     Ok(())
 }
 
+/// `samsung_mtk_detect` — read-only Samsung MediaTek BROM / preloader
+/// detection through the real MTK detect path (no fake Samsung BootROM:
+/// Samsung MTK phones enumerate under MediaTek VIDs 0x0e8d:0003 BROM /
+/// 0x0e8d:2000 preloader, never at 0x04e8:685c).
+pub fn flow_samsung_mtk_detect(out: &mut Vec<String>) -> Result<()> {
+    out.push("SAMSUNG MTK BROM / PRELOADER DETECT (read-only)".to_string());
+    out.push(
+        "  Samsung MediaTek phones enumerate under MediaTek VIDs (0e8d:0003 BROM / 0e8d:2000 preloader)."
+            .to_string(),
+    );
+    out.push("  04e8:685c is normal-boot Samsung MTP, not a BootROM.".to_string());
+    flow_mtk_brom_info(out)
+}
+
 /// `mtk_crash_brom` — crash a running preloader into held BROM
 /// (test-point / preloader state → the state used for low-level ops).
 pub fn flow_mtk_crash_brom(target: &str, out: &mut Vec<String>) -> Result<()> {
@@ -5056,6 +5817,18 @@ fn find_combo_tar(out: &mut Vec<String>) -> Option<String> {
     None
 }
 
+/// The download-mode entry guidance, shared by every flow that needs the
+/// phone in Download mode — one definition so the copy can never drift.
+/// On recent models the Volume Up press on the Warning screen is a LONG
+/// press (hold until the blue 'Downloading...' screen appears).
+fn download_mode_entry_guidance(out: &mut Vec<String>) {
+    out.push("PHONE: enter download mode (power off, hold Volume Down + Power,".to_string());
+    out.push("  then HOLD Volume Up on the Warning screen until the blue 'Downloading...'".to_string());
+    out.push("  screen (04e8:685d) appears - a long press on recent models. Knox Guard /".to_string());
+    out.push("  MDM-locked units may show an extra lock screen before Download mode".to_string());
+    out.push("  completes. Keep it plugged in.".to_string());
+}
+
 /// Resolve a download-mode target for device-touching flows: an explicit
 /// target wins; with exactly one download-mode device it is auto-selected
 /// and named in the transcript; with several, every candidate is listed and
@@ -5073,9 +5846,7 @@ fn require_download_target(target: &str, out: &mut Vec<String>) -> Result<String
         .filter(|d| crate::usb::SAMSUNG_ODIN_PIDS.contains(&d.pid))
         .collect();
     if dl.is_empty() {
-        out.push("PHONE: enter download mode (power off, hold Volume Down + Power,".to_string());
-        out.push("  then press Volume Up to the 'Downloading...' screen 04e8:685d),".to_string());
-        out.push("  keep it plugged in.".to_string());
+        download_mode_entry_guidance(out);
         return Err(BridgeError::DeviceState(
             crate::error::DeviceStateError::NotInDownloadMode,
         ));
@@ -5163,9 +5934,7 @@ fn resolve_download_device(target: &str, out: &mut Vec<String>) -> Result<Downlo
         .filter(|d| crate::usb::SAMSUNG_ODIN_PIDS.contains(&d.pid))
         .collect();
     if dl.is_empty() {
-        out.push("PHONE: enter download mode (power off, hold Volume Down + Power,".to_string());
-        out.push("  then press Volume Up to the 'Downloading...' screen 04e8:685d),".to_string());
-        out.push("  keep it plugged in.".to_string());
+        download_mode_entry_guidance(out);
         return Err(BridgeError::DeviceState(
             crate::error::DeviceStateError::NotInDownloadMode,
         ));
@@ -5577,9 +6346,10 @@ fn flow_dpc_choice(flag: &str, key_default: &str) -> String {
     key_default.to_string()
 }
 
-/// `frp_fake_login` — FRP bypass via setup-wizard QR provisioning with a
-/// chosen DPC: `ours` (android/FlashPilotDPC, performs the fake login
-/// itself), `testdpc` (Google's sample), or `adp` (Android Device Policy).
+/// `frp_easy_login` — FRP bypass via setup-wizard QR provisioning with a
+/// chosen DPC: `ours` (android/FlashPilotDPC, performs the login step
+/// itself — marks setup complete + enables ADB), `testdpc` (Google's
+/// sample), or `adp` (Android Device Policy).
 /// The QR enrolls the DPC as device owner; ours marks setup complete +
 /// enables ADB by itself, then this flow clears the FRP flags once ADB is
 /// authorized.
@@ -5587,32 +6357,32 @@ fn flow_dpc_choice(flag: &str, key_default: &str) -> String {
 /// Inputs: `--file <apk>` (default per choice), `--dpc ours|testdpc|adp`;
 /// FRP_DPC_APK_URL overrides the download URL; MDM_COMPONENT overrides the
 /// component. Local APKs are served over the LAN automatically.
-pub fn flow_frp_fake_login(
+pub fn flow_frp_easy_login(
     serial_want: &str,
     file: &str,
     dpc: &str,
     out: &mut Vec<String>,
 ) -> Result<()> {
-    out.push("FRP FAKE-LOGIN - DPC + QR PROVISIONING".to_string());
+    out.push("FRP EASY-LOGIN - DPC + QR PROVISIONING".to_string());
     out.push(format!("  DPC choice: {dpc}"));
 
     let (def_component, def_apk, qr_name, play_url) = match dpc {
         "testdpc" => (
             "com.afwsamples.testdpc/.DeviceAdminReceiver",
             "mdm_qr/serve/testdpc.apk",
-            "fakelogin_testdpc",
+            "easylogin_testdpc",
             "https://play.google.com/store/apps/details?id=com.afwsamples.testdpc",
         ),
         "adp" => (
             "com.google.android.apps.work.oobconfig/.DevAdminReceiver",
             "",
-            "fakelogin_adp",
+            "easylogin_adp",
             "https://play.google.com/store/apps/details?id=com.google.android.apps.work.oobconfig",
         ),
         _ => (
             "org.flashpilot.dpc/.FpAdminReceiver",
             "mdm_qr/serve/flashpilot-dpc.apk",
-            "fakelogin",
+            "easylogin",
             "",
         ),
     };
@@ -6521,10 +7291,12 @@ pub fn flow_run_cli(key: &str, args: &[String]) -> Result<String> {
         "fastboot_format" => flow_fastboot_format(&target, &partition, &mut out),
         "adb_info" => flow_adb_info(&target, &mut out),
         "battery_health" => flow_battery_health(&target, &mut out),
+        "battery_load_test" => flow_battery_load_test(&target, &mut out),
         "kg_state_check" => flow_kg_state_check(&target, &mut out),
         "detect" => flow_detect(&mut out),
         "download_mode_info" => flow_download_mode_info(&target, &mut out),
         "mtk_download_info" => flow_mtk_download_info(&mut out),
+        "samsung_mtk_detect" => flow_samsung_mtk_detect(&mut out),
         "spd_detect_info" => flow_spd_detect_info(&mut out),
         "qcom_detect_info" => flow_qcom_detect_info(&mut out),
         "moto_frp_adb" => flow_moto_frp_adb(&target, &mut out),
@@ -6568,9 +7340,9 @@ pub fn flow_run_cli(key: &str, args: &[String]) -> Result<String> {
         "qcn_backup" => flow_qcn_backup(&target, &file, &partition, &mut out),
         "at_info" => flow_at_info(&target, &mut out),
         "frp_qr_provision" => flow_frp_qr_provision(&target, &mut out),
-        "frp_fake_login" => flow_frp_fake_login(&target, &file, &flow_dpc_choice(&dpc, "ours"), &mut out),
-        "frp_fake_login_testdpc" => flow_frp_fake_login(&target, &file, &flow_dpc_choice(&dpc, "testdpc"), &mut out),
-        "frp_fake_login_adp" => flow_frp_fake_login(&target, &file, &flow_dpc_choice(&dpc, "adp"), &mut out),
+        "frp_easy_login" => flow_frp_easy_login(&target, &file, &flow_dpc_choice(&dpc, "ours"), &mut out),
+        "frp_easy_login_testdpc" => flow_frp_easy_login(&target, &file, &flow_dpc_choice(&dpc, "testdpc"), &mut out),
+        "frp_easy_login_adp" => flow_frp_easy_login(&target, &file, &flow_dpc_choice(&dpc, "adp"), &mut out),
         "frp_alliance" => flow_frp_alliance(&target, &mut out),
         "mdm_qr" => flow_mdm_qr(&mut out),
         "mdm_diagnostics" => flow_mdm_diagnostics(&target, &mut out),
@@ -6607,11 +7379,11 @@ pub fn flow_run_cli(key: &str, args: &[String]) -> Result<String> {
             flow_odin_set_sales_code(&target, &sc, i_understand, dry_run, &mut out)
         }
         "odin_reboot_download" => flow_odin_reboot_download(&target, dry_run, &mut out),
-        "mtk_auth_flash" => flow_mtk_auth_flash(&mut out),
+        "mtk_auth_flash" => flow_mtk_auth_flash(i_understand, &mut out),
         "mtk_brom_backup" => flow_mtk_brom_backup(&target, &file, &partition, &mut out),
-        "edl_auto" => flow_edl("auto", &target, &mut out),
-        "edl_frp" => flow_edl("frp", &target, &mut out),
-        "edl_enable_adb" => flow_edl("adb", &target, &mut out),
+        "edl_auto" => flow_edl("auto", &target, i_understand, &mut out),
+        "edl_frp" => flow_edl("frp", &target, i_understand, &mut out),
+        "edl_enable_adb" => flow_edl("adb", &target, i_understand, &mut out),
         "odin_preflight" => flow_odin_preflight(&mut out),
         "knox_bypass" => flow_knox_bypass(&target, &mut out),
         "kg_remove" => flow_kg_remove(&target, &mut out),
@@ -6798,23 +7570,23 @@ mod tests {
             "moto_frp_fastboot",
             "moto_frp_adb",
             "moto_fb_frp",
-            "frp_fake_login",
-            "frp_fake_login_testdpc",
-            "frp_fake_login_adp",
+            "frp_easy_login",
+            "frp_easy_login_testdpc",
+            "frp_easy_login_adp",
         ] {
             assert!(keys.contains(&k), "flow {k} missing from the registry");
         }
     }
 
     #[test]
-    fn fake_login_without_apk_shows_qr_and_warns() {
+    fn easy_login_without_apk_shows_qr_and_warns() {
         // Ours with a missing APK: the QR must still be emitted (the GUI
         // renders it), then an honest warning + stop — never a 10-minute
         // ADB wait that cannot succeed.
         // Send the artifacts to a temp dir so the test never dirties the
         // tracked mdm_qr/ examples.
         let tmp = std::env::temp_dir().join(format!(
-            "fp_fake_login_{}_{}",
+            "fp_easy_login_{}_{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -6824,7 +7596,7 @@ mod tests {
         std::fs::create_dir_all(&tmp).unwrap();
         std::env::set_var("FRP_QR_OUT_DIR", &tmp);
         let mut out = Vec::new();
-        let r = flow_frp_fake_login("", "/nonexistent/dpc.apk", "ours", &mut out);
+        let r = flow_frp_easy_login("", "/nonexistent/dpc.apk", "ours", &mut out);
         std::env::remove_var("FRP_QR_OUT_DIR");
         let artifacts: Vec<String> = std::fs::read_dir(&tmp)
             .map(|entries| {
@@ -6849,7 +7621,7 @@ mod tests {
     }
 
     #[test]
-    fn fake_login_cert_checksum_matches_known_testdpc() {
+    fn easy_login_cert_checksum_matches_known_testdpc() {
         // TestDPC 9.0.12's v1 signing cert — guards the APK -> PKCS#7 -> cert
         // chain used for PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM.
         let got = dpc_cert_checksum_b64url("mdm_qr/serve/testdpc.apk");
@@ -7162,6 +7934,153 @@ mod tests {
     }
 
     #[test]
+    fn samsung_bootloader_transport_table() {
+        // Download mode (Odin PIDs under the Samsung VID).
+        assert!(is_samsung_bootloader_transport(0x04e8, 0x685d));
+        assert!(is_samsung_bootloader_transport(0x04e8, 0x6601));
+        // Normal-boot Samsung MTP is NOT a bootloader transport — the KG
+        // gate must never fire for a phone that is simply booted to Android.
+        assert!(!is_samsung_bootloader_transport(0x04e8, 0x685c));
+        // Samsung MTK BROM / preloader enumerate under the MediaTek VID.
+        assert!(is_samsung_bootloader_transport(0x0e8d, 0x0003));
+        assert!(is_samsung_bootloader_transport(0x0e8d, 0x2000));
+        // MTK normal-boot ADB composite is not a flashing stage.
+        assert!(!is_samsung_bootloader_transport(0x0e8d, 0x0a0a));
+    }
+
+    #[test]
+    fn kg_reads_skip_honestly_in_download_mode() {
+        // Simulated download-mode context: no authorized ADB device, Samsung
+        // Download-mode transport on the bus. The read-only check must skip
+        // with the honest line, never hard-error the whole job.
+        match kg_non_adb_decision(false, true, false) {
+            Some(KgNonAdb::Skip(line)) => {
+                assert!(line.contains("requires authorized ADB"), "{line}");
+                assert!(line.contains("not readable in Download mode"), "{line}");
+                assert!(line.contains("Reboot to Android"), "{line}");
+                assert!(line.contains("authorize USB debugging"), "{line}");
+            }
+            other => panic!("expected the honest skip, got {other:?}"),
+        }
+        // With ADB authorized the decision never fires.
+        assert!(kg_non_adb_decision(true, true, false).is_none());
+        // No Samsung bootloader transport -> keep the legacy ADB wait path.
+        assert!(kg_non_adb_decision(false, false, false).is_none());
+    }
+
+    #[test]
+    fn knox_bypass_refuses_in_download_mode() {
+        // The EXPERIMENTAL bypass must refuse outright in a non-ADB mode —
+        // never half-run and never fall back to misleading guidance.
+        match kg_non_adb_decision(false, true, true) {
+            Some(KgNonAdb::Refuse(line)) => {
+                assert!(line.contains("NOT run"), "{line}");
+                assert!(line.contains("EXPERIMENTAL"), "{line}");
+                assert!(line.contains("never half-runs"), "{line}");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        assert!(kg_non_adb_decision(false, false, true).is_none());
+    }
+
+    #[test]
+    fn frp_preflight_reports_partition_and_kg() {
+        // Fixture getprop outputs: FRP marker present, KG inactive.
+        let pf = frp_preflight_from_props(|name| match name {
+            "ro.frp.pst" => Some("/dev/block/by-name/frp".to_string()),
+            "ro.boot.kgstate" => Some("inactive".to_string()),
+            "ro.boot.kg_status" => Some("0".to_string()),
+            _ => None,
+        });
+        assert_eq!(pf.frp_pst.as_deref(), Some("/dev/block/by-name/frp"));
+        assert!(!pf.kg_active);
+
+        // KG active on either property (case-insensitive), marker absent.
+        let pf = frp_preflight_from_props(|name| match name {
+            "ro.boot.kgstate" => Some("Active".to_string()),
+            _ => None,
+        });
+        assert!(pf.frp_pst.is_none());
+        assert!(pf.kg_active);
+        let pf = frp_preflight_from_props(|name| match name {
+            "ro.boot.kg_status" => Some("1".to_string()),
+            _ => None,
+        });
+        assert!(pf.kg_active);
+
+        // Everything unset: the marker is "not reported" and KG is NOT
+        // treated as active (the warning must not nag ordinary runs).
+        let pf = frp_preflight_from_props(|_| None);
+        assert!(pf.frp_pst.is_none());
+        assert!(!pf.kg_active);
+    }
+
+    #[test]
+    fn frp_report_includes_preflight_partition_and_kg_warning() {
+        let readbacks = [
+            ("setup_wizard_has_run", Some("1".to_string()), "1"),
+            ("user_setup_complete", Some("1".to_string()), "1"),
+            ("device_provisioned", Some("1".to_string()), "1"),
+        ];
+        let pf = FrpPreflight {
+            frp_pst: Some("/dev/block/by-name/frp".to_string()),
+            kg_active: true,
+        };
+        let mut out = Vec::new();
+        frp_report(&mut out, &[], &[], &readbacks, "Reboot the phone.", Some(&pf)).unwrap();
+        assert!(out
+            .iter()
+            .any(|l| l.contains("ro.frp.pst") && l.contains("/dev/block/by-name/frp")));
+        assert!(out
+            .iter()
+            .any(|l| l.contains("Knox Guard appears ACTIVE") && l.contains("re-lock")));
+        assert!(out
+            .iter()
+            .any(|l| l.contains("KG removal path") && l.contains("KG state check")));
+
+        // Without the marker: the honest note, never a fabricated path.
+        let pf = FrpPreflight {
+            frp_pst: None,
+            kg_active: false,
+        };
+        let mut out = Vec::new();
+        frp_report(&mut out, &[], &[], &readbacks, "Reboot.", Some(&pf)).unwrap();
+        assert!(out.iter().any(|l| l.contains("FRP partition marker not reported")));
+        assert!(!out.iter().any(|l| l.contains("Knox Guard appears ACTIVE")));
+
+        // No preflight (Moto path): the report is unchanged.
+        let mut out = Vec::new();
+        frp_report(&mut out, &[], &[], &readbacks, "Reboot.", None).unwrap();
+        assert!(!out.iter().any(|l| l.contains("ro.frp.pst")));
+        assert!(!out.iter().any(|l| l.contains("Knox Guard appears ACTIVE")));
+
+        // Failure branch still carries the KG re-lock warning when KG is
+        // active (re-lock risk matters most after a failed clear).
+        let pf = FrpPreflight {
+            frp_pst: None,
+            kg_active: true,
+        };
+        let mut out = Vec::new();
+        let unreadable = [("device_provisioned", None::<String>, "1")];
+        assert!(frp_report(&mut out, &[], &[], &unreadable, "Reboot.", Some(&pf)).is_err());
+        assert!(out.iter().any(|l| l.contains("Knox Guard appears ACTIVE")));
+    }
+
+    #[test]
+    fn download_mode_guidance_covers_long_press_and_knox_lock() {
+        // The shared entry guidance must keep the combo wording and add the
+        // long-press nuance + the Knox Guard / MDM lock-screen note.
+        let mut out = Vec::new();
+        download_mode_entry_guidance(&mut out);
+        let text = out.join("\n");
+        assert!(text.contains("hold Volume Down + Power"), "{text}");
+        assert!(text.contains("HOLD Volume Up"), "{text}");
+        assert!(text.contains("long press on recent models"), "{text}");
+        assert!(text.contains("extra lock screen"), "{text}");
+        assert!(text.contains("04e8:685d"), "{text}");
+    }
+
+    #[test]
     fn moto_verdict_requires_frp_zero_and_frp_done_one() {
         // Moto's own flags have different expected values: frp must be 0,
         // frp_done must be 1. A 1 in `frp` is a failed clear.
@@ -7205,6 +8124,9 @@ mod tests {
 /// `knox_check` — Knox warranty / KG / RMM status (read-only).
 pub fn flow_knox_check(serial_want: &str, out: &mut Vec<String>) -> Result<()> {
     out.push("KNOX WARRANTY / KG / RMM STATUS (read-only)".to_string());
+    if kg_non_adb_gate(serial_want, false, out)? {
+        return Ok(());
+    }
     let serial =
         wait_authorized_adb(serial_want, Duration::from_secs(30), out).ok_or_else(|| {
             BridgeError::DeviceState(crate::error::DeviceStateError::WrongMode {
@@ -7937,20 +8859,26 @@ fn resolve_auth_flash_mode(env: &str) -> std::result::Result<String, String> {
 /// Env: MTK_DA, MTK_SCATTER, MTK_FW_DIR, MTK_BYPASS_MODE, MTK_FRP_ONLY.
 /// `MTK_SKIP_BYPASS=1` asserts the device is already unlocked and is the only
 /// way to flash without a bypass; it is stated loudly in the transcript.
-pub fn flow_mtk_auth_flash(out: &mut Vec<String>) -> Result<()> {
+pub fn flow_mtk_auth_flash(i_understand: bool, out: &mut Vec<String>) -> Result<()> {
     out.push("MTK AUTH-BYPASS FLASH (signed Oppo/Vivo/Xiaomi/Redmi/Transsion)".to_string());
-    let da = find_mtk_da().ok_or_else(|| {
-        out.push("  DA binary not found. Pick the Download Agent on the MTK".to_string());
-        out.push("  workbench or set MTK_DA=/path/to/da.bin, then rerun.".to_string());
-        BridgeError::InvalidArgument("MediaTek DA binary required".to_string())
-    })?;
-    out.push(format!("  DA file : {da}"));
     let fw_dir = env_str("MTK_FW_DIR");
     let scatter = find_mtk_scatter(&fw_dir).unwrap_or_default();
     let frp_only = matches!(
         env_str("MTK_FRP_ONLY").to_lowercase().as_str(),
         "1" | "true" | "yes" | "on"
     );
+    let frp_operation = frp_only || scatter.is_empty() || fw_dir.is_empty();
+    if frp_operation && !i_understand {
+        return Err(BridgeError::InvalidArgument(
+            "refusing MTK FRP/lock partition wipe without --i-understand".to_string(),
+        ));
+    }
+    let da = find_mtk_da().ok_or_else(|| {
+        out.push("  DA binary not found. Pick the Download Agent on the MTK".to_string());
+        out.push("  workbench or set MTK_DA=/path/to/da.bin, then rerun.".to_string());
+        BridgeError::InvalidArgument("MediaTek DA binary required".to_string())
+    })?;
+    out.push(format!("  DA file : {da}"));
     if frp_only {
         out.push("  Mode    : FRP-only wipe via GPT (no full flash)".to_string());
     } else {
@@ -8025,7 +8953,7 @@ pub fn flow_mtk_auth_flash(out: &mut Vec<String>) -> Result<()> {
     // Flash or FRP
     if frp_only {
         out.push("  FRP-only wipe via GPT (mtk-frp-gpt) ...".to_string());
-        match crate::mtk_da::mtk_frp_bypass_gpt(&target, &da) {
+        match crate::mtk_da::mtk_frp_bypass_gpt(&target, &da, i_understand) {
             Ok(text) => {
                 for line in text.lines() {
                     out.push(format!("  {line}"));
@@ -8052,7 +8980,7 @@ pub fn flow_mtk_auth_flash(out: &mut Vec<String>) -> Result<()> {
         }
     } else {
         out.push("  No scatter/firmware dir - FRP-only GPT wipe instead ...".to_string());
-        match crate::mtk_da::mtk_frp_bypass_gpt(&target, &da) {
+        match crate::mtk_da::mtk_frp_bypass_gpt(&target, &da, i_understand) {
             Ok(text) => {
                 for line in text.lines().take(30) {
                     out.push(format!("  {line}"));
@@ -8151,7 +9079,17 @@ pub fn flow_mtk_brom_backup(
 
 /// `edl_auto` / `edl_frp` / `edl_enable_adb` — Qualcomm EDL Firehose chains.
 /// action: "frp" | "adb" | "auto" | "detect".
-pub fn flow_edl(action: &str, target: &str, out: &mut Vec<String>) -> Result<()> {
+pub fn flow_edl(
+    action: &str,
+    target: &str,
+    i_understand: bool,
+    out: &mut Vec<String>,
+) -> Result<()> {
+    if matches!(action, "frp" | "auto") && !i_understand {
+        return Err(BridgeError::InvalidArgument(
+            "refusing Qualcomm FRP erase without --i-understand".to_string(),
+        ));
+    }
     if action == "detect" {
         return flow_edl_detect(out);
     }
@@ -8198,7 +9136,7 @@ pub fn flow_edl(action: &str, target: &str, out: &mut Vec<String>) -> Result<()>
     match action {
         "frp" => {
             out.push("  FRP mode: Firehose erase of frp/persistent/config ...".to_string());
-            match crate::qualcomm::qcom_frp_reset(&target) {
+            match crate::qualcomm::qcom_frp_reset(&target, i_understand) {
                 Ok(text) => {
                     for line in text.lines() {
                         out.push(format!("  {line}"));
@@ -8226,7 +9164,7 @@ pub fn flow_edl(action: &str, target: &str, out: &mut Vec<String>) -> Result<()>
         }
         "auto" => {
             out.push("  Auto: FRP first, then ADB-enable patch ...".to_string());
-            match crate::qualcomm::qcom_frp_reset(&target) {
+            match crate::qualcomm::qcom_frp_reset(&target, i_understand) {
                 Ok(text) => {
                     for line in text.lines().take(20) {
                         out.push(format!("  {line}"));
@@ -8334,6 +9272,12 @@ pub fn flow_odin_preflight(out: &mut Vec<String>) -> Result<()> {
 
 /// `knox_bypass` — Knox bypass (EXPERIMENTAL, eFuse trip warning).
 pub fn flow_knox_bypass(serial_want: &str, out: &mut Vec<String>) -> Result<()> {
+    // Destructive gate first: from a Download-mode / Samsung-BROM context the
+    // bypass must refuse outright, never print its warning header and then
+    // half-run (or mislead with guidance) on a transport that cannot do it.
+    if kg_non_adb_gate(serial_want, true, out)? {
+        return Ok(());
+    }
     out.push(
         "[EXPERIMENTAL] Knox bypass — THIS MAY PERMANENTLY TRIP eFuse AND VOID WARRANTY"
             .to_string(),

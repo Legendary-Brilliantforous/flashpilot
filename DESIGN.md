@@ -236,17 +236,19 @@ pub fn merge_devices(
 
 ```rust
 pub fn classify_mode(vid: u16, pid: u16, interfaces: &[InterfaceInfo]) -> String {
-    let has_adb_iface = interfaces.iter().any(|i| i.class == 255 && i.subclass == 66);
+    let has_adb_iface = interfaces
+        .iter()
+        .any(|i| i.class == 255 && i.subclass == 66 && i.protocol == 1);
 
     match vid {
         0x04E8 => {  // Samsung
             if SAMSUNG_ODIN_PIDS.contains(&pid) && !has_adb_iface {
                 return "samsung-odin".to_string();  // 0x685D lands here
             }
-            if pid == 0x685C {
-                return "samsung-brom".to_string();
-            }
-            if pid == 0x6860 {
+            // 0x685c is normal-boot Samsung MTP/mass storage, not a BootROM.
+            // Samsung MediaTek BROM/preloader enumerates under 0x0E8D
+            // (0x0003 / 0x2000), handled by the MTK arm below.
+            if pid == 0x6860 || pid == 0x685C {
                 return "android-mtp".to_string();
             }
             if has_adb_iface {

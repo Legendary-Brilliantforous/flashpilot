@@ -21,6 +21,10 @@ is still missing. Read-only review of `src/usb/`; no device was touched.
   and the fact that the PID table is only as good as the pairs actually
   observed.
 
+Evidence status: detection and merge code is wired and unit/mock-covered; the
+TECNO SPARK 8 scan observations are the limited live evidence cited here.
+The busy→reset path is logic-tested, not live-hardware-verified.
+
 ---
 
 ## 2. Tables
@@ -66,11 +70,15 @@ wedges the port.
 |---|---|---|
 | Download mode | `0x6601`, `0x685D`, `0x68C3`, `0x68EF`, `0x4EEE`, `0x4EEF` | Odin |
 | ADB composite | `0x685E`, `0x68A3`, `0x6868` | ADB without an explicit 255/66 interface |
-| Special | `0x685C` | Samsung BROM |
-| MTP | `0x6860` | MTP |
+| MTP | `0x6860`, `0x685C` | Normal-boot MTP / mass storage — **not** a BootROM |
 
 `0x685D` is also used by normal-boot ADB composites, so the coarse hint says
 `samsung-odin` while the Python layer re-checks the ADB signature.
+
+`0x685C` is **not** a Samsung BROM. Samsung MediaTek phones (A05/A06, A16,
+etc.) expose their real BootROM/preloader/DA under the MediaTek VIDs and PIDs
+(`0x0E8D:0x0003` BROM, `0x0E8D:0x2000`/preloader family, `0x0E8D:0x0004` DA).
+Samsung's proprietary Odin download mode is `0x04E8:0x685D` (or HID class 3).
 
 ---
 
@@ -90,7 +98,6 @@ Mode labels emitted by `mode_hint` / `classify_mode`:
 | `spd` | `0x1782` |
 | `apple` | `0x05AC` |
 | `samsung-odin` | `0x04E8` + download PID, no ADB interface |
-| `samsung-brom` | `0x04E8:0x685C` |
 | `samsung-hid` | `0x04E8` + HID class 3 |
 | `motorola` / `motorola-adb` / `motorola-mtp` | `0x22B8` |
 | `android-adb` | ADB interface 255/66, any VID |
@@ -139,7 +146,7 @@ their fixes whenever a flow fails for lack of a device.
 | PID table only as good as observed pairs | Unknown PIDs fall to vendor-only labels | S (ongoing) |
 | No USB descriptor quirk database | Devices with malformed descriptors can misclassify | M |
 | ~~No permission preflight in the GUI~~ | ~~A missing udev rule surfaces as "no device" rather than "no access"~~ — **done**: `open_error` in detection + setup-check surfaced | S |
-| ~~Multi-device ambiguity~~ | ~~`find_mtk_dev("auto")` refuses an ambiguous bus (good) but the GUI has no picker~~ — **stale**: the GUI picker exists (`_choose_device`, radio-button dialog when >1 candidate) | M |
+| ~~Multi-device ambiguity~~ | **Resolved in the GUI:** `_choose_device` presents a radio-button picker when >1 candidate matches; engine-layer `find_mtk_dev("auto")` still refuses ambiguous auto-selection. | M |
 
 ## 5. Recommendations
 

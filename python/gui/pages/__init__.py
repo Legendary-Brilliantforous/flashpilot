@@ -9,7 +9,7 @@ inside the moved Samsung builders keeps resolving against the package.
 from .. import devices  # noqa: F401
 from .ai import AiPageMixin
 from ._shared import FlowRenderMixin
-from .fus import FusPageMixin
+from .firmware_hub import FirmwareHubPageMixin
 from .general import GeneralPageMixin
 from .mtk import MtkPageMixin
 from .qc import QcPageMixin
@@ -21,7 +21,7 @@ from .spd import SpdPageMixin
 __all__ = [
     "AiPageMixin",
     "FlowRenderMixin",
-    "FusPageMixin",
+    "FirmwareHubPageMixin",
     "GeneralPageMixin",
     "MtkPageMixin",
     "QcPageMixin",

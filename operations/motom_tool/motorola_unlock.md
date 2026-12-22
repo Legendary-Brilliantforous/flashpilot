@@ -279,7 +279,7 @@ How the app handles exploit-based strategies (framework for future CVEs):
    the realistic alternative (e.g. the ADB path once ADB is enabled) and the
    research backlog gets the next vector to validate.
 
-## Fake-login via own DPC (FlashPilot, own implementation)
+## Easy-login via own DPC (FlashPilot, own implementation)
 
 TestDPC-style flows depend on Google's sample app from the Play Store.
 FlashPilot ships its own minimal device-owner app instead:
@@ -289,14 +289,14 @@ FlashPilot ships its own minimal device-owner app instead:
   the admin XML — builds with SDK cmdline tools only
   (`android/FlashPilotDPC/build.sh`: aapt2 -> javac -> d8 ->
   zipalign -> apksigner).
-- `FpAdminReceiver.completeSetup()` (idempotent) is the "fake login":
+- `FpAdminReceiver.completeSetup()` (idempotent) is the "easy login":
   `USER_SETUP_COMPLETE=1` (Secure), `DEVICE_PROVISIONED=1` (Global),
   `ADB_ENABLED=1` (Global), hides `com.google.android.setupwizard` +
   `com.motorola.setupwizard` via `setApplicationHidden`, and calls
   `setUserSetupComplete()`. Runs automatically on
   `ACTION_PROFILE_PROVISIONING_COMPLETE` and manually from the
   MainActivity button.
-- Flow `frp_fake_login` (Rust): resolves the APK (`--file` / FRP_DPC_APK
+- Flow `frp_easy_login` (Rust): resolves the APK (`--file` / FRP_DPC_APK
   env / default `mdm_qr/serve/flashpilot-dpc.apk`, honest error with build
   instructions when absent), computes the v1 signing-cert checksum
   (SHA-256, base64url) for the QR, detects the LAN IP for the download URL
@@ -304,7 +304,7 @@ FlashPilot ships its own minimal device-owner app instead:
   helper, serves the APK dir on :8000 (best-effort, reuses a live server),
   waits up to 10 min for the authorized ADB session the DPC enables, then
   runs the standard FRP-clear steps and reboots.
-- GUI: Motorola FRP REMOVE gains a "Fake Login · QR" row dispatching the
+- GUI: Motorola FRP REMOVE gains a "Easy Login · QR" row dispatching the
   flow under ("Remove FRP", "ADB").
 
 ## Staged fastboot payloads — FRP remove without a server (FlashPilot, own implementation)
@@ -325,8 +325,8 @@ Stage 1 (up to 3 cycles): reboot, then act per the mode ACTUALLY seen —
   ADB unauthorized -> prompt the on-phone tap (Moto-M style), wipe on
   success; fastboot back -> state check + cache clear + reboot again;
   dark -> cable/button guidance.
-Exhausted (no ADB in 3 cycles): honest stop naming QR fake-login
-  (frp_fake_login*), which needs no exploit at all.
+Exhausted (no ADB in 3 cycles): honest stop naming QR easy-login
+  (frp_easy_login*), which needs no exploit at all.
 ```
 
 Lesson from the first live run (Oct 2026): the initial version kept
@@ -374,7 +374,7 @@ Supporting pieces (all local, all verified against real ali files):
 
 Honest gates: the staged flow needs --firmware-dir (signed stock); a
 version-mismatched set aborts on the device's own downgrade/validation
-lines. If no ADB appears in 3 cycles, it stops and names QR fake-login.
+lines. If no ADB appears in 3 cycles, it stops and names QR easy-login.
 
 ## Live probing notes (Moto G6 ali, MBM-2.1-32ffece02ed-200416, oem_locked)
 
@@ -396,15 +396,15 @@ So on this unit every software EDL entry is closed; the staged flow
 runs up to the EDL gate and waits. Entry is a test-point (or EDL cable)
 step, then the chain proceeds unattended.
 
-## Three-DPC fake-login (FlashPilot, own implementation)
+## Three-DPC easy-login (FlashPilot, own implementation)
 
 The software offers three device-owner choices for QR provisioning, all
-routed through one flow (`frp_fake_login`, `--dpc ours|testdpc|adp`,
+routed through one flow (`frp_easy_login`, `--dpc ours|testdpc|adp`,
 FRP_DPC_CHOICE env, one registry row each):
 
 1. **ours** — `org.flashpilot.dpc/.FpAdminReceiver`
    (`android/FlashPilotDPC/`, APK `mdm_qr/serve/flashpilot-dpc.apk`).
-   Performs the fake login itself on enrollment. minSdk 26, targetSdk 28
+   Performs the easy login itself on enrollment. minSdk 26, targetSdk 28
    (Android 8 through 14): version-guarded calls (suspend with hidden
    fallback, DPM + direct ADB writes, `setUserSetupComplete` only on 28+,
    `android:exported` set for 31+). Email-gated activity: the access email

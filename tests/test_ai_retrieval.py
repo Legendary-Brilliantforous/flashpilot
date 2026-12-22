@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import threading
+import time
+
 from python.core.ai import retrieval
 
 
@@ -77,3 +80,47 @@ def test_empty_query_returns_nothing(tmp_path):
     index = retrieval.build_from_root(str(root))
     assert index.search("") == []
     assert index.search("the and of") == []
+
+
+# -- one shared build, even with concurrent callers ------------------------
+def _stub_index(chunk_text="da upload brom"):
+    return retrieval.KnowledgeIndex([retrieval.Chunk("stub.md", "Stub", chunk_text)])
+
+
+def test_concurrent_default_index_builds_only_once(monkeypatch):
+    retrieval.reset_default_index()
+    stub = _stub_index()
+    calls = []
+
+    def slow_build(roots, flows_path=None):
+        calls.append(1)
+        time.sleep(0.05)  # give the other threads time to pile up
+        return stub
+
+    monkeypatch.setattr(retrieval, "build_combined", slow_build)
+    results = []
+    try:
+        workers = [
+            threading.Thread(target=lambda: results.append(retrieval.default_index()))
+            for _ in range(4)
+        ]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(5)
+        assert len(results) == 4
+        assert calls == [1]
+        assert all(index is stub for index in results)
+    finally:
+        retrieval.reset_default_index()
+
+
+def test_prewarm_shares_the_index_with_default_index(monkeypatch):
+    retrieval.reset_default_index()
+    stub = _stub_index("frp adb setup wizard")
+    monkeypatch.setattr(retrieval, "build_combined", lambda roots, flows_path=None: stub)
+    try:
+        assert retrieval.prewarm() is stub
+        assert retrieval.default_index() is stub  # second call is a cache hit
+    finally:
+        retrieval.reset_default_index()

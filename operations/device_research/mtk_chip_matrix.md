@@ -5,6 +5,11 @@ against upstream `bkerler/mtkclient` (`mtkclient/config/brom_config.py`, main)
 and against the per-SoC parameter set published by the MIT-licensed
 `chaanel/bypass_utility` project.
 
+**Evidence status:** entries record table coverage and code wiring; they do not
+constitute live-hardware verification for 52 SoCs. Table matches, synthetic
+unit tests, and bundling are separate from successful physical exploit/DA/flash
+results. No entry here establishes repair or arbitrary IMEI capability.
+
 | | Chips |
 |---|---|
 | Before | 17 |

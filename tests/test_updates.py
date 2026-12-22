@@ -123,10 +123,10 @@ def test_auto_install_switch_default_is_on(win):
 def test_download_routes_to_auto_install_when_enabled(win, monkeypatch, tmp_path):
     calls = []
 
-    def fake_sudo(fpath, tag=""):
+    def stub_sudo(fpath, tag=""):
         calls.append(("sudo", tag))
 
-    monkeypatch.setattr(win, "_execute_sudo_install", fake_sudo)
+    monkeypatch.setattr(win, "_execute_sudo_install", stub_sudo)
     monkeypatch.setattr(win, "_prompt_install_update",
                         lambda tag, fpath: calls.append(("prompt", tag)))
     monkeypatch.setattr("urllib.request.urlretrieve",
@@ -143,14 +143,14 @@ def test_download_routes_to_auto_install_when_enabled(win, monkeypatch, tmp_path
 def test_download_routes_to_prompt_when_auto_install_disabled(win, monkeypatch, tmp_path):
     calls = []
 
-    def fake_sudo(fpath, tag=""):
+    def stub_sudo(fpath, tag=""):
         calls.append(("sudo", tag))
 
-    def fake_prompt(tag, fpath):
+    def stub_prompt(tag, fpath):
         calls.append(("prompt", tag))
 
-    monkeypatch.setattr(win, "_execute_sudo_install", fake_sudo)
-    monkeypatch.setattr(win, "_prompt_install_update", fake_prompt)
+    monkeypatch.setattr(win, "_execute_sudo_install", stub_sudo)
+    monkeypatch.setattr(win, "_prompt_install_update", stub_prompt)
     monkeypatch.setattr("urllib.request.urlretrieve",
                         lambda url, dest: tmp_path / "update.deb")
     monkeypatch.setattr("os.path.exists", lambda p: True)

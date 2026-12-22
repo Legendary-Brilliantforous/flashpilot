@@ -18,6 +18,7 @@ Public surface:
 * :mod:`python.core.ai.errors` — known failure causes from real log strings
 * :mod:`python.core.ai.history` — persisted, deletable chat transcript
 * :mod:`python.core.ai.audit` — hashed, secret-free request audit log
+* :mod:`python.core.ai.sessions` — named chat sessions (Unicode names, ASCII files)
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ from . import (
     keys,
     provider,
     retrieval,
+    sessions,
 )
 
 __all__ = [
@@ -46,4 +48,5 @@ __all__ = [
     "keys",
     "provider",
     "retrieval",
+    "sessions",
 ]

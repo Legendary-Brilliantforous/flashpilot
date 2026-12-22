@@ -695,17 +695,158 @@ class SettingsPageMixin:
             self._ai_base_url,
         )
 
-        self._ai_model = QLineEdit(
-            str(self.settings.value("ai_model", "")
-                or ai_provider.preset(current).model)
+        # Keep the old QLineEdit-shaped accessors for the preset handler and
+        # other callers while allowing both typed ids and discovered choices.
+        class _ModelComboBox(QComboBox):
+            def text(self):
+                return self.currentText()
+
+            def setText(self, value):
+                self.setCurrentText(value)
+
+        current_model = str(
+            self.settings.value("ai_model", "")
+            or ai_provider.preset(current).model
         )
+        self._ai_model = _ModelComboBox()
+        self._ai_model.setEditable(True)
+        self._ai_model.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self._ai_model.addItem(current_model)
+        self._ai_model.setCurrentText(current_model)
         self._ai_model.setMinimumWidth(280)
-        self._ai_model.editingFinished.connect(
-            lambda: self.settings.setValue("ai_model", self._ai_model.text().strip())
-        )
+
+        def _save_model():
+            self.settings.setValue(
+                "ai_model", self._ai_model.currentText().strip()
+            )
+
+        self._ai_model.lineEdit().editingFinished.connect(_save_model)
+        self._ai_model.activated.connect(lambda _i: _save_model())
         self._settings_row(
             bl, self.tr("Model"), self.tr("Exact model name the endpoint expects."),
             self._ai_model,
+        )
+
+        discover_btn = QPushButton(self.tr("Discover models"))
+        self._ai_discover_models_btn = discover_btn
+        discover_btn.setStyleSheet(_btn_ghost())
+        discover_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        discover_btn.setMinimumWidth(180)
+        discover_btn.setToolTip(
+            self.tr("Fetch model ids from the configured endpoint; no device data is sent.")
+        )
+
+        def _discover_models():
+            import threading
+
+            discover_btn.setEnabled(False)
+            try:
+                # Mirror AiPageMixin._ai_config(): discovery must use exactly
+                # the same endpoint, model and keyring identity as the advisor.
+                preset_id = self.settings.value("ai_preset", "openai") or "openai"
+                chosen = ai_provider.preset(str(preset_id))
+                base_url = self.settings.value("ai_base_url", "") or chosen.base_url
+                model = self.settings.value("ai_model", "") or chosen.model
+                try:
+                    max_tokens = int(self.settings.value("ai_max_tokens", 1200))
+                except (TypeError, ValueError):
+                    max_tokens = 1200
+                try:
+                    timeout = float(self.settings.value("ai_timeout", 60))
+                except (TypeError, ValueError):
+                    timeout = 60.0
+                cfg = ai_provider.ProviderConfig(
+                    preset_id=chosen.id,
+                    kind=chosen.kind,
+                    base_url=str(base_url),
+                    model=str(model),
+                    api_key=ai_keys.get_key(chosen.id) or "",
+                    max_tokens=max(64, max_tokens),
+                    timeout=max(5.0, timeout),
+                )
+            except Exception as exc:  # noqa: BLE001
+                discover_btn.setEnabled(True)
+                self.show_toast(self.tr("No models found"), str(exc), "warning")
+                return
+
+            def work():
+                reason = ""
+                try:
+                    found = ai_provider.list_models(cfg)
+                    models = list(dict.fromkeys(
+                        str(model_id).strip()
+                        for model_id in (found or [])
+                        if str(model_id).strip()
+                    ))
+                except Exception as exc:  # noqa: BLE001 - defensive provider boundary
+                    models = []
+                    reason = str(exc)
+
+                def finish():
+                    try:
+                        discover_btn.setEnabled(True)
+                        # A settings rebuild replaces the combo; never apply a
+                        # stale result to either the deleted old widget or the
+                        # new page's unrelated configuration.
+                        if getattr(self, "_ai_model", None) is not self._ai_model:
+                            return
+                        model_combo = self._ai_model
+                        if not models:
+                            self.show_toast(
+                                self.tr("No models found"),
+                                reason or self.tr(
+                                    "The endpoint returned no model ids. Check the "
+                                    "provider, base URL and API key."
+                                ),
+                                "warning",
+                            )
+                            return
+                        selected = model_combo.currentText().strip()
+                        model_combo.blockSignals(True)
+                        try:
+                            model_combo.clear()
+                            model_combo.addItems(models)
+                            index = model_combo.findText(selected)
+                            model_combo.setCurrentIndex(index if index >= 0 else 0)
+                        finally:
+                            model_combo.blockSignals(False)
+                        self.settings.setValue(
+                            "ai_model", model_combo.currentText().strip()
+                        )
+                    except Exception as exc:  # noqa: BLE001 - never escape into Qt
+                        try:
+                            self.show_toast(
+                                self.tr("No models found"), str(exc), "warning"
+                            )
+                        except Exception:  # noqa: BLE001 - window may be closing
+                            pass
+
+                try:
+                    self._ui.ui.emit(finish)
+                except Exception:  # noqa: BLE001 - window may be closing
+                    pass
+
+            threading.Thread(target=work, daemon=True).start()
+
+        discover_btn.clicked.connect(_discover_models)
+        self._settings_row(
+            bl, self.tr("Model discovery"),
+            self.tr("Fetch model ids from the configured endpoint; no device data is sent."),
+            discover_btn,
+        )
+
+        from PyQt6.QtWidgets import QDoubleSpinBox
+        self._ai_temperature = QDoubleSpinBox()
+        self._ai_temperature.setRange(0.0, 2.0)
+        self._ai_temperature.setSingleStep(0.1)
+        self._ai_temperature.setValue(float(self.settings.value("ai_temperature", 0.2)))
+        self._ai_temperature.valueChanged.connect(
+            lambda v: self.settings.setValue("ai_temperature", float(v))
+        )
+        self._settings_row(
+            bl, self.tr("Temperature"),
+            self.tr("Higher values make answers more varied; lower values make them more focused."),
+            self._ai_temperature,
         )
 
         self._ai_max_tokens = QSpinBox()
@@ -719,6 +860,48 @@ class SettingsPageMixin:
             bl, self.tr("Reply length"),
             self.tr("Upper bound on tokens per answer."),
             self._ai_max_tokens,
+        )
+
+        from PyQt6.QtWidgets import QDoubleSpinBox
+        self._ai_timeout = QDoubleSpinBox()
+        self._ai_timeout.setRange(5.0, 3600.0)
+        self._ai_timeout.setSingleStep(5.0)
+        self._ai_timeout.setSuffix(" s")
+        self._ai_timeout.setValue(float(self.settings.value("ai_timeout", 60)))
+        self._ai_timeout.valueChanged.connect(
+            lambda v: self.settings.setValue("ai_timeout", float(v))
+        )
+        self._settings_row(
+            bl, self.tr("Request timeout"),
+            self.tr("Maximum time to wait for each advisor request."),
+            self._ai_timeout,
+        )
+
+        self._ai_language = QComboBox()
+        languages = [
+            (self.tr("Automatic"), ""),
+            (self.tr("English"), "en"),
+            (self.tr("German"), "de"),
+            (self.tr("French"), "fr"),
+            (self.tr("Spanish"), "es"),
+            (self.tr("Italian"), "it"),
+            (self.tr("Portuguese"), "pt"),
+            (self.tr("Russian"), "ru"),
+        ]
+        for label, code in languages:
+            self._ai_language.addItem(label, code)
+        current_language = str(self.settings.value("ai_language", "") or "")
+        index = self._ai_language.findData(current_language)
+        self._ai_language.setCurrentIndex(index if index >= 0 else 0)
+        self._ai_language.currentIndexChanged.connect(
+            lambda _i: self.settings.setValue(
+                "ai_language", str(self._ai_language.currentData() or "")
+            )
+        )
+        self._settings_row(
+            bl, self.tr("Transcription language"),
+            self.tr("Automatic detects the spoken language, or choose a fixed language."),
+            self._ai_language,
         )
 
         test_btn = QPushButton(self.tr("Test connection"))

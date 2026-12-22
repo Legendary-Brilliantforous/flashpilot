@@ -114,3 +114,14 @@ def test_redaction_applies_to_history_and_log():
     assert "356938035643809" not in everything
     assert "R58M12ABCDE" not in everything
     assert guard.mask_serial("R58M12ABCDE") in everything or "BCDE" in everything
+
+
+def test_build_messages_forces_the_selected_answer_language():
+    built = context.build_messages(
+        "how do I flash this device?",
+        flows=FLOWS,
+        language="ar",
+    )
+    system = built.messages[0]["content"]
+    assert "Arabic (العربية, code ar)" in system
+    assert "Do not auto-detect" in system

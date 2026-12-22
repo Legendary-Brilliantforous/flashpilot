@@ -59,4 +59,13 @@ export const LOCALES = [
   { code: 'zh', name: '简体中文', dir: 'ltr' },
 ] as const
 
+/**
+ * Link to the same page in another language. The in-page section (hash) is
+ * carried over so switching language keeps the reader where they were.
+ */
+export const localeHref = (code: LocaleCode): string => {
+  if (typeof window === 'undefined') return `./${code}/`
+  return `../${code}/${window.location.hash}`
+}
+
 export type LocaleCode = (typeof LOCALES)[number]['code']

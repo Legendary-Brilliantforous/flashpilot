@@ -309,7 +309,7 @@ cargo test                      # Rust ユニットテスト（MTK stage mapping
 - `tests/test_carrier_lock.py` — SIM ロック判定 + MTK パッチゲーティング + DA ディスカバリ。
 - `tests/test_odin_safety.py` — tar.md5 検証、BL ゲート、odin4 フラグ交渉。
 - `tests/test_pit.py` — Samsung PIT 解析。
-- `tests/test_bridge_io.py`, `tests/test_fus.py` — ブリッジ I/O + Samsung ファームウェアダウンローダ。
+- `tests/test_bridge_io.py`, `tests/test_firmware_hub.py` — ブリッジ I/O + Samsung ファームウェアダウンローダ。
 
 Rust ロジックを追加する場合は同じファイルに `#[test]` モジュールを追加。フローを
 追加する場合は、可能なら fake/offline コンテキストでフローを実行する pytest を追加。

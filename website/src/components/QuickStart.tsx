@@ -1,24 +1,55 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { INSTALL } from '../data/site'
 import { t } from '../i18n'
 
+type CopyState = 'idle' | 'copied' | 'failed'
+
 function CopyButton({ value }: { value: string }) {
-  const [copied, setCopied] = useState(false)
+  const [state, setState] = useState<CopyState>('idle')
+  const resetTimer = useRef<number | null>(null)
+  const mounted = useRef(true)
+
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      if (resetTimer.current !== null) window.clearTimeout(resetTimer.current)
+    }
+  }, [])
+
+  const showState = (nextState: CopyState) => {
+    if (!mounted.current) return
+    setState(nextState)
+    if (resetTimer.current !== null) window.clearTimeout(resetTimer.current)
+    resetTimer.current = window.setTimeout(() => {
+      setState('idle')
+      resetTimer.current = null
+    }, 1600)
+  }
 
   const copy = async () => {
+    if (!navigator.clipboard) {
+      showState('failed')
+      return
+    }
+
     try {
       await navigator.clipboard.writeText(value)
+      showState('copied')
     } catch {
       // Clipboard access can be blocked; the command is still selectable.
+      showState('failed')
     }
-    setCopied(true)
-    window.setTimeout(() => setCopied(false), 1600)
   }
 
   return (
-    <button type="button" className="copy" onClick={copy} data-state={copied ? 'copied' : 'idle'}>
-      {copied ? t('Copied') : t('Copy')}
+    <button type="button" className="copy" onClick={copy} data-state={state}>
+      {state === 'copied'
+        ? t('Copied')
+        : state === 'failed'
+          ? 'Copy failed - select the text and copy it manually'
+          : t('Copy')}
     </button>
   )
 }
@@ -43,7 +74,7 @@ export default function QuickStart() {
               <div className="install__body">
                 <p className="install__text">{t(step.text)}</p>
                 <div className="codeblock">
-                  <code>{step.command}</code>
+                  <code dir="ltr" translate="no">{step.command}</code>
                   <CopyButton value={step.command} />
                 </div>
               </div>

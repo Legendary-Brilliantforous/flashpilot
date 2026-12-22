@@ -8,8 +8,13 @@ export function useReducedMotion(): boolean {
     const query = window.matchMedia('(prefers-reduced-motion: reduce)')
     setReduced(query.matches)
     const onChange = (event: MediaQueryListEvent) => setReduced(event.matches)
-    query.addEventListener('change', onChange)
-    return () => query.removeEventListener('change', onChange)
+    if (typeof query.addEventListener === 'function') {
+      query.addEventListener('change', onChange)
+      return () => query.removeEventListener('change', onChange)
+    }
+
+    query.addListener(onChange)
+    return () => query.removeListener(onChange)
   }, [])
 
   return reduced

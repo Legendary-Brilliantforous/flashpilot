@@ -8,6 +8,18 @@ const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 const DEFAULT_MODEL: &str = "whisper-1";
 const DEFAULT_TIMEOUT_SECS: u64 = 60;
 
+/// Upper bound for the TCP/TLS connect phase inside the overall request budget,
+/// so a black-holed endpoint fails fast and distinctly from a slow upload.
+const CONNECT_TIMEOUT_SECS: u64 = 15;
+/// Maximum characters of provider error text kept for the user-visible message.
+const ERROR_DETAIL_MAX_CHARS: usize = 400;
+/// Maximum bytes read from a provider error body before sanitising it.
+const ERROR_BODY_READ_LIMIT: usize = 8192;
+/// Token-like runs at least this long are treated as credentials and redacted.
+const TOKEN_REDACT_MIN_CHARS: usize = 32;
+/// Placeholder substituted for secret or identifying fragments.
+const REDACTED: &str = "[redacted]";
+
 #[derive(Debug)]
 pub struct TranscribeConfig {
     pub file: String,
@@ -135,31 +147,32 @@ pub fn transcribe(cfg: &TranscribeConfig) -> Result<String> {
         &cfg.language,
     );
     let url = format!("{}/audio/transcriptions", cfg.base_url.trim_end_matches('/'));
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(cfg.timeout_secs))
-        .build();
+    let connect_secs = cfg.timeout_secs.min(CONNECT_TIMEOUT_SECS);
+    let mut builder = ureq::AgentBuilder::new().timeout(Duration::from_secs(cfg.timeout_secs));
+    if connect_secs > 0 {
+        builder = builder.timeout_connect(Duration::from_secs(connect_secs));
+    }
+    let agent = builder.build();
     let response = agent
         .post(&url)
         .set("Authorization", &format!("Bearer {}", cfg.api_key))
         .set("Content-Type", &format!("multipart/form-data; boundary={boundary}"))
         .send_bytes(&body)
         .map_err(|e| {
-            let msg = match e {
-                ureq::Error::Status(code, resp) => {
-                    let detail = resp.into_string().unwrap_or_default();
-                    format!("transcription failed: HTTP {code}: {detail}")
-                }
-                other => format!("transcribe request failed: {other}"),
-            };
-            BridgeError::Internal(msg)
+            BridgeError::Internal(request_failure_message(
+                e,
+                cfg.timeout_secs,
+                connect_secs,
+            ))
         })?;
     let status = response.status();
     let body = response
         .into_string()
         .map_err(|e| BridgeError::Internal(format!("failed to read transcription response: {e}")))?;
     if !(200..300).contains(&status) {
-        return Err(BridgeError::Internal(format!(
-            "transcription failed: HTTP {status}: {body}"
+        return Err(BridgeError::Internal(http_failure_message(
+            status,
+            &sanitize_error_detail(&body),
         )));
     }
     extract_transcription_text(&body)
@@ -180,6 +193,22 @@ fn content_type_for(filename: &str) -> &'static str {
     }
 }
 
+/// Quote a filename for the `Content-Disposition` header: backslashes and
+/// double quotes are escaped and control characters (including CR/LF) are
+/// dropped, so a crafted name cannot break out of the header or inject parts.
+fn escape_multipart_filename(filename: &str) -> String {
+    let mut out = String::with_capacity(filename.len());
+    for c in filename.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// Build a multipart/form-data body for the Whisper-compatible endpoint:
 /// file part, optional `model`, optional `language`, closing boundary.
 fn build_multipart_body(
@@ -190,6 +219,7 @@ fn build_multipart_body(
     model: &str,
     language: &str,
 ) -> Vec<u8> {
+    let filename = escape_multipart_filename(filename);
     let mut body: Vec<u8> = format!(
         "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: {content_type}\r\n\r\n"
     )
@@ -208,6 +238,201 @@ fn build_multipart_body(
     }
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
     body
+}
+
+/// Build the user-visible message for a failed transcription request.
+fn request_failure_message(err: ureq::Error, total_secs: u64, connect_secs: u64) -> String {
+    match err {
+        ureq::Error::Status(code, resp) => {
+            let detail = read_error_detail(resp);
+            http_failure_message(code, &detail)
+        }
+        ureq::Error::Transport(transport) => match timeout_phase(&transport) {
+            Some(TimeoutPhase::Connect) => format!(
+                "transcription request could not connect within {connect_secs}s \
+                 (configured timeout {total_secs}s); check the network and --base-url"
+            ),
+            Some(TimeoutPhase::Transfer) => format!(
+                "transcription request timed out after the configured {total_secs}s \
+                 while uploading or awaiting the response; try a shorter clip or a larger --timeout"
+            ),
+            None => format!(
+                "transcribe request failed: {}",
+                sanitize_error_detail(&transport.to_string())
+            ),
+        },
+    }
+}
+
+/// Format an HTTP failure with an already-sanitised detail string.
+fn http_failure_message(code: u16, detail: &str) -> String {
+    let detail = detail.trim();
+    if detail.is_empty() {
+        format!("transcription failed: HTTP {code}")
+    } else {
+        format!("transcription failed: HTTP {code}: {detail}")
+    }
+}
+
+/// Which part of a request ran out of time.
+enum TimeoutPhase {
+    /// The TCP/TLS connection could not be established.
+    Connect,
+    /// The request body upload or the response read was too slow.
+    Transfer,
+}
+
+/// Classify a transport error as a connect-phase or transfer-phase timeout,
+/// or `None` when it failed for another reason.
+fn timeout_phase(transport: &ureq::Transport) -> Option<TimeoutPhase> {
+    use std::error::Error as _;
+    let timed_out = transport
+        .source()
+        .and_then(|s| s.downcast_ref::<std::io::Error>())
+        .map(|e| e.kind() == std::io::ErrorKind::TimedOut)
+        .unwrap_or(false);
+    if !timed_out {
+        return None;
+    }
+    Some(match transport.kind() {
+        ureq::ErrorKind::ConnectionFailed => TimeoutPhase::Connect,
+        _ => TimeoutPhase::Transfer,
+    })
+}
+
+/// Read a bounded slice of a provider error body and sanitise it for display.
+fn read_error_detail(response: ureq::Response) -> String {
+    use std::io::Read as _;
+    let mut buf: Vec<u8> = Vec::new();
+    let read = response
+        .into_reader()
+        .take(ERROR_BODY_READ_LIMIT as u64)
+        .read_to_end(&mut buf);
+    match read {
+        Ok(_) => sanitize_error_detail(&String::from_utf8_lossy(&buf)),
+        Err(e) => format!("<unreadable response body: {e}>"),
+    }
+}
+
+/// Turn raw provider error text into a short, single-line message safe to show
+/// in a toast: control characters collapse to spaces, credentials and
+/// identifiers are replaced with [`REDACTED`], and the result is length-capped.
+fn sanitize_error_detail(raw: &str) -> String {
+    let chars: Vec<char> = raw.chars().collect();
+    let mut out = String::with_capacity(raw.len().min(ERROR_DETAIL_MAX_CHARS + 16));
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_whitespace() || c.is_control() {
+            if !out.is_empty() && !out.ends_with(' ') {
+                out.push(' ');
+            }
+            i += 1;
+            continue;
+        }
+        if starts_with_ignore_case(&chars[i..], "/home/") || starts_with_ignore_case(&chars[i..], "/users/")
+        {
+            i = consume_while(&chars, i, is_path_char);
+            out.push_str(REDACTED);
+            continue;
+        }
+        if let Some(end) = email_run(&chars, i) {
+            out.push_str(REDACTED);
+            i = end;
+            continue;
+        }
+        if is_token_char(c) {
+            let mut end = consume_while(&chars, i, is_token_char);
+            let run: String = chars[i..end].iter().collect();
+            if run.len() >= TOKEN_REDACT_MIN_CHARS || run.to_ascii_lowercase().starts_with("sk-") {
+                // Extend over dotted separators so key fragments do not leak.
+                end = consume_while(&chars, end, is_secret_char);
+                out.push_str(REDACTED);
+            } else if is_imei_like(&run) {
+                out.push_str(REDACTED);
+            } else {
+                out.push_str(&run);
+            }
+            i = end;
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    cap_error_detail(out.trim_end())
+}
+
+/// Enforce [`ERROR_DETAIL_MAX_CHARS`] on a sanitised detail string.
+fn cap_error_detail(text: &str) -> String {
+    if text.chars().count() <= ERROR_DETAIL_MAX_CHARS {
+        return text.to_string();
+    }
+    let mut capped: String = text.chars().take(ERROR_DETAIL_MAX_CHARS).collect();
+    capped.push('…');
+    capped
+}
+
+/// A bare 14–16 digit run is treated as an IMEI/serial-like identifier.
+fn is_imei_like(run: &str) -> bool {
+    (14..=16).contains(&run.len()) && run.chars().all(|c| c.is_ascii_digit())
+}
+
+/// End index of a plausible e-mail address starting at `start`, if any.
+fn email_run(chars: &[char], start: usize) -> Option<usize> {
+    if !is_email_char(chars[start]) {
+        return None;
+    }
+    let end = consume_while(chars, start, is_email_char);
+    let run: String = chars[start..end].iter().collect();
+    let (local, domain) = run.split_once('@')?;
+    if local.is_empty()
+        || domain.is_empty()
+        || !domain.contains('.')
+        || domain.starts_with('.')
+        || domain.ends_with('.')
+    {
+        return None;
+    }
+    Some(end)
+}
+
+/// Advance over characters while `pred` holds, returning the end index.
+fn consume_while(chars: &[char], start: usize, pred: fn(char) -> bool) -> usize {
+    let mut end = start;
+    while end < chars.len() && pred(chars[end]) {
+        end += 1;
+    }
+    end
+}
+
+/// Case-insensitive ASCII prefix check over a character slice.
+fn starts_with_ignore_case(chars: &[char], prefix: &str) -> bool {
+    let prefix: Vec<char> = prefix.chars().collect();
+    chars.len() >= prefix.len()
+        && chars[..prefix.len()]
+            .iter()
+            .zip(prefix.iter())
+            .all(|(a, b)| a.eq_ignore_ascii_case(b))
+}
+
+/// Characters that may appear in a credential-like token run.
+fn is_token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '+' | '/')
+}
+
+/// Token characters plus dotted separators, for extending a redacted key.
+fn is_secret_char(c: char) -> bool {
+    is_token_char(c) || c == '.'
+}
+
+/// Characters that may appear in an e-mail address.
+fn is_email_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '-' | '@')
+}
+
+/// Characters that may appear in an absolute home-directory path.
+fn is_path_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.' | '~' | '+' | '@')
 }
 
 /// Extract the transcribed text from a `/audio/transcriptions` JSON response.
@@ -348,6 +573,117 @@ mod tests {
         assert_eq!(content_type_for("clip.mp3"), "audio/mpeg");
         assert_eq!(content_type_for("clip.wav"), "audio/wav");
         assert_eq!(content_type_for("clip.unknown"), "audio/wav");
+    }
+
+    #[test]
+    fn multipart_filename_escapes_quotes_and_strips_crlf() {
+        let body = build_multipart_body(
+            "----FlashPilotAI",
+            "ev\"il\r\nX-Injected: 1.wav",
+            "audio/wav",
+            b"RIFF1234",
+            "whisper-1",
+            "",
+        );
+        let s = String::from_utf8_lossy(&body).to_string();
+        // The quote is escaped and the CR/LF payload is gone entirely.
+        assert!(
+            s.contains("filename=\"ev\\\"ilX-Injected: 1.wav\""),
+            "unexpected disposition: {s}"
+        );
+        assert!(!s.contains("\r\nX-Injected"), "header injection survived: {s}");
+        // Exactly one file part, so nothing was injected as a new part.
+        assert_eq!(s.matches("filename=").count(), 1, "body: {s}");
+    }
+
+    #[test]
+    fn multipart_filename_escapes_backslashes() {
+        let body = build_multipart_body(
+            "----FlashPilotAI",
+            "C:\\temp\\clip.wav",
+            "audio/wav",
+            b"RIFF1234",
+            "whisper-1",
+            "",
+        );
+        let s = String::from_utf8_lossy(&body).to_string();
+        assert!(
+            s.contains("filename=\"C:\\\\temp\\\\clip.wav\""),
+            "unexpected disposition: {s}"
+        );
+    }
+
+    #[test]
+    fn multipart_body_embeds_audio_bytes_and_fields() {
+        let audio = b"RIFF\x00\x01\xff\xfeWAVEfmt binarypayload";
+        let body = build_multipart_body(
+            "----FlashPilotAI",
+            "clip.wav",
+            "audio/wav",
+            audio,
+            "whisper-1",
+            "en",
+        );
+        assert!(
+            body.windows(audio.len()).any(|w| w == audio),
+            "audio bytes were altered"
+        );
+        let s = String::from_utf8_lossy(&body).to_string();
+        assert!(s.contains("name=\"model\"\r\n\r\nwhisper-1\r\n"));
+        assert!(s.contains("name=\"language\"\r\n\r\nen\r\n"));
+        assert!(s.contains("Content-Type: audio/wav"));
+    }
+
+    #[test]
+    fn error_detail_redacts_credentials_and_identifiers() {
+        let long_token = "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8";
+        let raw = format!(
+            "bad key sk-live-ABC123.DEF: hint for user@example.com, \
+             imei 356789012345671, path /home/elijah/secret/clip.wav, \
+             path /Users/bob/Library/x and Bearer {long_token} denied"
+        );
+        let out = sanitize_error_detail(&raw);
+        assert!(!out.contains("sk-live"), "api key leaked: {out}");
+        assert!(!out.contains("ABC123"), "api key leaked: {out}");
+        assert!(!out.contains("user@example.com"), "email leaked: {out}");
+        assert!(!out.contains("356789012345671"), "imei leaked: {out}");
+        assert!(!out.contains("elijah"), "home path leaked: {out}");
+        assert!(!out.contains("bob"), "home path leaked: {out}");
+        assert!(!out.contains(long_token), "bearer token leaked: {out}");
+        assert!(out.contains(REDACTED), "no redaction marker: {out}");
+        assert!(!out.contains('\r') && !out.contains('\n'));
+    }
+
+    #[test]
+    fn error_detail_caps_length() {
+        let raw = "provider error ".repeat(200);
+        let out = sanitize_error_detail(&raw);
+        assert!(
+            out.chars().count() <= ERROR_DETAIL_MAX_CHARS + 1,
+            "detail not capped: {} chars",
+            out.chars().count()
+        );
+        assert!(out.ends_with('…'), "truncated detail should be marked");
+    }
+
+    #[test]
+    fn error_detail_collapses_control_characters() {
+        let out = sanitize_error_detail("boom\r\n\tline\u{7}two");
+        assert_eq!(out, "boom line two");
+    }
+
+    #[test]
+    fn error_detail_keeps_plain_text() {
+        let out = sanitize_error_detail("invalid_request_error: audio file too short");
+        assert_eq!(out, "invalid_request_error: audio file too short");
+    }
+
+    #[test]
+    fn http_failure_message_omits_empty_detail() {
+        let msg = http_failure_message(500, "");
+        assert_eq!(msg, "transcription failed: HTTP 500");
+        let msg = http_failure_message(401, "invalid key");
+        assert_eq!(msg, "transcription failed: HTTP 401: invalid key");
     }
 
     #[test]

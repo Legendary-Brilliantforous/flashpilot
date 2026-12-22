@@ -323,7 +323,7 @@ Test suite layout:
 - `tests/test_carrier_lock.py` — SIM-lock verdict + MTK patch gating + DA discovery.
 - `tests/test_odin_safety.py` — tar.md5 verification, BL gates, odin4 flag negotiation.
 - `tests/test_pit.py` — Samsung PIT parsing.
-- `tests/test_bridge_io.py`, `tests/test_fus.py` — bridge I/O + Samsung firmware downloader.
+- `tests/test_bridge_io.py`, `tests/test_firmware_hub.py` — bridge I/O + Samsung firmware downloader.
 
 Agar aap Rust logic add karte ho, same file mein `#[test]` modules add karo. Agar
 flows add karte ho, jahan possible ho fake/offline context se flow run karne ka

@@ -8841,7 +8841,7 @@
             "flash",
             "screen_lock"
           ],
-          "notes": "Moto G6 ali — SDM450, observed live: 22b8:2e80 fastboot, 22b8:2e2c MTP, 22b8:2eb7 mass-storage (ZY322PSBZ2). No ADB in FRP lock; FRP via MDM QR fake-login, factory-bootmode cycle, or wizard escapes. EDL 9008 via test-point only."
+          "notes": "Moto G6 ali — SDM450, observed live: 22b8:2e80 fastboot, 22b8:2e2c MTP, 22b8:2eb7 mass-storage (ZY322PSBZ2). No ADB in FRP lock; FRP via MDM QR easy-login, factory-bootmode cycle, or wizard escapes. EDL 9008 via test-point only."
         },
         {
           "model": "Moto G13",

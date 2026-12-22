@@ -13,16 +13,21 @@ from __future__ import annotations
 import os
 import tempfile
 import threading
+import time
+from dataclasses import asdict
 from html import escape
 
-from PyQt6.QtCore import Qt, QUrl
+from PyQt6.QtCore import Qt, QTimer, QUrl
 from PyQt6.QtGui import QTextCursor
 from PyQt6.QtWidgets import (
+    QApplication,
     QComboBox,
+    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSizeGrip,
@@ -35,14 +40,23 @@ from PyQt6.QtMultimedia import (
     QAudioInput, QMediaCaptureSession, QMediaRecorder, QMediaFormat,
 )
 
-from ..theme import C, _btn_ghost, _btn_primary, _card_qss
+from .. import i18n
+from ..theme import C, _btn_danger, _btn_ghost, _card_qss
 from ..widgets import BeautifulToggle, FlowLayout, SectionTitle
-from ...core import bridge
+from ..widgets.ai_icons import (
+    AdvisorMark, GlyphButton, MicButton, MIC, STOP, SEND, COPY, RETRY,
+)
+from ...core import bridge, devices as device_registry
+try:  # Older/test job layers may not provide the per-device log API.
+    from ...core import jobs
+except ImportError:  # pragma: no cover - exercised by compatibility tests
+    jobs = None
 from ...core.ai import (
     assistant as ai_assistant,
     audit as ai_audit,
     classify as ai_classify,
     context as ai_context,
+    device_probe as ai_device_probe,
     guard as ai_guard,
     history as ai_history,
     keys as ai_keys,
@@ -54,6 +68,76 @@ from ...core.ai import (
 _ASSISTANT_COLOR = "#22d3ee"
 _USER_COLOR = "#8fa4bd"
 _BODY_COLOR = "#dbe6f2"
+_AI_RECORDING_PREFIX = "flashpilot-ai-"
+_AI_RECORDING_STALE_SECONDS = 300.0
+_AI_UNSET = object()
+
+_ACTIVE_AI_CANCEL: threading.Event | None = None
+
+
+def _ai_flows_running() -> int:
+    """Number of in-flight device flows (used to block quitting mid-flash)."""
+    try:
+        from .. import qt_app
+
+        return int(qt_app._flows_running())
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _ai_probe_snapshot(device_key):
+    """Live identity probe for one device, as plain dicts ([] on failure).
+
+    USB/ADB probing belongs on the caller's worker thread — the GUI thread
+    never calls this.
+    """
+    try:
+        return [
+            asdict(probe)
+            for probe in ai_device_probe.probe_devices(
+                pinned_key=device_key, timeout=20
+            )
+        ]
+    except Exception:  # noqa: BLE001 - identity is optional context
+        return []
+
+
+def _ai_merge_probe(device, probes, device_key):
+    """Fold the probe matching *device_key* into the registry snapshot.
+
+    Only gaps are filled: a value the window already knows is never replaced.
+    An errored probe still contributes its ``detail``/``error`` evidence; a
+    failed or empty probe leaves *device* unchanged.
+    """
+    if not isinstance(device, dict):
+        return
+    probe = next(
+        (
+            candidate
+            for candidate in probes or []
+            if isinstance(candidate, dict)
+            and candidate.get("key") == device_key
+        ),
+        None,
+    )
+    if probe is None:
+        return
+    for field in ("model", "android", "build", "serial"):
+        value = str(probe.get(field) or "").strip()
+        if value and not str(device.get(field) or "").strip():
+            device[field] = value
+    for field in ("identity_source", "model_known", "detail", "error"):
+        if field in probe:
+            device[field] = probe[field]
+
+
+def cancel_active_ai() -> bool:
+    """Cancel an in-flight advisor request. Returns True when one was active."""
+    event = _ACTIVE_AI_CANCEL
+    if event is None:
+        return False
+    event.set()
+    return True
 
 
 class _AiPanelHeader(QFrame):
@@ -117,7 +201,25 @@ class AiPageMixin:
         return self._ai_sessions
 
     def _ai_config(self):
-        """Build a provider config from QSettings + the keyring."""
+        """Build and cache a provider config from QSettings + the keyring."""
+        defaults = {
+            "ai_preset": "openai",
+            "ai_base_url": "",
+            "ai_model": "",
+            "ai_max_tokens": 1200,
+            "ai_timeout": 60,
+            "ai_temperature": 0.2,
+            "ai_language": "",
+        }
+        fingerprint_values = []
+        for key, default in defaults.items():
+            value = self.settings.value(key, default)
+            fingerprint_values.append("" if value is None else str(value))
+        fingerprint = tuple(fingerprint_values)
+        cached = getattr(self, "_ai_config_cache", None)
+        if cached is not None and cached[0] == fingerprint:
+            return cached[1]
+
         preset_id = self.settings.value("ai_preset", "openai") or "openai"
         chosen = ai_provider.preset(str(preset_id))
         base_url = self.settings.value("ai_base_url", "") or chosen.base_url
@@ -130,15 +232,24 @@ class AiPageMixin:
             timeout = float(self.settings.value("ai_timeout", 60))
         except (TypeError, ValueError):
             timeout = 60.0
-        return ai_provider.ProviderConfig(
+        try:
+            temperature = float(self.settings.value("ai_temperature", 0.2))
+        except (TypeError, ValueError):
+            temperature = 0.2
+        if temperature != temperature:  # NaN is not a usable provider setting.
+            temperature = 0.2
+        config = ai_provider.ProviderConfig(
             preset_id=chosen.id,
             kind=chosen.kind,
             base_url=str(base_url),
             model=str(model),
             api_key=ai_keys.get_key(chosen.id) or "",
+            temperature=min(2.0, max(0.0, temperature)),
             max_tokens=max(64, max_tokens),
             timeout=max(5.0, timeout),
         )
+        self._ai_config_cache = (fingerprint, config)
+        return config
 
     def _ai_ready(self):
         """``(ready, reason)`` — keyring first (when a key is needed), then config."""
@@ -164,16 +275,20 @@ class AiPageMixin:
         """Intent classification for the local FlashPilot Assistant."""
         try:
             assistant = ai_assistant.FlashPilotAssistant.from_default(
-                flows=bridge.flow_list() or []
+                flows=bridge.flow_list() or [],
+                translate=lambda text: self.tr(text),
             )
         except Exception:  # noqa: BLE001
-            assistant = ai_assistant.FlashPilotAssistant.from_default()
+            assistant = ai_assistant.FlashPilotAssistant.from_default(
+                translate=lambda text: self.tr(text)
+            )
         return assistant.intent(question, log_tail=log_tail)
 
     # ------------------------------------------------------------------
     # Page
     # ------------------------------------------------------------------
     def _build_ai_page(self):
+        self._ai_sweep_temp_recordings()
         panel = QFrame()
         panel.setObjectName("card")
         panel.setStyleSheet(_card_qss())
@@ -183,6 +298,8 @@ class AiPageMixin:
 
         head = QHBoxLayout()
         head.setSpacing(10)
+        self._ai_mark = AdvisorMark(size=26)
+        head.addWidget(self._ai_mark, 0)
         head.addWidget(SectionTitle(self.tr("ADVISOR (BETA)")), 1)
         self._ai_status = QLabel("")
         self._ai_status.setStyleSheet(f"color:{C['dim']}; font-size:11px;")
@@ -295,18 +412,21 @@ class AiPageMixin:
         self._ai_input.textChanged.connect(self._ai_input_changed)
         input_row.addWidget(self._ai_input, 1)
 
-        self._ai_mic_btn = QPushButton(self.tr("\U0001f3a4"))
-        self._ai_mic_btn.setFixedSize(30, 30)
-        self._ai_mic_btn.setStyleSheet(_btn_ghost())
-        self._ai_mic_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._ai_mic_btn.setToolTip(self.tr("Record voice (Ctrl+Shift+M)"))
+        self._ai_mic_btn = MicButton(
+            size=30,
+            tooltip=self.tr("Record voice (Ctrl+Shift+M)"),
+            accessible_name=self.tr("Record voice"),
+        )
         self._ai_mic_btn.clicked.connect(self._ai_toggle_recording)
         input_row.addWidget(self._ai_mic_btn)
 
-        self._ai_send_btn = QPushButton(self.tr("\u2191"))
-        self._ai_send_btn.setFixedSize(30, 30)
-        self._ai_send_btn.setStyleSheet(self._ai_chatgpt_send_style())
-        self._ai_send_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._ai_send_btn = GlyphButton(
+            SEND,
+            size=30,
+            primary=True,
+            tooltip=self.tr("Send"),
+            accessible_name=self.tr("Send"),
+        )
         self._ai_send_btn.clicked.connect(self._ai_send)
         self._ai_send_btn.setEnabled(False)
         input_row.addWidget(self._ai_send_btn)
@@ -320,6 +440,26 @@ class AiPageMixin:
         self._ai_stop_btn.setEnabled(False)
         self._ai_stop_btn.clicked.connect(self._ai_stop)
         actions_row.addWidget(self._ai_stop_btn)
+
+        self._ai_retry_btn = GlyphButton(
+            RETRY,
+            size=30,
+            tooltip=self.tr("Retry answer"),
+            accessible_name=self.tr("Retry answer"),
+        )
+        self._ai_retry_btn.setEnabled(False)
+        self._ai_retry_btn.clicked.connect(self._ai_retry)
+        actions_row.addWidget(self._ai_retry_btn)
+
+        self._ai_copy_btn = GlyphButton(
+            COPY,
+            size=30,
+            tooltip=self.tr("Copy answer"),
+            accessible_name=self.tr("Copy answer"),
+        )
+        self._ai_copy_btn.setEnabled(False)
+        self._ai_copy_btn.clicked.connect(self._ai_copy)
+        actions_row.addWidget(self._ai_copy_btn)
 
         attach_btn = QPushButton(self.tr("Attach"))
         attach_btn.setStyleSheet(_btn_ghost())
@@ -357,6 +497,12 @@ class AiPageMixin:
         clear.setCursor(Qt.CursorShape.PointingHandCursor)
         clear.clicked.connect(self._ai_clear_history)
         foot.addWidget(clear)
+
+        self._ai_audit_btn = QPushButton(self.tr("Audit trail"))
+        self._ai_audit_btn.setStyleSheet(_btn_ghost())
+        self._ai_audit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._ai_audit_btn.clicked.connect(self._ai_show_audit)
+        foot.addWidget(self._ai_audit_btn)
         foot.addStretch(1)
         note = QLabel(self.tr("Read-only advisor — it cannot flash or unlock anything."))
         note.setWordWrap(True)
@@ -369,6 +515,7 @@ class AiPageMixin:
         self._ai_refresh_sessions()
         self._ai_render_history()
         self._ai_refresh_status()
+        threading.Thread(target=ai_retrieval.prewarm, daemon=True).start()
         return panel
 
     def _ai_toggle(self, key, default):
@@ -438,6 +585,8 @@ class AiPageMixin:
         head = QHBoxLayout(header)
         head.setContentsMargins(4, 2, 4, 2)
         head.setSpacing(6)
+        self._ai_panel_mark = AdvisorMark(size=22)
+        head.addWidget(self._ai_panel_mark, 0)
         title = QLabel(self.tr("ADVISOR (BETA)"))
         title.setStyleSheet(
             f"color:{C['text']}; font-size:11px; font-weight:800;"
@@ -514,18 +663,21 @@ class AiPageMixin:
         panel_input_row.setSpacing(6)
         panel_input_row.addWidget(self._ai_panel_input, 1)
 
-        self._ai_panel_mic_btn = QPushButton(self.tr("\U0001f3a4"))
-        self._ai_panel_mic_btn.setFixedSize(26, 26)
-        self._ai_panel_mic_btn.setStyleSheet(_btn_ghost())
-        self._ai_panel_mic_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._ai_panel_mic_btn.setToolTip(self.tr("Record voice"))
+        self._ai_panel_mic_btn = MicButton(
+            size=26,
+            tooltip=self.tr("Record voice"),
+            accessible_name=self.tr("Record voice"),
+        )
         self._ai_panel_mic_btn.clicked.connect(self._ai_toggle_recording)
         panel_input_row.addWidget(self._ai_panel_mic_btn)
 
-        self._ai_panel_send_btn = QPushButton(self.tr("\u2191"))
-        self._ai_panel_send_btn.setFixedSize(26, 26)
-        self._ai_panel_send_btn.setStyleSheet(self._ai_chatgpt_send_style())
-        self._ai_panel_send_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._ai_panel_send_btn = GlyphButton(
+            SEND,
+            size=26,
+            primary=True,
+            tooltip=self.tr("Send"),
+            accessible_name=self.tr("Send"),
+        )
         self._ai_panel_send_btn.clicked.connect(self._ai_panel_send)
         self._ai_panel_send_btn.setEnabled(False)
         panel_input_row.addWidget(self._ai_panel_send_btn)
@@ -539,6 +691,26 @@ class AiPageMixin:
         self._ai_panel_stop_btn.setEnabled(False)
         self._ai_panel_stop_btn.clicked.connect(self._ai_stop)
         controls_row.addWidget(self._ai_panel_stop_btn)
+
+        self._ai_panel_retry_btn = GlyphButton(
+            RETRY,
+            size=26,
+            tooltip=self.tr("Retry answer"),
+            accessible_name=self.tr("Retry answer"),
+        )
+        self._ai_panel_retry_btn.setEnabled(False)
+        self._ai_panel_retry_btn.clicked.connect(self._ai_panel_retry)
+        controls_row.addWidget(self._ai_panel_retry_btn)
+
+        self._ai_panel_copy_btn = GlyphButton(
+            COPY,
+            size=26,
+            tooltip=self.tr("Copy answer"),
+            accessible_name=self.tr("Copy answer"),
+        )
+        self._ai_panel_copy_btn.setEnabled(False)
+        self._ai_panel_copy_btn.clicked.connect(self._ai_copy)
+        controls_row.addWidget(self._ai_panel_copy_btn)
         controls_row.addStretch(1)
         grip = QSizeGrip(panel)
         grip.setFixedSize(14, 14)
@@ -629,6 +801,29 @@ class AiPageMixin:
                 out.append(view)
         return out
 
+    def _ai_refresh_action_state(self):
+        """Keep Retry/Copy availability in sync with the shared transcript."""
+        messages = self._ai_chat().messages
+        has_user = any(
+            message.get("role") == "user"
+            and str(message.get("content") or "").strip()
+            for message in messages
+        )
+        has_assistant = any(
+            message.get("role") == "assistant"
+            and str(message.get("content") or "").strip()
+            for message in messages
+        )
+        retry_enabled = has_user and not getattr(self, "_ai_busy", False)
+        for name in ("_ai_retry_btn", "_ai_panel_retry_btn"):
+            button = getattr(self, name, None)
+            if button is not None:
+                button.setEnabled(retry_enabled)
+        for name in ("_ai_copy_btn", "_ai_panel_copy_btn"):
+            button = getattr(self, name, None)
+            if button is not None:
+                button.setEnabled(has_assistant)
+
     def _ai_render_history(self, view=None):
         targets = [view] if view is not None else self._ai_views()
         md = self._ai_build_markdown(self._ai_chat().messages)
@@ -637,6 +832,7 @@ class AiPageMixin:
                 continue
             target.setMarkdown(md)
             self._ai_scroll_bottom(target)
+        self._ai_refresh_action_state()
 
     def _ai_build_markdown(self, messages, streaming=""):
         parts: list[str] = []
@@ -657,18 +853,28 @@ class AiPageMixin:
             self._ai_streaming = ""
         return self._ai_streaming
 
-    def _ai_render_user(self, text, view=None):
-        return
-
-    def _ai_render_assistant(self, text, view=None):
-        return
+    def _ai_chunk_flush_timer(self):
+        timer = getattr(self, "_ai_chunk_timer", None)
+        if timer is None:
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setInterval(50)
+            timer.timeout.connect(self._ai_flush_chunks)
+            self._ai_chunk_timer = timer
+        return timer
 
     def _ai_begin_reply(self, view=None):
+        timer = self._ai_chunk_flush_timer()
+        timer.stop()
+        self._ai_chunk_buffer = []
+        self._ai_stream_view = view
+        self._ai_stream_follow = {}
         self._ai_streaming = ""
         targets = [view] if view is not None else self._ai_views()
         for target in targets:
             if target is None:
                 continue
+            self._ai_stream_follow[target] = True
             target.setMarkdown(
                 self._ai_build_markdown(self._ai_chat().messages, streaming="")
             )
@@ -678,16 +884,43 @@ class AiPageMixin:
         if not chunk:
             return
         self._ai_streaming = getattr(self, "_ai_streaming", "") + chunk
+        buffer = getattr(self, "_ai_chunk_buffer", None)
+        if buffer is None:
+            buffer = self._ai_chunk_buffer = []
+            self._ai_stream_view = view
+        buffer.append(chunk)
+        timer = self._ai_chunk_flush_timer()
+        if not timer.isActive():
+            timer.start()
+
+    def _ai_flush_chunks(self):
+        """Coalesce provider chunks into one transcript render per 50 ms."""
+        buffer = getattr(self, "_ai_chunk_buffer", None)
+        if not buffer:
+            return
+        self._ai_chunk_buffer = []
+        view = getattr(self, "_ai_stream_view", None)
         targets = [view] if view is not None else self._ai_views()
+        follow = getattr(self, "_ai_stream_follow", None)
+        if follow is None:
+            follow = self._ai_stream_follow = {}
+        md = self._ai_build_markdown(
+            self._ai_chat().messages, streaming=self._ai_streaming
+        )
         for target in targets:
             if target is None:
                 continue
-            target.setMarkdown(
-                self._ai_build_markdown(
-                    self._ai_chat().messages, streaming=self._ai_streaming
-                )
-            )
-            self._ai_scroll_bottom(target)
+            bar = target.verticalScrollBar()
+            previous = bar.value()
+            # Recompute from the actual scrollbar so a user who scrolled back
+            # to the bottom resumes following, while an upward scroll sticks.
+            following = previous >= bar.maximum() - 4
+            follow[target] = following
+            target.setMarkdown(md)
+            if following:
+                self._ai_scroll_bottom(target)
+            else:
+                bar.setValue(min(previous, bar.maximum()))
 
     def _ai_scroll_bottom(self, view):
         bar = view.verticalScrollBar()
@@ -714,18 +947,11 @@ class AiPageMixin:
                 page_send.setEnabled(self._ai_send_ready())
             if panel_send is not None:
                 panel_send.setEnabled(self._ai_panel_send_ready())
+        self._ai_refresh_action_state()
 
     # ------------------------------------------------------------------
     # ChatGPT-style input affordances (compact pill + inline round send)
     # ------------------------------------------------------------------
-    def _ai_chatgpt_send_style(self):
-        """ChatGPT's round, inline send control (arrow-up inside a circle)."""
-        return (
-            f"QPushButton {{ background:{C['accent']}; color:#ffffff; border:none;"
-            f" border-radius:15px; font-size:14px; font-weight:800; }}"
-            f"QPushButton:disabled {{ background:{C['inset']}; color:{C['mute']}; }}"
-        )
-
     def _ai_input_changed(self):
         """ChatGPT-style: the send button lights up only when there is text."""
         if getattr(self, "_ai_busy", False):
@@ -760,36 +986,192 @@ class AiPageMixin:
     # ------------------------------------------------------------------
     # Context from the live window
     # ------------------------------------------------------------------
+    @staticmethod
+    def _ai_first_value(*values):
+        """First non-placeholder device value, normalised to display text."""
+        for value in values:
+            if value is None:
+                continue
+            text = str(value).strip()
+            if text and text != "--":
+                return text
+        return None
+
+    def _ai_device_state_for_key(self, device_key):
+        """Build an identity snapshot from one selected ``list_devices`` row.
+
+        Window-wide tiles and live-identity caches deliberately are not used:
+        with two phones attached they can belong to a different selection.
+        """
+        state = {
+            "model": None,
+            "brand": None,
+            "chip": None,
+            "engine": None,
+            "device_type": None,
+            "transport": None,
+            "mode": None,
+            "adb": None,
+            "android": None,
+            "build": None,
+            "serial": None,
+            "device_key": device_key,
+            "captured_at": time.time(),
+        }
+        if not device_key:
+            return state
+        try:
+            rows = device_registry.list_devices()
+        except Exception:  # noqa: BLE001 - context is optional, never fatal
+            rows = []
+        row = next(
+            (
+                candidate for candidate in rows
+                if isinstance(candidate, dict)
+                and candidate.get("key") == device_key
+            ),
+            None,
+        )
+        if row is None:
+            return state
+
+        usb = row.get("usb") if isinstance(row.get("usb"), dict) else {}
+        adb = row.get("adb") if isinstance(row.get("adb"), dict) else {}
+        transports = row.get("transports") or []
+        if isinstance(transports, str):
+            transports = [transports]
+        transport = self._ai_first_value(
+            row.get("transport"),
+            ", ".join(str(item) for item in transports if str(item).strip()),
+        )
+        state.update({
+            "model": self._ai_first_value(
+                row.get("model"), usb.get("model"), usb.get("product")
+            ),
+            "brand": self._ai_first_value(
+                row.get("brand"), usb.get("brand"), usb.get("manufacturer")
+            ),
+            "chip": self._ai_first_value(row.get("chip"), usb.get("chip")),
+            "engine": self._ai_first_value(row.get("engine"), usb.get("engine")),
+            "device_type": self._ai_first_value(
+                row.get("device_type"), usb.get("device_type")
+            ),
+            "transport": transport,
+            "mode": self._ai_first_value(
+                row.get("mode"), row.get("usb_mode"), transport
+            ),
+            "adb": self._ai_first_value(row.get("adb_state"), adb.get("state")),
+            "android": self._ai_first_value(
+                row.get("android"), row.get("android_ver"),
+                adb.get("android"), adb.get("android_ver"),
+                usb.get("android"), usb.get("android_ver"),
+            ),
+            "build": self._ai_first_value(
+                row.get("build"), adb.get("build"), usb.get("build")
+            ),
+            "serial": self._ai_first_value(
+                row.get("serial"), usb.get("serial"), adb.get("serial")
+            ),
+        })
+        return state
+
     def ai_device_state(self):
         """The selected device as a redaction-ready dict for the advisor."""
-        def tile(name):
-            card = getattr(self, "info", {}).get(name)
-            try:
-                text = card.value.text().strip()
-            except Exception:  # noqa: BLE001
-                return None
-            return None if text in ("", "--") else text
+        return self._ai_device_state_for_key(getattr(self, "_display_key", None))
 
-        return {
-            "model": tile("Device Model") or getattr(self, "_cached_model", None),
-            "device_type": getattr(self, "_cached_device_type", None),
-            "transport": tile("Interface"),
-            "mode": tile("USB Mode"),
-            "adb": tile("ADB Status") or getattr(self, "_cached_adb_status", None),
-            "build": tile("Build Number") or getattr(self, "_cached_build", None),
-            "android": tile("Android Ver") or getattr(self, "_cached_android", None),
-            "serial": getattr(self, "_cached_serial", None),
-        }
+    def ai_log_tail(self, lines=120, device_key=None):
+        """The newest ANSI-free console lines for the selected device.
 
-    def ai_log_tail(self, lines=120):
-        """The last *lines* console lines, ANSI-free."""
+        Per-device job logs are authoritative when the job layer provides them.
+        The global buffer remains only as a compatibility fallback for older job
+        layers (and for the existing single-device/unscoped behaviour).
+        """
+        limit = max(1, int(lines))
+        if device_key:
+            logs_for_device = getattr(jobs, "logs_for_device", None)
+            if callable(logs_for_device):
+                try:
+                    scoped = logs_for_device(device_key, limit)
+                except Exception:  # noqa: BLE001 - never substitute another phone's logs
+                    return ""
+                return "\n".join(str(line) for line in (scoped or [])[-limit:])
         buffer = getattr(self, "_log_buffer", []) or []
-        tail = buffer[-max(1, int(lines)):]
+        tail = buffer[-limit:]
         return "\n".join(plain for _level, plain in tail)
+
+    def _ai_context_snapshot(self, log_lines=120, include_device=True, include_log=True):
+        """Capture identity and logs against one immutable device selection."""
+        device_key = getattr(self, "_display_key", None)
+        device = (
+            self._ai_device_state_for_key(device_key) if include_device else None
+        )
+        log_tail = (
+            self.ai_log_tail(log_lines, device_key=device_key) if include_log else ""
+        )
+        return device_key, device, log_tail
 
     # ------------------------------------------------------------------
     # Actions
     # ------------------------------------------------------------------
+    def _ai_retry(self):
+        self._ai_retry_from(
+            getattr(self, "_ai_input", None), self._ai_send
+        )
+
+    def _ai_panel_retry(self):
+        self._ai_retry_from(
+            getattr(self, "_ai_panel_input", None), self._ai_panel_send
+        )
+
+    def _ai_retry_from(self, input_widget, submit):
+        """Regenerate the last answer without duplicating its user turn."""
+        if getattr(self, "_ai_busy", False) or input_widget is None:
+            return
+        chat = self._ai_chat()
+        messages = chat.messages
+        for index in range(len(messages) - 1, -1, -1):
+            message = messages[index]
+            if message.get("role") != "user":
+                continue
+            question = str(message.get("content") or "").strip()
+            if question:
+                break
+        else:
+            return
+
+        # Drop the old question and every trailing assistant turn; _ai_submit
+        # appends the question again exactly once. Use ChatHistory's atomic
+        # save rather than clear/re-append, which would rewrite old timestamps.
+        del chat._messages[index:]
+        chat.save()
+        self._ai_render_history()
+        input_widget.setPlainText(question)
+        input_widget.setFocus()
+        submit()
+
+    def _ai_copy(self):
+        """Copy the newest assistant turn, reporting clipboard failures."""
+        answer = next(
+            (
+                str(message.get("content") or "")
+                for message in reversed(self._ai_chat().messages)
+                if message.get("role") == "assistant"
+                and str(message.get("content") or "").strip()
+            ),
+            "",
+        )
+        if not answer:
+            return
+        try:
+            clipboard = QApplication.clipboard()
+            if clipboard is None:
+                raise RuntimeError(self.tr("Clipboard is unavailable."))
+            clipboard.setText(answer)
+        except Exception as exc:  # noqa: BLE001
+            self.show_toast(self.tr("Copy failed"), str(exc), "error")
+            return
+        self.show_toast(self.tr("Answer copied"), "", "success")
+
     def _ai_open_settings(self):
         self._on_section("settings")
         try:
@@ -808,16 +1190,32 @@ class AiPageMixin:
         except Exception:  # noqa: BLE001
             return []
 
-    def _ai_answer_local(self, question, device=None, log_tail=None, history=None):
-        """Answer *question* from the FlashPilot Assistant's local KB.
+    def _ai_answer_local(
+        self,
+        question,
+        device=None,
+        log_tail=None,
+        history=None,
+        include_device=True,
+        include_log=True,
+        include_docs=True,
+        defer_ui=False,
+        device_key=_AI_UNSET,
+        action_sink=None,
+        probes=None,
+    ):
+        """Append only the assistant turn for a local knowledge-base answer.
 
-        Grounds the answer in the live console tail, the selected device (ADB
-        status and friends) and the flow registry — and corrects wrong flow-key
-        commands. *history* (prior user questions) gives follow-up turns context.
-        Still read-only: nothing here executes a flow.
-
-        Returns True when an answer was produced, False when the assistant had
-        nothing to say for this question.
+        ``include_device`` and ``include_log`` are explicit so disabling a
+        context toggle can never fall back to reading that context here.
+        ``include_docs`` does the same for the operation-notes index: off
+        builds the assistant with no corpus at all.
+        ``probes`` is an optional, already-collected live device snapshot
+        (gathered on the caller's worker thread) used only for a
+        ``device_status`` turn; when it is not supplied the probe runs here.
+        ``defer_ui`` is used by the submission worker: transcript persistence
+        happens here, while widgets and toasts are handled back on the GUI
+        thread by ``_ai_finish``.
         """
         if not question:
             return False
@@ -825,21 +1223,76 @@ class AiPageMixin:
             flows = bridge.flow_list() or []
         except Exception:  # noqa: BLE001
             flows = []
-        assistant = ai_assistant.FlashPilotAssistant.from_default(flows=flows)
-        if device is None:
-            device = self.ai_device_state()
-        if log_tail is None:
-            log_tail = self.ai_log_tail(60)
+        if include_docs:
+            assistant = ai_assistant.FlashPilotAssistant.from_default(
+                flows=flows,
+                translate=lambda text: self.tr(text),
+            )
+        else:
+            # Notes toggle off: no index at all, so a disabled toggle can
+            # never fall back to reading the notes.
+            assistant = ai_assistant.FlashPilotAssistant(
+                flows=flows,
+                translate=lambda text: self.tr(text),
+            )
+        if device_key is _AI_UNSET:
+            device_key = (
+                device.get("device_key") if isinstance(device, dict) else None
+            ) or getattr(self, "_display_key", None)
+        if include_device and device is None:
+            device = self._ai_device_state_for_key(device_key)
+        elif not include_device:
+            device = None
+        if include_log and log_tail is None:
+            try:
+                log_lines = int(self.settings.value("ai_log_lines", 120))
+            except (TypeError, ValueError):
+                log_lines = 120
+            log_tail = self.ai_log_tail(log_lines, device_key=device_key)
+        elif not include_log:
+            log_tail = ""
+
+        intent = assistant.intent(question, log_tail=log_tail)
+        if intent == "device_status" and probes is None:
+            # USB/ADB probing belongs to the caller's worker thread. Only the
+            # composed, serial-masked answer reaches the persisted transcript.
+            probes = _ai_probe_snapshot(device_key)
         result = assistant.ask(
-            question, log_tail=log_tail, device=device, flows=flows, history=history
+            question,
+            log_tail=log_tail,
+            device=device,
+            flows=flows,
+            history=history,
+            probes=probes,
         )
         if not result.complete:
-            self.show_toast(
-                self.tr("Assistant has no answer"),
-                self.tr("No matching FlashPilot knowledge yet."),
-                "warning",
+            ai_audit.log_event(
+                "refusal", question=question, provider="local", intent=intent
             )
+            if not defer_ui:
+                self.show_toast(
+                    self.tr("Assistant has no answer"),
+                    self.tr("No matching FlashPilot knowledge yet."),
+                    "warning",
+                )
             return False
+        action = getattr(result, "action", None)
+        if isinstance(action, dict) and action.get("type") == "quit":
+            if _ai_flows_running() > 0:
+                result.answer = assistant._tr(ai_assistant._QUIT_BLOCKED_SOURCE)
+                action = None
+        elif isinstance(action, dict) and action.get("type") == "set_language":
+            target_code = i18n.language_code(action.get("language"))
+            if target_code:
+                # The confirmation is already in the newly selected language.
+                template = i18n.translate_for(
+                    target_code, ai_assistant._LANGUAGE_CHANGED_SOURCE
+                )
+                result.answer = template.format(
+                    language=action.get("language_name")
+                    or ai_assistant.languages.language_for(target_code).name
+                )
+        result.action = action
         text = result.answer
         if result.corrections:
             text = "\n\n".join(result.corrections) + "\n\n" + text
@@ -852,34 +1305,72 @@ class AiPageMixin:
                 )
             )
         self._ai_chat().append("assistant", text)
-        self._ai_render_history()
+        ai_audit.log_event(
+            "local", question=question, provider="local", intent=intent
+        )
+        if action_sink is not None and action:
+            action_sink.append(action)
+        if not defer_ui:
+            self._ai_render_history()
+            if action:
+                self._ai_apply_action(action)
         return True
 
     def _ai_ask_local(self):
-        """Answer a question from the FlashPilot Assistant's text knowledge base.
-
-        Grounds the answer in the live console tail, the selected device (ADB
-        status and friends) and the flow registry — and corrects wrong flow-key
-        commands. Still read-only: nothing here executes a flow.
-        """
+        """Record and answer a question with the local text knowledge base."""
+        if getattr(self, "_ai_busy", False):
+            return
         question = self._ai_input.toPlainText().strip()
         if not question:
             return
+        if self._ai_assistant_intent(question) in (
+            "device_status", "language", "quit",
+        ):
+            # Match the send path: probing, control-command answers and their
+            # UI action stay on the worker/`_ai_finish` lifecycle so the GUI
+            # thread is never touched from a worker.
+            self._ai_submit(
+                self._ai_input,
+                getattr(self, "_ai_view", None),
+                getattr(self, "_ai_send_btn", None),
+                getattr(self, "_ai_stop_btn", None),
+                force_local=True,
+            )
+            return
+        include_device = self.settings.value("ai_include_device", True, type=bool)
+        include_log = self.settings.value("ai_include_log", True, type=bool)
+        include_docs = self.settings.value("ai_include_docs", True, type=bool)
+        try:
+            log_lines = int(self.settings.value("ai_log_lines", 120))
+        except (TypeError, ValueError):
+            log_lines = 120
+        device_key, device, log_tail = self._ai_context_snapshot(
+            log_lines, include_device=include_device, include_log=include_log
+        )
+        history = self._ai_local_history()
+        self._ai_chat().append("user", question)
+        self._ai_render_history()
         self._ai_answer_local(
             question,
-            device=self.ai_device_state(),
-            log_tail=self.ai_log_tail(60),
-            history=self._ai_local_history(),
+            device=device,
+            log_tail=log_tail,
+            history=history,
+            include_device=include_device,
+            include_log=include_log,
+            include_docs=include_docs,
+            device_key=device_key,
         )
 
     def _ai_diagnose(self):
+        if getattr(self, "_ai_busy", False):
+            return
         prompt = self.tr(
             "Explain exactly why the last operation failed, using the console "
             "tail and the selected device."
         )
         self._ai_input.setPlainText(prompt)
         self._ai_input.setFocus()
-        self._ai_refresh_status()
+        self._ai_send()
 
     def _ai_attach(self):
         from PyQt6.QtWidgets import QFileDialog
@@ -908,6 +1399,35 @@ class AiPageMixin:
     # ------------------------------------------------------------------
     # Voice recording (ChatGPT-style mic button)
     # ------------------------------------------------------------------
+    def _ai_sweep_temp_recordings(self):
+        """Remove only abandoned advisor WAVs, never other temp files."""
+        directory = tempfile.gettempdir()
+        cutoff = time.time() - _AI_RECORDING_STALE_SECONDS
+        active = os.path.abspath(getattr(self, "_ai_recording_path", "") or "")
+        try:
+            entries = os.scandir(directory)
+        except OSError:
+            return
+        with entries:
+            for entry in entries:
+                if (
+                    not entry.name.startswith(_AI_RECORDING_PREFIX)
+                    or not entry.name.endswith(".wav")
+                ):
+                    continue
+                try:
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    if active and os.path.abspath(entry.path) == active:
+                        continue
+                    if entry.stat(follow_symlinks=False).st_mtime >= cutoff:
+                        continue
+                    os.remove(entry.path)
+                except OSError:
+                    # Another process may have removed it, or it may still be
+                    # owned by a running recorder. Cleanup is best-effort only.
+                    continue
+
     def _ai_toggle_recording(self):
         """Start or stop voice recording. On stop, transcribe and fill input."""
         # QMediaRecorder.record() is asynchronous: recorderState() still reports
@@ -933,6 +1453,9 @@ class AiPageMixin:
 
             self._ai_recorder = QMediaRecorder()
             self._ai_capture_session.setRecorder(self._ai_recorder)
+            self._ai_recorder.errorOccurred.connect(
+                lambda _err, msg: self._ai_recorder_failed(msg)
+            )
 
             # Configure WAV format.
             fmt = QMediaFormat()
@@ -943,7 +1466,9 @@ class AiPageMixin:
             self._ai_recorder.setAudioChannelCount(1)
 
             # Temp file for recording.
-            fd, path = tempfile.mkstemp(suffix=".wav")
+            fd, path = tempfile.mkstemp(
+                prefix=_AI_RECORDING_PREFIX, suffix=".wav"
+            )
             os.close(fd)
             os.remove(path)  # recorder will create it
             self._ai_recording_path = path
@@ -974,6 +1499,17 @@ class AiPageMixin:
         if path:
             self._ai_transcribe(path)
 
+    def _ai_recorder_failed(self, message=""):
+        """Stop cleanly when the recorder backend reports an error."""
+        if not getattr(self, "_ai_recording", False):
+            return
+        self._ai_recording = False
+        self._ai_set_recording_ui(False)
+        self._ai_teardown_recorder()
+        self.show_toast(
+            self.tr("Recording failed"), str(message or "").strip(), "error"
+        )
+
     def _ai_teardown_recorder(self):
         """Release the previous capture objects and drop any stale temp file."""
         recorder = getattr(self, "_ai_recorder", None)
@@ -1002,12 +1538,20 @@ class AiPageMixin:
 
     def _ai_set_recording_ui(self, recording):
         """Swap the mic buttons between record and stop states."""
-        for btn in (getattr(self, "_ai_mic_btn", None),
-                    getattr(self, "_ai_panel_mic_btn", None)):
+        for btn, idle_tooltip in (
+            (getattr(self, "_ai_mic_btn", None),
+             self.tr("Record voice (Ctrl+Shift+M)")),
+            (getattr(self, "_ai_panel_mic_btn", None), self.tr("Record voice")),
+        ):
             if btn is None:
                 continue
-            btn.setText("\u23f9" if recording else "\U0001f3a4")
-            btn.setStyleSheet(_btn_primary() if recording else _btn_ghost())
+            btn.set_recording(recording)
+            btn.setAccessibleName(
+                self.tr("Stop recording") if recording else self.tr("Record voice")
+            )
+            btn.setToolTip(
+                self.tr("Stop recording") if recording else idle_tooltip
+            )
         if getattr(self, "_ai_status", None) is not None:
             self._ai_status.setText(
                 self.tr("Recording\u2026 speak now") if recording
@@ -1077,7 +1621,8 @@ class AiPageMixin:
                     os.remove(audio_path)
                 except OSError:
                     pass
-                self._ai_recording_path = None
+                if getattr(self, "_ai_recording_path", None) == audio_path:
+                    self._ai_recording_path = None
 
             def finish():
                 self._ai_teardown_recorder()
@@ -1209,6 +1754,106 @@ class AiPageMixin:
             "success",
         )
 
+    def _ai_audit_summary_text(self, counts=None):
+        """Human-readable event counts, with no question text or identifiers."""
+        counts = ai_audit.summary() if counts is None else counts
+        if not counts:
+            return self.tr("No audit events recorded.")
+        return "\n".join(
+            f"{event}: {counts[event]}" for event in sorted(counts)
+        )
+
+    def _ai_show_audit(self):
+        """Show the local advisor audit summary and its explicit clear action."""
+        dialog = QDialog(self)
+        dialog.setWindowTitle(self.tr("AI audit trail"))
+        dialog.setModal(False)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(12)
+
+        summary = QPlainTextEdit()
+        summary.setReadOnly(True)
+        summary.setPlainText(self._ai_audit_summary_text())
+        summary.setStyleSheet(
+            f"QPlainTextEdit {{ background:{C['inset']}; color:{C['text']};"
+            f" border:1px solid {C['border']}; border-radius:10px;"
+            f" padding:8px; font-size:12px; }}"
+        )
+        layout.addWidget(summary)
+
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        clear_btn = QPushButton(self.tr("Clear audit trail"))
+        clear_btn.setStyleSheet(_btn_danger())
+        clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        clear_btn.clicked.connect(lambda: self._ai_clear_audit(dialog))
+        buttons.addWidget(clear_btn)
+        buttons.addStretch(1)
+        close_btn = QPushButton(self.tr("Close"))
+        close_btn.setStyleSheet(_btn_ghost())
+        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        close_btn.clicked.connect(dialog.close)
+        buttons.addWidget(close_btn)
+        layout.addLayout(buttons)
+
+        self._ai_audit_dialog = dialog
+        self._ai_audit_summary = summary
+        self._ai_audit_clear_btn = clear_btn
+        dialog.resize(380, 220)
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
+    def _ai_clear_audit(self, dialog=None):
+        """Clear audit events after confirmation; never overstate the result."""
+        counts = ai_audit.summary()
+        if not counts:
+            self.show_toast(
+                self.tr("Audit trail"),
+                self.tr("No audit events to clear."),
+                "info",
+            )
+            return
+        parent = dialog if dialog is not None else self
+        answer = QMessageBox.question(
+            parent,
+            self.tr("Clear audit trail?"),
+            self.tr("Delete all advisor audit events from this machine?"),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            removed = ai_audit.clear()
+            remaining = ai_audit.summary()
+        except Exception as exc:  # noqa: BLE001 - honest UI even for test/custom stores
+            self.show_toast(
+                self.tr("Audit trail not cleared"), str(exc), "error"
+            )
+            return
+        if remaining:
+            if dialog is not None and hasattr(self, "_ai_audit_summary"):
+                self._ai_audit_summary.setPlainText(
+                    self._ai_audit_summary_text(remaining)
+                )
+            self.show_toast(
+                self.tr("Audit trail not cleared"),
+                self.tr("Audit events are still recorded."),
+                "error",
+            )
+            return
+        if dialog is not None and hasattr(self, "_ai_audit_summary"):
+            self._ai_audit_summary.setPlainText(
+                self._ai_audit_summary_text({})
+            )
+        self.show_toast(
+            self.tr("Audit trail cleared"),
+            self.tr("Audit events removed: {count}").format(count=removed),
+            "success",
+        )
+
     def _ai_render_suggestions(self, suggestions=None):
         box = getattr(self, "_ai_suggest_box", None)
         if box is None:
@@ -1257,15 +1902,6 @@ class AiPageMixin:
             ),
             "info",
         )
-        self._ai_chat().clear()
-        self._ai_render_history()
-        self._ai_render_suggestions([])
-        self._ai_refresh_history_note()
-        self.show_toast(
-            self.tr("Chat history deleted"),
-            self.tr("The advisor transcript was removed from this machine."),
-            "success",
-        )
 
     def _ai_send(self):
         self._ai_submit(
@@ -1283,41 +1919,20 @@ class AiPageMixin:
             getattr(self, "_ai_panel_stop_btn", None),
         )
 
-    def _ai_submit(self, input_widget, view, send_btn, stop_btn):
+    def _ai_submit(self, input_widget, view, send_btn, stop_btn, force_local=False):
         """Send whatever is in *input_widget*, streaming into *view*.
 
         Shared by the page and the floating panel so both surfaces use one
-        transcript, one provider config and one cancel event.
+        transcript, one provider config and one cancel event. All provider and
+        local-assistant work happens on the worker, never on the GUI thread.
         """
+        global _ACTIVE_AI_CANCEL
         if getattr(self, "_ai_busy", False) or input_widget is None:
             return
         question = input_widget.toPlainText().strip()
         if not question:
             return
         ready, reason = self._ai_ready()
-        if not ready:
-            # Offline fallback: when no provider backend is available, answer
-            # from the local FlashPilot Assistant's knowledge base instead of
-            # dropping the user on settings. Still read-only — nothing executes.
-            try:
-                _log_lines = int(
-                    self.settings.value("ai_log_lines", 120, type=int) or 120
-                )
-            except (TypeError, ValueError):
-                _log_lines = 120
-            answered = self._ai_answer_local(
-                question,
-                device=self.ai_device_state()
-                if self.settings.value("ai_include_device", True, type=bool)
-                else None,
-                log_tail=self.ai_log_tail(_log_lines),
-                history=self._ai_local_history(),
-            )
-            if not answered:
-                self.show_toast(self.tr("Advisor unavailable"), reason, "warning")
-                self._ai_open_settings()
-            return
-
         cfg = self._ai_config()
         include_device = self.settings.value("ai_include_device", True, type=bool)
         include_log = self.settings.value("ai_include_log", True, type=bool)
@@ -1326,36 +1941,30 @@ class AiPageMixin:
             log_lines = int(self.settings.value("ai_log_lines", 120))
         except (TypeError, ValueError):
             log_lines = 120
-        device = self.ai_device_state() if include_device else None
-        log_tail = self.ai_log_tail(log_lines) if include_log else ""
+        device_key, device, log_tail = self._ai_context_snapshot(
+            log_lines,
+            include_device=include_device,
+            include_log=include_log,
+        )
         history = self._ai_chat().messages
+        local_history = self._ai_local_history()
+        language = i18n.current_language()
 
-        # Small talk / meta turns (greeting, farewell, capability, off-topic)
-        # are answered deterministically by the local FlashPilot Assistant —
-        # no provider round-trip, still read-only.
-        if self._ai_assistant_intent(question, log_tail) in (
-            "greeting", "farewell", "capability", "off_topic",
-        ):
-            answered = self._ai_answer_local(
-                question,
-                device=device,
-                log_tail=log_tail,
-                history=self._ai_local_history(),
-            )
-            if not answered:
-                self.show_toast(self.tr("Advisor unavailable"), reason, "warning")
-                self._ai_open_settings()
-            return
-
-        self._ai_render_user(question, view)
+        # Every path records the question exactly once. The local helper only
+        # appends its assistant turn; the cloud turn is appended by _ai_finish.
         self._ai_chat().append("user", question)
         input_widget.clear()
         self._ai_begin_reply(view)
 
         self._ai_busy = True
         self._ai_cancel = threading.Event()
-        if send_btn is not None:
-            send_btn.setEnabled(False)
+        _ACTIVE_AI_CANCEL = self._ai_cancel
+        cancel = self._ai_cancel
+        for button in (getattr(self, "_ai_send_btn", None),
+                       getattr(self, "_ai_panel_send_btn", None)):
+            if button is not None:
+                button.setEnabled(False)
+        self._ai_refresh_action_state()
         if stop_btn is not None:
             stop_btn.setEnabled(True)
         if getattr(self, "_ai_status", None) is not None:
@@ -1366,63 +1975,162 @@ class AiPageMixin:
         def work():
             pieces: list[str] = []
             usage: dict = {}
+            suggestions: list = []
+            dropped: list[str] = []
+            error = None
+            local = False
+            answered = None
+            action = None
+            actions: list = []
+            probes: list[dict] = []
             try:
-                flows = bridge.flow_list() or []
-                index = ai_retrieval.default_index() if include_docs else None
-                built = ai_context.build_messages(
-                    question,
-                    flows=flows,
-                    device=device,
-                    log_tail=log_tail,
-                    history=history,
-                    index=index,
-                    include_docs=include_docs,
-                    log_lines=log_lines,
-                )
-                suggestions = ai_classify.classify(
-                    log_tail, flows if isinstance(flows, list) else [], question
-                )
-                ai_audit.log_event(
-                    "request",
-                    question=question,
-                    provider=cfg.preset_id,
-                    model=cfg.model,
-                    input_tokens=built.input_tokens,
-                    docs=built.used_docs,
-                    causes=built.matched_causes,
-                )
-                for chunk in ai_provider.stream_chat(
-                    cfg, built.messages, cancel=self._ai_cancel.is_set,
-                    usage_out=usage,
+                intent = self._ai_assistant_intent(question, log_tail)
+                # The live identity probe runs here, on the worker, exactly
+                # once per submission: the GUI thread never probes, and the
+                # device-status branch reuses this snapshot instead of
+                # probing a second time.
+                if include_device and device_key:
+                    probes = _ai_probe_snapshot(device_key)
+                    _ai_merge_probe(device, probes, device_key)
+                if force_local or not ready or intent in (
+                    "greeting", "farewell", "capability", "off_topic",
+                    "language", "quit",
                 ):
-                    pieces.append(chunk)
-                    self._ui.ui.emit(
-                        lambda c=chunk: self._ai_append_chunk(c, view)
+                    local = True
+                    answered = self._ai_answer_local(
+                        question,
+                        device=device,
+                        log_tail=log_tail,
+                        history=local_history,
+                        include_device=include_device,
+                        include_log=include_log,
+                        include_docs=include_docs,
+                        defer_ui=True,
+                        device_key=device_key,
+                        action_sink=actions,
+                        probes=probes,
                     )
+                    if actions:
+                        action = actions[-1]
+                else:
+                    flows = bridge.flow_list() or []
+                    index = ai_retrieval.default_index() if include_docs else None
+                    built = ai_context.build_messages(
+                        question,
+                        flows=flows,
+                        device=device,
+                        log_tail=log_tail,
+                        history=history,
+                        index=index,
+                        include_docs=include_docs,
+                        log_lines=log_lines,
+                        language=language,
+                    )
+                    dropped = list(built.dropped)
+                    suggestions = ai_classify.classify(
+                        log_tail, flows if isinstance(flows, list) else [], question
+                    )
+                    ai_audit.log_event(
+                        "request",
+                        question=question,
+                        provider=cfg.preset_id,
+                        model=cfg.model,
+                        input_tokens=built.input_tokens,
+                        docs=built.used_docs,
+                        causes=built.matched_causes,
+                    )
+                    for chunk in ai_provider.stream_chat(
+                        cfg, built.messages, cancel=cancel.is_set,
+                        usage_out=usage,
+                    ):
+                        pieces.append(chunk)
+                        self._ui.ui.emit(
+                            lambda c=chunk: self._ai_append_chunk(c, view)
+                        )
+            except Exception as exc:  # noqa: BLE001
+                error = str(exc)
+            finally:
+                # One completion emission for success, a broken stream, and
+                # setup errors alike. In particular, suggestions is always
+                # bound and _ai_finish always restores the busy/buttons state.
                 text = "".join(pieces).strip()
                 self._ui.ui.emit(
-                    lambda: self._ai_finish(text, usage, None, question, view, suggestions)
-                )
-            except Exception as exc:  # noqa: BLE001
-                message = str(exc)
-                self._ui.ui.emit(
                     lambda: self._ai_finish(
-                        "".join(pieces).strip(), usage, message, question, view, suggestions
+                        text,
+                        usage,
+                        error,
+                        question,
+                        view,
+                        suggestions,
+                        dropped=dropped,
+                        local=local,
+                        answered=answered,
+                        reason=reason,
+                        action=action,
                     )
                 )
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _ai_finish(self, text, usage, error, question, view=None, suggestions=None):
+    def _ai_finish(
+        self,
+        text,
+        usage,
+        error,
+        question,
+        view=None,
+        suggestions=None,
+        dropped=None,
+        local=False,
+        answered=None,
+        reason="",
+        action=None,
+    ):
+        global _ACTIVE_AI_CANCEL
         self._ai_busy = False
+        timer = getattr(self, "_ai_chunk_timer", None)
+        if timer is not None:
+            timer.stop()
+        self._ai_flush_chunks()
+        self._ai_chunk_buffer = []
         self._ai_streaming = ""
+        if _ACTIVE_AI_CANCEL is getattr(self, "_ai_cancel", None):
+            _ACTIVE_AI_CANCEL = None
         for btn in (getattr(self, "_ai_stop_btn", None),
                     getattr(self, "_ai_panel_stop_btn", None)):
             if btn is not None:
                 btn.setEnabled(False)
+        if error:
+            # A broken provider stream is part of the conversation, not a
+            # transient overlay: keep partial output and the failure together
+            # so rebuilding either transcript view cannot lose the error.
+            error_text = self.tr("Error: {error}").format(
+                error=str(error).replace("\n", " ")
+            )
+            text = f"{text}\n\n{error_text}" if text else error_text
         if text:
             self._ai_chat().append("assistant", text)
-        if error:
+        if usage.get("truncated"):
+            self._ai_chat().append(
+                "assistant", self.tr("Answer was cut off by the token limit.")
+            )
+        if dropped:
+            self._ai_chat().append(
+                "assistant",
+                self.tr("Context trimmed: {labels}").format(
+                    labels=", ".join(self.tr(str(label)) for label in dropped)
+                ),
+            )
+        if local:
+            if answered is False:
+                self.show_toast(
+                    self.tr("Assistant has no answer"),
+                    self.tr("No matching FlashPilot knowledge yet."),
+                    "warning",
+                )
+                self.show_toast(self.tr("Advisor unavailable"), reason, "warning")
+                self._ai_open_settings()
+        elif error:
             ai_audit.log_event(
                 "error", question=question, provider=self._ai_config().preset_id,
                 detail=error,
@@ -1437,16 +2145,61 @@ class AiPageMixin:
                 chars=len(text),
             )
         md = self._ai_build_markdown(self._ai_chat().messages)
-        if error:
-            md = (md + "\n\n---\n\n**Advisor**\n\n_Error: "
-                  + error.replace("\n", " ") + "_") if md else (
-                "**Advisor**\n\n_Error: " + error.replace("\n", " ") + "_"
-            )
+        follow = getattr(self, "_ai_stream_follow", {})
         for target in self._ai_views():
+            bar = target.verticalScrollBar()
+            previous = bar.value()
+            following = previous >= bar.maximum() - 4
+            follow[target] = following
             target.setMarkdown(md)
-            self._ai_scroll_bottom(target)
+            if following:
+                self._ai_scroll_bottom(target)
+            else:
+                bar.setValue(min(previous, bar.maximum()))
         self._ai_render_suggestions(suggestions)
         self._ai_refresh_status()
+        if action:
+            self._ai_apply_action(action)
+
+    def _ai_apply_action(self, action):
+        """Apply a deterministic assistant/advisor housekeeping action.
+
+        Only UI housekeeping is allowed here: switching the selected interface
+        language (persisted like the Settings picker) or quitting FlashPilot.
+        Device operations are never possible through this path.
+        """
+        if not isinstance(action, dict):
+            return False
+        kind = action.get("type")
+        if kind == "set_language":
+            code = i18n.language_code(action.get("language"))
+            try:
+                supported = {
+                    str(row.get("code"))
+                    for row in i18n.available_languages()
+                    if isinstance(row, dict)
+                }
+            except Exception:  # noqa: BLE001
+                supported = set()
+            if not supported:
+                supported = {
+                    lang.code for lang in ai_assistant.languages.LANGUAGES
+                }
+            if not code or code not in supported:
+                return False
+            try:
+                self.settings.setValue("ui_language", code)
+            except Exception:  # noqa: BLE001
+                pass
+            if code != i18n.current_language():
+                self._switch_ui_language(code)
+            return True
+        if kind == "quit":
+            if _ai_flows_running() > 0:
+                return False
+            QTimer.singleShot(0, self.close)
+            return True
+        return False
 
     # ------------------------------------------------------------------
     # Settings handlers (AI section)
@@ -1474,6 +2227,7 @@ class AiPageMixin:
             self.show_toast(self.tr("Key not saved"), str(exc), "error")
             return
         self._ai_key.clear()
+        self._ai_config_cache = None
         self._ai_refresh_key_state()
         self._ai_refresh_status()
         self.show_toast(
@@ -1485,6 +2239,7 @@ class AiPageMixin:
     def _ai_clear_key(self):
         preset_id = self.settings.value("ai_preset", "openai") or "openai"
         ai_keys.delete_key(str(preset_id))
+        self._ai_config_cache = None
         self._ai_refresh_key_state()
         self._ai_refresh_status()
         self.show_toast(self.tr("API key removed"), "", "success")

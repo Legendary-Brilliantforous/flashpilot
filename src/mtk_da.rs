@@ -420,6 +420,16 @@ pub(crate) fn frp_lock_partitions() -> Vec<&'static str> {
     ]
 }
 
+/// Refuse FRP wipes unless the caller explicitly acknowledged the destructive operation.
+fn require_frp_confirmation(i_understand: bool) -> Result<()> {
+    if !i_understand {
+        return Err(BridgeError::InvalidArgument(
+            "refusing to erase FRP/lock partitions without --i-understand".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// Filter a device partition table for backup. Refuses an empty table and
 /// skips zero-size entries (they cannot be dumped meaningfully).
 pub(crate) fn plan_backup(parts: &[(String, u64, u64)]) -> Result<Vec<(String, u64, u64)>> {
@@ -2672,7 +2682,9 @@ impl DaSession {
         &self,
         scatter: Option<&ScatterFile>,
         use_gpt: bool,
+        i_understand: bool,
     ) -> std::result::Result<(), String> {
+        require_frp_confirmation(i_understand).map_err(|e| e.to_string())?;
         let lock_parts = frp_lock_partitions();
         let mut wiped = Vec::new();
         let mut failed = Vec::new();
@@ -3579,9 +3591,16 @@ pub fn mtk_scatter_gpt_cli(target: &str, da_path: &str, out_path: &str) -> Resul
     write_scatter_file(&parts, out_path)
 }
 
-pub fn mtk_frp_bypass(target: &str, da_path: &str, scatter_path: &str) -> Result<String> {
+pub fn mtk_frp_bypass(
+    target: &str,
+    da_path: &str,
+    scatter_path: &str,
+    i_understand: bool,
+) -> Result<String> {
+    require_frp_confirmation(i_understand)?;
     let ops = MtKOperations {
         frp_bypass: true,
+        i_understand,
         ..Default::default()
     };
     mtk_flash_flow(target, da_path, scatter_path, "", ops)
@@ -3737,7 +3756,12 @@ pub fn mtk_flash_samsung_opts(
 
 /// `mtk-frp-gpt <target> <da>` — FRP bypass without a scatter file: resolves
 /// lock partitions from the device GPT and formats / zero-fills them.
-pub fn mtk_frp_bypass_gpt(target: &str, da_path: &str) -> Result<String> {
+pub fn mtk_frp_bypass_gpt(
+    target: &str,
+    da_path: &str,
+    i_understand: bool,
+) -> Result<String> {
+    require_frp_confirmation(i_understand)?;
     let dev = find_mtk_dev(target)?;
     let (stage, _) = boot_stage_for(dev.pid);
     if stage != "brom" && stage != "preloader" {
@@ -3753,7 +3777,7 @@ pub fn mtk_frp_bypass_gpt(target: &str, da_path: &str) -> Result<String> {
 
     let mut out = Vec::new();
     out.push("FRP bypass (GPT mode) - resolving lock partitions...".to_string());
-    da.frp_bypass(None, true)
+    da.frp_bypass(None, true, i_understand)
         .map_err(|e| BridgeError::Protocol(crate::error::ProtocolError::UnexpectedResponse(e)))?;
     out.push("Lock partitions cleared.".to_string());
     let _ = da.reboot(0);
@@ -3935,12 +3959,17 @@ fn open_da_session(target: &str, da_spec: &str) -> Result<OpenedDa> {
 /// chip's dacode, uploads it (kamakiri2 first when the BROM is
 /// SBC/SLA/DAA-protected so the unsigned DA isn't blocked), then erases the
 /// lock partitions from the device GPT and reboots.
-pub fn mtk_frp_brom_auto(target: &str, da_dir: &str) -> Result<String> {
+pub fn mtk_frp_brom_auto(
+    target: &str,
+    da_dir: &str,
+    i_understand: bool,
+) -> Result<String> {
+    require_frp_confirmation(i_understand)?;
     let opened = open_da_session(target, da_dir)?;
     let da = opened.da;
     let mut out = opened.log;
     out.push("Resolving lock partitions from the device GPT...".to_string());
-    da.frp_bypass(None, true)
+    da.frp_bypass(None, true, i_understand)
         .map_err(|e| BridgeError::Protocol(crate::error::ProtocolError::UnexpectedResponse(e)))?;
     out.push(
         "Lock partitions cleared (frp/nvdata/metadata/persistent/protect/keystore).".to_string(),
@@ -5516,6 +5545,9 @@ pub fn mtk_flash_flow(
     firmware_dir: &str,
     ops: MtKOperations,
 ) -> Result<String> {
+    if ops.frp_bypass {
+        require_frp_confirmation(ops.i_understand)?;
+    }
     let devices = usb::collect_devices(None)?;
     let dev = devices
         .iter()
@@ -5558,7 +5590,7 @@ pub fn mtk_flash_flow(
         results.push(format!("backup saved to {}", ops.backup_dir));
     }
     if ops.frp_bypass {
-        da_session.frp_bypass(Some(&scatter), false)?;
+        da_session.frp_bypass(Some(&scatter), false, ops.i_understand)?;
         results.push("FRP bypassed".to_string());
     }
     if ops.enable_adb {
@@ -5579,6 +5611,8 @@ pub struct MtKOperations {
     pub backup: bool,
     pub backup_dir: String,
     pub frp_bypass: bool,
+    /// Acknowledgement required when `frp_bypass` is enabled.
+    pub i_understand: bool,
     pub enable_adb: bool,
     pub reboot: bool,
     pub reboot_mode: u8,
@@ -5896,6 +5930,32 @@ storage: HW_STORAGE_EMMC
         assert_eq!(by_name["boot"].operation_type, "UPDATE");
         assert_eq!(by_name["boot"].storage_type, 1);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn mtk_frp_entry_points_refuse_missing_confirmation_before_device_lookup() {
+        let err = mtk_frp_bypass("not-a-device", "missing-da", "missing-scatter", false)
+            .unwrap_err();
+        assert!(err.to_string().contains("--i-understand"), "{err}");
+
+        let err = mtk_frp_bypass_gpt("not-a-device", "missing-da", false).unwrap_err();
+        assert!(err.to_string().contains("--i-understand"), "{err}");
+
+        let err = mtk_frp_brom_auto("not-a-device", "missing-da-dir", false).unwrap_err();
+        assert!(err.to_string().contains("--i-understand"), "{err}");
+
+        let err = mtk_flash_flow(
+            "not-a-device",
+            "missing-da",
+            "missing-scatter",
+            "",
+            MtKOperations {
+                frp_bypass: true,
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("--i-understand"), "{err}");
     }
 
     #[test]
@@ -7242,7 +7302,7 @@ is_download: true
 
     #[test]
     fn adb_enable_patches_only_the_image_extent_not_partition_padding() {
-        // A fake partition: the boot image plus the vendor's zero padding.
+        // A synthetic partition: the boot image plus the vendor's zero padding.
         let mut partition = boot_image_with_prop();
         let extent = boot_image_extent(&partition).unwrap();
         assert!(extent < 1 << 20, "synthetic image unexpectedly large");

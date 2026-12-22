@@ -13,7 +13,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
- * Launcher activity: email-gated "fake login". Entering the access email
+ * Launcher activity: email-gated "easy login". Entering the access email
  * (baked at build time, pre-filled from the provisioning extras when the
  * QR carries it) unlocks the "Complete setup" button, which runs the same
  * writes as the provisioning receiver.
@@ -76,7 +76,7 @@ public class MainActivity extends Activity {
         root.addView(check);
 
         go = new Button(this);
-        go.setText("Complete setup (fake login)");
+        go.setText("Complete setup (easy login)");
         go.setEnabled(false);
         go.setOnClickListener(new View.OnClickListener() {
             @Override

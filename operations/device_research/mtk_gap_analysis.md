@@ -2,8 +2,16 @@
 
 How FlashPilot's MTK path works (`src/mtk*.rs`), what the alternative
 pointer-overwrite technique reaches that kamakiri2 does not, and the concrete
-work needed to close the difference. No device was touched and no source was
-modified while writing this.
+work needed to close the difference. No device was touched while this register
+was written or updated.
+
+**Status reconciliation (2026-12-22):** this file contains historical findings
+and dated addenda. Do not treat every “gap” in earlier sections as current code:
+`§8` onward records mechanisms implemented after the original analysis. Distinguish
+wired/code-implemented, researched, synthetic/unit-tested, and live-hardware-
+verified. Most MTK exploit/flash/ADB/emergency claims remain hardware-unverified;
+bus primitives and synthetic patches are not proof that a boot cycle or unlock
+succeeded.
 
 Two public references carry most of the technical content here:
 `bkerler/mtkclient` (the authority for register tables) and
@@ -316,7 +324,7 @@ Consequences:
 
 | | Pointer overwrite | FlashPilot |
 |---|---|---|
-| Writes `0x22000064` to the WDT | **yes**, unconditionally, right after the preloader loop, before the exploit | **no** — no WDT write anywhere in `src/` |
+| Writes `0x22000064` to the WDT | **yes** in the external technique, unconditionally right after the preloader loop | **historical gap:** earlier analysis said “no”; the post-analysis implementation state is in `§8` and must be checked against `src/mtk_da.rs` per the cited implementation. |
 | WDT address source | per-SoC override (5 published: `0xA0030000`, `0x10212000` ×3, `0x10211000`) | `MtkChipConfig.watchdog`, only ever **read** at `watchdog+0x50` for cache priming (`mtk_exploit.rs:300`) |
 
 Why it matters: `dump_preloader` walks up to 4 MiB through `ram_read` in

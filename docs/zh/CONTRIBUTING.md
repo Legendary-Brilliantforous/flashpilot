@@ -222,7 +222,7 @@ cargo test                      # Rust 单元测试（incl. MTK stage mapping, S
 - `tests/test_carrier_lock.py` — SIM 锁 verdict + MTK 补丁门禁 + DA 发现。
 - `tests/test_odin_safety.py` — tar.md5 校验、BL 门禁、odin4 flag 协商。
 - `tests/test_pit.py` — Samsung PIT 解析。
-- `tests/test_bridge_io.py`、`tests/test_fus.py` — 桥接 I/O + Samsung 固件下载器。
+- `tests/test_bridge_io.py`、`tests/test_firmware_hub.py` — 桥接 I/O + Samsung 固件下载器。
 
 若你添加 Rust 逻辑，在同文件添加 `#[test]` 模块。若你添加 flows，给 fake/offline context 能运行的 flow 加 pytest。新的 resolver 必须接受 `key=None`；新测试应覆盖多设备过滤（见 `test_devices.py`），而非假设一部手机。
 

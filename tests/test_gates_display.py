@@ -40,13 +40,13 @@ def _button(win, job=None, mode=None, command=None):
 def _drive(win, monkeypatch, key, action_ids=None, error=None):
     from python.core import bridge as _bridge
 
-    def fake_actions_for(k, timeout=30):
+    def stub_actions_for(k, timeout=30):
         assert k == key
         if error is not None:
             raise error
         return {"key": k, "actions": [{"id": a} for a in (action_ids or [])]}
 
-    monkeypatch.setattr(_bridge, "actions_for", fake_actions_for)
+    monkeypatch.setattr(_bridge, "actions_for", stub_actions_for)
     win._display_key = key
     win._last_device_list_sig = ("test-sig",)
     win._gate_cache = {}
@@ -91,11 +91,11 @@ def test_fail_open_without_selection(win, monkeypatch):
 
     called = []
 
-    def fake_actions_for(k, timeout=30):  # pragma: no cover
+    def stub_actions_for(k, timeout=30):  # pragma: no cover
         called.append(k)
         return {"key": k, "actions": []}
 
-    monkeypatch.setattr(_bridge, "actions_for", fake_actions_for)
+    monkeypatch.setattr(_bridge, "actions_for", stub_actions_for)
     win._display_key = None
     win._gate_cache = {}
     win._refresh_gates()
@@ -137,8 +137,8 @@ def test_qcom_corner_shows_adb_overlay(win, monkeypatch):
     # (the real bus may hold other hardware whose rows overwrite the
     # synthetic corner).
     _LAST_TEST_STATE["state"] = _dongle_state()
-    monkeypatch.setattr(_dev, "list_devices", _fake_list_for_state)
-    monkeypatch.setattr(_bridge, "list_merged", _fake_list_for_state)
+    monkeypatch.setattr(_dev, "list_devices", _stub_list_for_state)
+    monkeypatch.setattr(_bridge, "list_merged", _stub_list_for_state)
     win._on_device_state(_dongle_state())
     text = win.conn_state.text()
     assert "05c6:90b4" in text
@@ -155,29 +155,29 @@ def test_adb_begin_retries_transient_validation_once(win, monkeypatch):
     from python.core import jobs as _jobs
     from python.gui.qt_app import _flow_end
 
-    row = {"key": "adb:FAKE1234", "label": "Fake", "transports": ["ADB"],
-           "serial": "FAKE1234",
-           "usb": {"vid": 0x18D1, "serial": "FAKE1234"},
-           "adb": {"serial": "FAKE1234", "state": "device", "extra": ""}}
+    row = {"key": "adb:STUB1234", "label": "Stub", "transports": ["ADB"],
+           "serial": "STUB1234",
+           "usb": {"vid": 0x18D1, "serial": "STUB1234"},
+           "adb": {"serial": "STUB1234", "state": "device", "extra": ""}}
     monkeypatch.setattr(_dev, "candidates_for_modes", lambda modes: [row])
     calls = {"n": 0}
 
-    def fake_validate(key, aid):
+    def stub_validate(key, aid):
         calls["n"] += 1
-        assert (key, aid) == ("adb:FAKE1234", "adb_shell")
+        assert (key, aid) == ("adb:STUB1234", "adb_shell")
         if calls["n"] == 1:
             raise _bridge.BridgeError("USB error: Device not found")
         return {"allowed": True}
 
-    monkeypatch.setattr(_bridge, "validate_action", fake_validate)
+    monkeypatch.setattr(_bridge, "validate_action", stub_validate)
     try:
         serial, key, flux = win._adb_begin("Battery report", "battery_report")
-        assert (serial, key) == ("FAKE1234", "adb:FAKE1234")
+        assert (serial, key) == ("STUB1234", "adb:STUB1234")
         assert flux is not None and flux.state == "VALIDATED"
         assert calls["n"] == 2
         _jobs.finish_job(flux.job_id, "CANCELLED", "test", "TEST")
     finally:
-        _flow_end(key="adb:FAKE1234")
+        _flow_end(key="adb:STUB1234")
 
 
 def test_adb_begin_no_retry_on_settled_refusal(win, monkeypatch):
@@ -186,26 +186,26 @@ def test_adb_begin_no_retry_on_settled_refusal(win, monkeypatch):
     from python.core import devices as _dev
     from python.gui.qt_app import _flow_end
 
-    row = {"key": "adb:FAKE1234", "label": "Fake", "transports": ["ADB"],
-           "serial": "FAKE1234",
-           "usb": {"vid": 0x18D1, "serial": "FAKE1234"},
-           "adb": {"serial": "FAKE1234", "state": "device", "extra": ""}}
+    row = {"key": "adb:STUB1234", "label": "Stub", "transports": ["ADB"],
+           "serial": "STUB1234",
+           "usb": {"vid": 0x18D1, "serial": "STUB1234"},
+           "adb": {"serial": "STUB1234", "state": "device", "extra": ""}}
     monkeypatch.setattr(_dev, "candidates_for_modes", lambda modes: [row])
     calls = {"n": 0}
 
-    def fake_validate(key, aid):
+    def stub_validate(key, aid):
         calls["n"] += 1
         raise _bridge.BridgeError("action not supported",
                                   code="ACTION_NOT_SUPPORTED")
 
-    monkeypatch.setattr(_bridge, "validate_action", fake_validate)
+    monkeypatch.setattr(_bridge, "validate_action", stub_validate)
     import time as _t
 
     start = _t.monotonic()
     try:
         assert win._adb_begin("Battery report", "battery_report") == (None, None, None)
     finally:
-        _flow_end(key="adb:FAKE1234")
+        _flow_end(key="adb:STUB1234")
     assert calls["n"] == 1
     assert _t.monotonic() - start < 2.0, "settled refusal must not sleep"
 
@@ -215,11 +215,11 @@ def test_pick_device_retries_empty_once(win, monkeypatch):
     it up — tools stop refusing with 'no device' mid-flap."""
     calls = {"n": 0}
 
-    def fake_choose(label, modes):
+    def stub_choose(label, modes):
         calls["n"] += 1
         return None if calls["n"] == 1 else "adb:X"
 
-    monkeypatch.setattr(win, "_choose_device", fake_choose)
+    monkeypatch.setattr(win, "_choose_device", stub_choose)
     assert win._pick_device("Battery report", "ADB") == "adb:X"
     assert calls["n"] == 2
 
@@ -227,11 +227,11 @@ def test_pick_device_retries_empty_once(win, monkeypatch):
 def test_pick_device_empty_twice_gives_up(win, monkeypatch):
     calls = {"n": 0}
 
-    def fake_choose(label, modes):
+    def stub_choose(label, modes):
         calls["n"] += 1
         return None
 
-    monkeypatch.setattr(win, "_choose_device", fake_choose)
+    monkeypatch.setattr(win, "_choose_device", stub_choose)
     import time as _t
 
     start = _t.monotonic()
@@ -245,18 +245,18 @@ def test_pick_device_falls_back_to_monitor_rows_when_scans_empty(win, monkeypatc
     DeviceMonitor's cached row is used before giving up."""
     monkeypatch.setattr(win, "_choose_device", lambda label, modes: None)
     monitor = getattr(win, "_monitor", None)
-    monkeypatch.setattr(monitor, "_last_state", {"ADB": [{"key": "adb:FAKE1234", "label": "Fake"}]})
-    assert win._pick_device("Battery report", "ADB") == "adb:FAKE1234"
+    monkeypatch.setattr(monitor, "_last_state", {"ADB": [{"key": "adb:STUB1234", "label": "Stub"}]})
+    assert win._pick_device("Battery report", "ADB") == "adb:STUB1234"
 
 
 def test_pick_device_cancel_never_retried(win, monkeypatch):
     calls = {"n": 0}
 
-    def fake_choose(label, modes):
+    def stub_choose(label, modes):
         calls["n"] += 1
         return "__cancelled__"
 
-    monkeypatch.setattr(win, "_choose_device", fake_choose)
+    monkeypatch.setattr(win, "_choose_device", stub_choose)
     assert win._pick_device("Battery report", "ADB") == "__cancelled__"
     assert calls["n"] == 1
 
@@ -272,7 +272,6 @@ def test_mtk_brom_pick_uses_longer_wait_budget():
     assert _device_pick_wait_seconds("MTK BROM") == 25.0
     assert _device_pick_wait_seconds({"ADB"}) == 2.5
     assert _device_pick_wait_seconds({"SPD"}) == 25.0
-    assert _device_pick_wait_seconds({"Samsung BROM"}) == 25.0
 
 
 def test_pick_device_mtk_brom_waits_then_gives_up(win, monkeypatch):
@@ -314,8 +313,8 @@ def test_mtk_corner_shows_adb_overlay(win, monkeypatch):
     from python.core import bridge as _bridge
 
     _LAST_TEST_STATE["state"] = _mtk_composite_state()
-    monkeypatch.setattr(_dev, "list_devices", _fake_list_for_state)
-    monkeypatch.setattr(_bridge, "list_merged", _fake_list_for_state)
+    monkeypatch.setattr(_dev, "list_devices", _stub_list_for_state)
+    monkeypatch.setattr(_bridge, "list_merged", _stub_list_for_state)
     win._on_device_state(_mtk_composite_state())
     text = win.conn_state.text()
     assert "0e8d:201c" in text
@@ -338,11 +337,11 @@ def test_adb_begin_server_row_fallback(win, monkeypatch):
                         lambda: [{"serial": "R9XFLAP1", "state": "device",
                                   "extra": ""}])
 
-    def fake_validate(key, aid):
+    def stub_validate(key, aid):
         assert (key, aid) == ("adb:R9XFLAP1", "adb_shell")
         return {"allowed": True}
 
-    monkeypatch.setattr(_bridge, "validate_action", fake_validate)
+    monkeypatch.setattr(_bridge, "validate_action", stub_validate)
     try:
         serial, key, flux = win._adb_begin("Battery report", "battery_report")
         assert (serial, key) == ("R9XFLAP1", "adb:R9XFLAP1")
@@ -391,7 +390,7 @@ def test_adb_begin_server_fallback_zero_warns(win, monkeypatch):
         _flow_end(key=None)
 
 
-def _fake_list_for_state(_unused=None):
+def _stub_list_for_state(_unused=None):
     """Merged rows for whatever synthetic state the test drives: the
     monitor's per-category devices become rows (hermetic list_devices /
     list_merged stand-in — the real bridge sees only the physical bus)."""
@@ -463,7 +462,7 @@ def test_two_device_switching_display(win, monkeypatch):
 
     # Hermetic: the rebuild's list_devices must see BOTH devices (the
     # real bridge only sees what is physically on the bus).
-    def fake_list():
+    def stub_list():
         st = _two_device_state()
         rows = []
         for d in st["mtk"] + st["qcom"]:
@@ -479,8 +478,8 @@ def test_two_device_switching_display(win, monkeypatch):
             })
         return rows
 
-    monkeypatch.setattr(_dev, "list_devices", fake_list)
-    monkeypatch.setattr(_bridge, "list_merged", fake_list)
+    monkeypatch.setattr(_dev, "list_devices", stub_list)
+    monkeypatch.setattr(_bridge, "list_merged", stub_list)
     win._on_device_state(_two_device_state())
     # Both rows present with the ADB overlay on each.
     rows = [win.device_list.item(i) for i in range(win.device_list.count())]
@@ -508,11 +507,11 @@ def test_refresh_retries_when_scan_drops_a_device(win, monkeypatch):
 
     def flaky_list():
         calls["n"] += 1
-        rows = fake_two_rows()
+        rows = stub_two_rows()
         # First scan drops the Tecno (mid re-enumeration); second sees both.
         return rows if calls["n"] >= 2 else rows[:1]
 
-    def fake_two_rows():
+    def stub_two_rows():
         st = _two_device_state()
         return [
             {"key": f"adb:{d['serial']}",
@@ -545,18 +544,18 @@ def test_adb_begin_multi_daemon_shows_picker(win, monkeypatch):
                                  {"serial": "B1", "state": "device", "extra": ""}])
     picked = {}
 
-    def fake_pick(keys):
+    def stub_pick(keys):
         picked["keys"] = keys
         return "adb:B1"
 
     monkeypatch.setattr(win, "_pick_from_keys",
-                        lambda label, keys: fake_pick(keys))
+                        lambda label, keys: stub_pick(keys))
 
-    def fake_validate(key, aid):
+    def stub_validate(key, aid):
         assert (key, aid) == ("adb:B1", "adb_shell")
         return {"allowed": True}
 
-    monkeypatch.setattr(_bridge, "validate_action", fake_validate)
+    monkeypatch.setattr(_bridge, "validate_action", stub_validate)
     try:
         serial, key, flux = win._adb_begin("Battery report", "battery_report")
         assert picked["keys"] == ["adb:A1", "adb:B1"]
@@ -604,14 +603,22 @@ def test_detect_mode_tecno_normal_boot_names_protocol_not_other():
     assert "PRELOADER" in _detect_mode([], [dict(tecno, pid=0x2000, interfaces=[])])
     assert "DA (flashing active)" in _detect_mode(
         [], [dict(tecno, pid=0x0004, interfaces=[])])
-    # Preloader USB VCOM variant (0x2001) names the preloader stage too.
-    assert "PRELOADER" in _detect_mode(
-        [], [dict(tecno, pid=0x2001, interfaces=[])])
+    # Preloader USB VCOM + OEM variant family names the preloader stage too.
+    for pid in (0x2001, 0xF200, 0xD1E9, 0xD1E2, 0xD1EC, 0xD1DD):
+        assert "PRELOADER" in _detect_mode(
+            [], [dict(tecno, pid=pid, interfaces=[])]), hex(pid)
+    # Emergency DA variants (0x0001/0x0002) name the DA stage.
+    for pid in (0x0001, 0x0002, 0x1004):
+        assert "DA (flashing active)" in _detect_mode(
+            [], [dict(tecno, pid=pid, interfaces=[])]), hex(pid)
 
     # A Samsung device with no recognizable interfaces still resolves via
     # the PID table (existing behavior unchanged).
     assert _detect_mode([{"vid": 0x04E8, "pid": 0x6860, "interfaces": []}],
                         []) == "NORMAL BOOT / SETUP WIZARD (MTP)"
+    # 0x685c is a normal-boot Samsung MTP PID, never a BootROM.
+    assert _detect_mode([{"vid": 0x04E8, "pid": 0x685C, "interfaces": []}],
+                        []) == "NORMAL BOOT (MTP) - pid 0x685c"
 
 
 def test_mode_chip_qualcomm_normal_is_not_mtp():
@@ -774,3 +781,41 @@ def test_spd_mode_is_brand_aware():
     d = {"vid": 0x1782, "pid": 0x4D00, "bus": 2, "address": 7,
          "manufacturer": "itel", "product": "", "interfaces": []}
     assert _spd_mode(d) == "ITEL SPD DOWNLOAD MODE (Spreadtrum FDL / BROM)"
+
+
+def test_battery_load_test_button_delegates_to_rust_flow(win, monkeypatch):
+    """General > Battery > Start Load Test must call the Rust
+    `battery_load_test` flow instead of measuring in Python (the old Python
+    handler treated microvolts as millivolts and kept USB charging on)."""
+    import threading
+
+    from python.core import bridge as _bridge
+    from python.core import core as _core
+
+    seen = {}
+    done = threading.Event()
+
+    class FakeFlow:
+        def __init__(self, key, label):
+            seen["key"] = key
+            seen["label"] = label
+
+        def run(self, ctx, log):
+            seen["serial"] = ctx.get("serial")
+            seen["device_key"] = ctx.get("device_key")
+            log("   >>> BATTERY IS GOOD - healthy, no replacement needed")
+            done.set()
+
+    def no_shell(*_a, **_k):
+        raise AssertionError("load test must not measure through Python adb_shell")
+
+    monkeypatch.setattr(win, "_adb_begin",
+                        lambda *_a, **_k: ("SER123", "adb:SER123", None))
+    monkeypatch.setattr(_core, "_RustFlow", FakeFlow)
+    monkeypatch.setattr(_bridge, "adb_shell", no_shell)
+
+    win._battery_load_test_run()
+    assert done.wait(2.0), "battery load test worker did not run"
+    assert seen["key"] == "battery_load_test"
+    assert seen["serial"] == "SER123"
+    assert seen["device_key"] == "adb:SER123"

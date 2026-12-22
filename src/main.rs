@@ -415,12 +415,15 @@ fn main() {
         }
         "mtk-frp-brom" => {
             if args.len() < 4 {
-                eprintln!("usage: flashpilot-bridge mtk-frp-brom <target> <da_dir>");
+                eprintln!("usage: flashpilot-bridge mtk-frp-brom <target> <da_dir> --i-understand");
                 eprintln!("  FRP bypass for ANY MediaTek device via BROM with the bundled");
                 eprintln!("  mtkclient DA containers (V5/V6) - no user-supplied DA needed.");
                 exit(2);
             }
-            mtk_da::mtk_frp_brom_auto(&args[2], &args[3])
+            (|| -> crate::error::Result<String> {
+                let confirmed = parse_ack_flags(&args[4..])?;
+                mtk_da::mtk_frp_brom_auto(&args[2], &args[3], confirmed)
+            })()
         }
         "mtk-backup-gpt" => {
             if args.len() < 5 {
@@ -666,18 +669,24 @@ fn main() {
             mtk_da::mtk_verify_part_cli(&target, &da, &entries)
         }
         "mtk-frp" => {
-            if args.len() < 4 {
-                eprintln!("usage: flashpilot-bridge mtk-frp <target> <da_file> <scatter_file>");
+            if args.len() < 5 {
+                eprintln!("usage: flashpilot-bridge mtk-frp <target> <da_file> <scatter_file> --i-understand");
                 exit(2);
             }
-            mtk_da::mtk_frp_bypass(&args[2], &args[3], &args[4])
+            (|| -> crate::error::Result<String> {
+                let confirmed = parse_ack_flags(&args[5..])?;
+                mtk_da::mtk_frp_bypass(&args[2], &args[3], &args[4], confirmed)
+            })()
         }
         "mtk-frp-gpt" => {
             if args.len() < 4 {
-                eprintln!("usage: flashpilot-bridge mtk-frp-gpt <target> <da_file>");
+                eprintln!("usage: flashpilot-bridge mtk-frp-gpt <target> <da_file> --i-understand");
                 exit(2);
             }
-            mtk_da::mtk_frp_bypass_gpt(&args[2], &args[3])
+            (|| -> crate::error::Result<String> {
+                let confirmed = parse_ack_flags(&args[4..])?;
+                mtk_da::mtk_frp_bypass_gpt(&args[2], &args[3], confirmed)
+            })()
         }
         "mtk-adb-enable" => {
             if args.len() < 5 {
@@ -1445,7 +1454,7 @@ fn main() {
         }
         "qcom-frp-reset" => {
             if args.len() < 3 {
-                eprintln!("usage: flashpilot-bridge qcom-frp-reset <target> [--programmer <path|auto>] [--wipe-data] [--storage auto|emmc|ufs]");
+                eprintln!("usage: flashpilot-bridge qcom-frp-reset <target> --i-understand [--programmer <path|auto>] [--wipe-data] [--storage auto|emmc|ufs]");
                 exit(2);
             }
             (|| -> crate::error::Result<String> {
@@ -1462,6 +1471,7 @@ fn main() {
                     opts.programmer.as_deref(),
                     opts.wipe_data,
                     storage,
+                    opts.i_understand,
                 )
             })()
         }
@@ -1491,7 +1501,7 @@ fn main() {
         }
         "spd-frp" => {
             if args.len() < 5 {
-                eprintln!("usage: flashpilot-bridge spd-frp <target> <fdl1> <fdl1_addr> [fdl2] [fdl2_addr]");
+                eprintln!("usage: flashpilot-bridge spd-frp <target> <fdl1> <fdl1_addr> [fdl2] [fdl2_addr] --i-understand");
                 exit(2);
             }
             let fdl1_addr = u32::from_str_radix(&args[4].trim_start_matches("0x"), 16)
@@ -1499,11 +1509,26 @@ fn main() {
                     eprintln!("invalid FDL1 address '{}'", args[4]);
                     exit(2);
                 });
-            let fdl2 = args.get(5).map(|s| s.as_str());
-            let fdl2_addr = args
-                .get(6)
-                .map(|s| u32::from_str_radix(s.trim_start_matches("0x"), 16).unwrap_or(0));
-            spd::spd_frp_cli(&args[2], &args[3], fdl1_addr, fdl2, fdl2_addr)
+            (|| -> crate::error::Result<String> {
+                let positional: Vec<&str> = args[5..]
+                    .iter()
+                    .filter(|arg| arg.as_str() != "--i-understand")
+                    .map(String::as_str)
+                    .collect();
+                let confirmed = args[5..].iter().any(|arg| arg == "--i-understand");
+                if positional.len() > 2 {
+                    return Err(crate::error::BridgeError::InvalidArgument(
+                        "spd-frp accepts at most <fdl2> <fdl2_addr> after FDL1".to_string(),
+                    ))
+                }
+                let fdl2 = positional.first().copied();
+                let fdl2_addr = positional
+                    .get(1)
+                    .map(|s| u32::from_str_radix(s.trim_start_matches("0x"), 16))
+                    .transpose()
+                    .map_err(|_| crate::error::BridgeError::InvalidArgument("invalid FDL2 address".to_string()))?;
+                spd::spd_frp_cli(&args[2], &args[3], fdl1_addr, fdl2, fdl2_addr, confirmed)
+            })()
         }
         "spd-backup" => {
             if args.len() < 8 {
@@ -1716,7 +1741,7 @@ fn main() {
             // spd-flash-pac <target> <pac> [--mode flash|frp|backup|erase]
             //                [--out <dir>] [--fdl1-addr 0x..] [--fdl2-addr 0x..] [--no-verify]
             if args.len() < 4 {
-                eprintln!("usage: flashpilot-bridge spd-flash-pac <target> <pac> [--mode flash|frp|backup|erase] [--out <dir>] [--frp-image <img>] [--extra part=file]... [--fdl1-addr 0x..] [--fdl2-addr 0x..] [--no-verify]");
+                eprintln!("usage: flashpilot-bridge spd-flash-pac <target> <pac> [--mode flash|frp|backup|erase] [--out <dir>] [--frp-image <img>] [--extra part=file]... [--fdl1-addr 0x..] [--fdl2-addr 0x..] [--no-verify] [--i-understand for frp/erase]");
                 exit(2);
             }
             let target = args[2].clone();
@@ -1768,6 +1793,7 @@ fn main() {
                         }
                     }
                     "--no-verify" => opts.verify = false,
+                    "--i-understand" => opts.i_understand = true,
                     other => {
                         eprintln!("unknown spd-flash-pac option '{other}'");
                         exit(2);
@@ -2450,6 +2476,7 @@ struct QcomCliOptions {
     programmer: Option<String>,
     storage: String,
     wipe_data: bool,
+    i_understand: bool,
     entries: Vec<String>,
 }
 
@@ -2484,6 +2511,22 @@ fn parse_usb_watch_seconds(raw: &[String]) -> std::result::Result<u64, String> {
     Ok(seconds)
 }
 
+/// Parse a command's acknowledgement-only options, rejecting typos rather
+/// than silently treating them as positional arguments.
+fn parse_ack_flags(raw: &[String]) -> crate::error::Result<bool> {
+    let mut confirmed = false;
+    for arg in raw {
+        if arg == "--i-understand" {
+            confirmed = true;
+        } else {
+            return Err(crate::error::BridgeError::InvalidArgument(format!(
+                "unknown option '{arg}' (expected --i-understand)"
+            )));
+        }
+    }
+    Ok(confirmed)
+}
+
 /// Parse the standalone Odin protocol command flags. `allow_ack` is false for
 /// reboot-download, which does not take the destructive `--i-understand` ack.
 fn parse_odin_protocol_flags(
@@ -2515,6 +2558,7 @@ fn parse_qcom_options(raw: &[String]) -> crate::error::Result<QcomCliOptions> {
         let arg = &raw[i];
         match arg.as_str() {
             "--wipe-data" => opts.wipe_data = true,
+            "--i-understand" => opts.i_understand = true,
             "--programmer" => {
                 i += 1;
                 let value = raw.get(i).ok_or_else(|| {

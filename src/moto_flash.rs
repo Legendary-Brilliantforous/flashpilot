@@ -11,7 +11,7 @@
 //! their server and were never visible client-side, so they are NOT
 //! replicated here — and a clean signed flash plus reboots does not
 //! itself enable ADB. If no ADB session appears in 3 cycles, the flow
-//! stops and names the realistic route (Easy Login QR, `frp_fake_login*`,
+//! stops and names the realistic route (Easy Login QR, `frp_easy_login*`,
 //! which needs no exploit at all). Nothing here pretends otherwise.
 
 use crate::error::{BridgeError, Result};
@@ -430,7 +430,7 @@ pub fn flow_moto_fb_frp(a: &MotoFbArgs, out: &mut Vec<String>) -> Result<()> {
     }
     out.push("3 cycles done, no authorized ADB session appeared.".to_string());
     out.push("A clean flash + reboots does not itself enable ADB — the".to_string());
-    out.push("realistic route is Easy Login QR (frp_fake_login*), which needs".to_string());
+    out.push("realistic route is Easy Login QR (frp_easy_login*), which needs".to_string());
     out.push("no exploit at all.".to_string());
     Err(BridgeError::DeviceState(
         crate::error::DeviceStateError::WrongMode {

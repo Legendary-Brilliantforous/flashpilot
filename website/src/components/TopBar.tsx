@@ -1,6 +1,6 @@
 import Logo from './Logo'
 import { REPO } from '../data/site'
-import { LOCALES, LOCALE, t } from '../i18n'
+import { LOCALES, LOCALE, localeHref, t } from '../i18n'
 
 const LINKS = [
   { href: '#protocols', label: t('Protocols') },
@@ -36,7 +36,7 @@ export default function TopBar() {
               onChange={(e) => {
                 const next = e.target.value
                 if (next && next !== LOCALE) {
-                  window.location.href = `../${next}/`
+                  window.location.href = localeHref(next as (typeof LOCALES)[number]['code'])
                 }
               }}
               aria-label={t('Language')}

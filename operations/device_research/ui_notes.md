@@ -9,6 +9,11 @@ Source of truth: `python/gui/devices.py`, `python/gui/nav.py`,
 `python/gui/qt_app.py`, `python/gui/widgets/action_row.py`,
 `python/gui/theme.py`.
 
+Evidence rule: a lit action means code wiring exists and the model/engine row
+supports the action; it does not mean the operation is live-hardware-verified.
+The UI must preserve the distinctions in `feature_logic_matrix.md`:
+researched, wired/code-implemented, mock/unit-tested, and live-hardware-verified.
+
 ---
 
 ## 1. Shape of the app
@@ -96,7 +101,7 @@ Beyond the brand drill-down there are four header hubs:
 | `build_adb_hub_page` | actions available over plain ADB (FRP, info, reboot, shell) |
 | `build_fastboot_hub_page` | fastboot actions (boot image, vbmeta, slot queries) |
 | `build_easylogin_hub_page` | one-tap flows that chain several transports |
-| `build_firmware_hub_page` | official firmware downloads per brand (`firmware_sources.md`): Samsung FUS, Transsion GMS OTA, Oplus OTA, Xiaomi MIUI, Motorola LMSA, Apple IPSW |
+| `build_firmware_hub_page` | official firmware lookup/download per brand (`firmware_sources.md`): Samsung FUS, Transsion GMS OTA, Oplus OTA, Xiaomi MIUI, Motorola LMSA, Apple IPSW. Downloads are provider/wiring-tested, not proof of live flashing or Apple restoration. |
 
 These exist because some operations are transport-first, not model-first: a user
 with an unknown device in ADB should not have to find a brand card first.

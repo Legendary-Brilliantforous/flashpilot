@@ -1,6 +1,6 @@
 import Logo from './Logo'
-import { BRANCH, DOC_LANGUAGES, REPO, repoLink } from '../data/site'
-import { t } from '../i18n'
+import { BRANCH, REPO, repoLink } from '../data/site'
+import { LOCALES, LOCALE, localeHref, t } from '../i18n'
 
 export default function Footer() {
   return (
@@ -66,20 +66,29 @@ export default function Footer() {
                   {t('Translation guide')}
                 </a>
               </li>
+              <li>
+                <a href={`${REPO}/tree/${BRANCH}/docs`} target="_blank" rel="noreferrer">
+                  {t('Translated READMEs')}
+                </a>
+              </li>
             </ul>
           </div>
 
           <div>
-            <h4>{t('Docs in your language')}</h4>
+            <h4>{t('Change language')}</h4>
+            {/* These translate the page in place. They deliberately never
+                link to a README: a language control that leaves the site is
+                not a language control. */}
             <div className="footer__langs">
-              {DOC_LANGUAGES.map((language) => (
+              {LOCALES.map((language) => (
                 <a
                   key={language.code}
-                  href={repoLink(`/docs/${language.code}/README.md`)}
-                  target="_blank"
-                  rel="noreferrer"
+                  href={localeHref(language.code)}
+                  lang={language.code}
+                  dir={language.dir}
+                  aria-current={language.code === LOCALE ? 'page' : undefined}
                 >
-                  {language.label}
+                  {language.name}
                 </a>
               ))}
             </div>

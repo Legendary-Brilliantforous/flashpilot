@@ -3,6 +3,13 @@
 use crate::config::{DeviceInfo, EndpointInfo, InterfaceInfo};
 use crate::error::{BridgeError, Result, UsbError};
 
+/// Linux-only serial (tty) discovery from sysfs + raw termios I/O channel.
+#[cfg(target_os = "linux")]
+pub mod serial;
+/// Event-driven USB/tty hotplug watch (udevadm primary, dmesg fallback).
+#[cfg(target_os = "linux")]
+pub mod monitor;
+
 // Re-export types for backward compatibility
 pub type UsbDeviceInfo = DeviceInfo;
 pub type UsbInterface = InterfaceInfo;
@@ -40,7 +47,17 @@ pub fn mode_hint(vid: u16, pid: u16, interfaces: &[InterfaceInfo]) -> String {
                 "qualcomm".to_string()
             }
         }
-        vid if crate::mtk::is_mtk_vid(vid) => "mediatek".to_string(),
+        vid if crate::mtk::is_mtk_vid(vid) => {
+            // Same stage table as `filtering::classify_mode` and
+            // `device::detect_capabilities` — no coarse "mediatek" for a
+            // BROM/preloader/DA that the PID proves.
+            match crate::mtk::boot_stage_for(pid).0 {
+                "brom" => "mediatek-brom".to_string(),
+                "preloader" => "mediatek-preloader".to_string(),
+                "da" => "mediatek-da".to_string(),
+                _ => "mediatek".to_string(),
+            }
+        }
         0x1782 => "spd".to_string(),
         0x05ac => "apple".to_string(),
         0x2207 => "rockchip".to_string(),
@@ -56,9 +73,13 @@ pub fn mode_hint(vid: u16, pid: u16, interfaces: &[InterfaceInfo]) -> String {
         0x04e8 => {
             if SAMSUNG_ODIN_PIDS.contains(&pid) {
                 "samsung-odin".to_string()
-            } else if has_adb {
+            } else if SAMSUNG_ADB_PIDS.contains(&pid) || has_adb {
                 "android-adb".to_string()
-            } else if has_mtp {
+            } else if pid == 0x685C || has_mtp {
+                // 0x685c is a normal-boot Samsung MTP/mass-storage PID.
+                // There is no Samsung BootROM at this VID/PID: Samsung
+                // MediaTek phones expose their BROM/preloader under the
+                // MediaTek VIDs (0x0e8d, etc.) above.
                 "android-mtp".to_string()
             } else if has_hid {
                 "samsung-hid".to_string()
@@ -877,7 +898,6 @@ pub(crate) fn is_flashing_stage_mode(mode: &str) -> bool {
             | "qualcomm-edl"
             | "qualcomm-diag"
             | "samsung-odin"
-            | "samsung-brom"
             | "samsung-hid"
             | "spd"
             | "fastboot"
@@ -1162,7 +1182,6 @@ mod tests {
             "mediatek-da",
             "qualcomm-edl",
             "samsung-odin",
-            "samsung-brom",
             "samsung-hid",
             "spd",
             "fastboot",
@@ -1206,12 +1225,19 @@ mod tests {
         assert_eq!(mode_hint(0x05ac, 0x1222, &[]), "apple");
         assert_eq!(mode_hint(0x2207, 0x0001, &[]), "rockchip");
         assert_eq!(mode_hint(0x22b8, 0x2e80, &[]), "motorola");
-        assert_eq!(mode_hint(0x1004, 0x2000, &[]), "mediatek");
-        assert_eq!(mode_hint(0x22d9, 0x0003, &[]), "mediatek");
-        assert_eq!(mode_hint(0x0fce, 0x2000, &[]), "mediatek");
-        assert_eq!(mode_hint(0x9bb5, 0xf200, &[]), "mediatek");
-        // MediaTek BROM / preloader / DA
-        assert_eq!(mode_hint(0x0e8d, 0x2000, &[]), "mediatek");
+        // Stage-aware MediaTek (OEM VIDs share the same PID table).
+        assert_eq!(mode_hint(0x1004, 0x2000, &[]), "mediatek-preloader");
+        assert_eq!(mode_hint(0x22d9, 0x0003, &[]), "mediatek-brom");
+        assert_eq!(mode_hint(0x0fce, 0x2000, &[]), "mediatek-preloader");
+        assert_eq!(mode_hint(0x9bb5, 0xf200, &[]), "mediatek-preloader");
+        assert_eq!(mode_hint(0x0e8d, 0x2000, &[]), "mediatek-preloader");
+        assert_eq!(mode_hint(0x0e8d, 0x0003, &[]), "mediatek-brom");
+        assert_eq!(mode_hint(0x0e8d, 0x0004, &[]), "mediatek-da");
+        assert_eq!(mode_hint(0x0e8d, 0x201c, &[]), "mediatek");
+        assert_eq!(mode_hint(0x1004, 0x1234, &[]), "mediatek");
+        // 0x685c is normal-boot Samsung MTP, not a BootROM.
+        assert_eq!(mode_hint(0x04e8, 0x685c, &[]), "android-mtp");
+        assert_eq!(mode_hint(0x04e8, 0x685c, &[adb_iface(255)]), "android-adb");
         // Samsung download-mode PIDs
         for pid in SAMSUNG_ODIN_PIDS {
             assert_eq!(mode_hint(0x04e8, *pid, &[]), "samsung-odin");
