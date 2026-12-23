@@ -943,6 +943,18 @@ code,
   color: var(--dim);
 }
 
+.install__note {
+  margin: 0;
+  font-size: 0.9375rem;
+  color: var(--dim);
+}
+
+.install__note .link {
+  color: var(--gold);
+  text-decoration: none;
+  border-bottom: 1px solid currentColor;
+}
+
 .codeblock {
   display: flex;
   align-items: center;

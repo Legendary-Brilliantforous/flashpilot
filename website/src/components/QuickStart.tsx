@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 
-import { INSTALL } from '../data/site'
+import { DPC_APK_URL, INSTALL } from '../data/site'
 import { t } from '../i18n'
 
 type CopyState = 'idle' | 'copied' | 'failed'
@@ -81,6 +81,15 @@ export default function QuickStart() {
             </div>
           ))}
         </div>
+
+        <p className="install__note" style={{ marginTop: '1.5rem' }}>
+          {t(
+            'Running the MDM QR flow? Grab the signed Device Owner APK, then let FlashPilot generate the provisioning QR.',
+          )}{' '}
+          <a href={DPC_APK_URL} className="link" rel="noreferrer">
+            {t('Download flashpilot-dpc.apk')} ↧
+          </a>
+        </p>
       </div>
     </section>
   )

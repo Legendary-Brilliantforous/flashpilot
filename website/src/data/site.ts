@@ -10,6 +10,10 @@
 export const REPO = 'https://github.com/Legendary-Brilliantforous/flashpilot'
 export const BRANCH = 'dev'
 
+// Signed Device Owner (DPC) APK for the MDM QR provisioning flow, attached to
+// the latest GitHub release. The app computes its cert checksum at runtime.
+export const DPC_APK_URL = `${REPO}/releases/latest/download/flashpilot-dpc.apk`
+
 export type Release = {
   version: string
   date: string
