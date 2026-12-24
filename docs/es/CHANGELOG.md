@@ -10,7 +10,7 @@ Language switcher: [English](../../CHANGELOG.md) · [Français](../fr/CHANGELOG.
 
 ### Auto-actualizaciones y Novedades (nuevo)
 
-- Las actualizaciones se instalan solas: el `.deb` descargado se instala vía sudo en segundo plano, la app se reinicia y una ventana de una sola vez "qué se agregó o cambió" muestra el changelog de la nueva versión en el primer arranque (el aviso manual "Install Now" permanece cuando la auto-instalación está desactivada en Ajustes → Actualizaciones).
+- Las actualizaciones se instalan solas: el `.deb` descargado se instala vía sudo en segundo plano, la app se reinicia y una ventana de una sola vez "qué se agregó o cambió" muestra el changelog de la nueva versión en el primer arranque (el aviso manual "Install Now" permanece cuando la auto-instalación está desactivada en Ajustes → Actualizaciones). La misma ventana aparece también en el primer arranque de una versión recién instalada (incluida la primera descarga), no solo tras una auto-actualización.
 
 ### UI en 10 idiomas + cambio de idioma en vivo (nuevo)
 

@@ -9,7 +9,7 @@ Language switcher: [English](../../CHANGELOG.md) · [Français](../fr/CHANGELOG.
 *Konsolidiert die Entwicklungszyklus-Notizen — alles, was seit 1.2.1 ausgeliefert wurde.*
 
 ### Auto-Updates & What's New (neu)
-- Updates installieren sich automatisch: das heruntergeladene `.deb` installiert sich per sudo im Hintergrund, die App startet neu, und ein Einmal-Fenster "was hinzugekam oder geändert wurde" zeigt das Changelog der neuen Version beim ersten Start (die manuelle "Install Now"-Aufforderung bleibt, wenn Auto-Install in Einstellungen → Updates ausgeschaltet ist).
+- Updates installieren sich automatisch: das heruntergeladene `.deb` installiert sich per sudo im Hintergrund, die App startet neu, und ein Einmal-Fenster "was hinzugekam oder geändert wurde" zeigt das Changelog der neuen Version beim ersten Start (die manuelle "Install Now"-Aufforderung bleibt, wenn Auto-Install in Einstellungen → Updates ausgeschaltet ist). Dasselbe Fenster erscheint auch beim ersten Start einer frisch installierten Version (inklusive Erst-Download), nicht nur nach einem Auto-Update.
 
 ### 10-Sprachen-UI + Live-Sprachwechsel (neu)
 - Die ganze UI kommt in 10 zusätzlichen Sprachen (Français, Español, Deutsch, 简体中文, Русский, Português, 日本語, العربية, हिन्दी, Türkçe): Einstellungen, Geräte-Kacheln, Seiten und Konsolen-Strings.

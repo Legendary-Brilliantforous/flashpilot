@@ -15,6 +15,7 @@
 #   /usr/share/flashpilot/                  python/, main.py, scripts/, root/,
 #                                          pit/, docs/, i18n/, LICENSE, README
 #   /usr/lib/udev/rules.d/60-odin4.rules   Samsung USB rules (no sudo flashing)
+#   /usr/lib/udev/rules.d/60-flashpilot-*.rules  MediaTek / SPD / Rockchip / Qualcomm rules
 #   /usr/share/applications/flashpilot.desktop
 #   /usr/share/icons/hicolor/{256,512}x{256,512}/apps/flashpilot.png
 #
@@ -128,7 +129,17 @@ rm -rf "$SP/lxml" "$SP/pyaxmlparser"
 rm -rf "$SP/asn1crypto" "$SP/click" "$SP/sipbuild" "$SP/sip" "$SP/py"
 rm -f "$V/bin/py.test" "$V/bin/pytest" "$V/bin/pygmentize" \
       "$V/bin/pip3.12"
-rm -rf "$SP"/*.dist-info
+# Keep .dist-info for packages we ship: importlib.metadata reads
+# entry_points.txt from it, and keyring discovers its SecretService backend
+# solely through that metadata (`keyring.backends` entry points). Deleting
+# every dist-info silently turned keyring into fail.Keyring in installed
+# packages, which disabled the AI advisor ("no Secret Service backend").
+# Drop metadata only for the packages whose code was stripped above.
+for pkg in pip setuptools pytest pluggy iniconfig pygments packaging \
+           pyside6 shiboken6 pyside6_addons pyside6_essentials lxml \
+           pyaxmlparser asn1crypto click sipbuild sip; do
+    rm -rf "$SP/${pkg}"*.dist-info
+done
 find "$V" -name "__pycache__" -type d -prune -exec rm -rf {} +
 find "$V" -name "*.pyc" -delete
 
@@ -140,6 +151,20 @@ find "$V" -name "*.pyc" -delete
 #     the real main window with QT_QPA_PLATFORM=offscreen.
 "$PYBIN" "$ROOT/packaging/strip_pyqt.py" "$V" "$ROOT"
 echo "   venv after strip: $(du -sh "$V" | cut -f1)"
+
+# 4c. Verify keyring's backend entry points survived the strip. The advisor
+#     needs them to find SecretService/KWallet; without the metadata keyring
+#     falls back to fail.Keyring and the AI UI reports "no Secret Service
+#     backend" even when gnome-keyring is running.
+"$V/bin/python" - <<'PY'
+import importlib.metadata as md
+
+names = {ep.name for ep in md.entry_points(group="keyring.backends")}
+if "SecretService" not in names:
+    raise SystemExit(
+        "packaged venv lost keyring backend entry points: " + repr(sorted(names))
+    )
+PY
 
 # 5. Application (python + assets).
 cp main.py "$STAGE/usr/share/flashpilot/"
@@ -166,9 +191,12 @@ find "$STAGE/usr/share/flashpilot" -type f -name "*.sh" -exec chmod 0755 {} +
 find "$STAGE/usr/share/flashpilot" -type d -exec chmod 0755 {} +
 
 # 6. Udev rules: Samsung (04e8), MediaTek (0e8d), Spreadtrum/UNISOC (1782),
-#    Rockchip (2207) -> plugdev users get device access without sudo.
+#    Rockchip (2207), Qualcomm (05c6) -> plugdev users get device access
+#    without sudo. Keep this list in sync with root/60-*.rules; the preflight
+#    test asserts every bundled rule is installed by this script.
 install -m 0644 root/60-odin4.rules "$STAGE/usr/lib/udev/rules.d/60-odin4.rules"
 install -m 0644 root/60-flashpilot-mtk.rules "$STAGE/usr/lib/udev/rules.d/60-flashpilot-mtk.rules"
+install -m 0644 root/60-flashpilot-qcom.rules "$STAGE/usr/lib/udev/rules.d/60-flashpilot-qcom.rules"
 install -m 0644 root/60-flashpilot-spd.rules "$STAGE/usr/lib/udev/rules.d/60-flashpilot-spd.rules"
 install -m 0644 root/60-flashpilot-rockchip.rules "$STAGE/usr/lib/udev/rules.d/60-flashpilot-rockchip.rules"
 

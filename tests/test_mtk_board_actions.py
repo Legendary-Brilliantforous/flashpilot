@@ -123,7 +123,7 @@ def test_frp_no_adb_uses_brom_selected_key_and_bundled_da(board):
     assert rec.flows == [], "no ADB -> must not route the ADB flow"
     assert len(rec.runs) == 1
     argv, kw = rec.runs[0]
-    assert argv == ["mtk-frp-brom", "auto", DA]
+    assert argv == ["mtk-frp-brom", "auto", DA, "--i-understand"]
     assert kw["timeout"] == 1800
     assert kw["device_key"] == KEY, "must target the selected device"
     assert rec.confirms and rec.confirms[0][0] == f"{LABEL} · Remove FRP"

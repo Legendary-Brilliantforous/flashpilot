@@ -77,3 +77,23 @@ def test_mask_key_never_reveals_the_secret():
     assert "abcdefgh" not in masked
     assert keys.mask_key("") == ""
     assert set(keys.mask_key("short")) == {"•"}
+
+
+def test_deb_packaging_preserves_keyring_backend_metadata():
+    """The .deb must keep .dist-info for keyring/SecretStorage.
+
+    keyring discovers SecretService through importlib.metadata entry points
+    stored in .dist-info/entry_points.txt. Stripping every dist-info made the
+    installed advisor report "no Secret Service backend" on a working desktop
+    and left the send button disabled.
+    """
+    from pathlib import Path
+
+    script = (
+        Path(__file__).resolve().parent.parent / "packaging" / "build-deb.sh"
+    ).read_text()
+    assert 'rm -rf "$SP"/*.dist-info' not in script
+    assert 'md.entry_points(group="keyring.backends")' in script
+    assert "keyring" in (
+        Path(__file__).resolve().parent.parent / "requirements.txt"
+    ).read_text()

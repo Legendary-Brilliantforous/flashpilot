@@ -6216,8 +6216,8 @@ fn qr_provisioning_payload(component: &str, url: &str, cert: &str) -> String {
                 json!(padded_b64url(&cert)),
             );
         }
-        // Optional extras bundle (e.g. the access-email hint for our DPC):
-        // FRP_DPC_EXTRAS_JSON must be a JSON object; merged key by key.
+        // Optional generic extras overrides: FRP_DPC_EXTRAS_JSON must be a
+        // JSON object; merged key by key. No email defaults are generated.
         let extras = std::env::var("FRP_DPC_EXTRAS_JSON").unwrap_or_default();
         if !extras.trim().is_empty() {
             if let Ok(serde_json::Value::Object(map)) = serde_json::from_str(&extras) {
@@ -6442,23 +6442,6 @@ pub fn flow_frp_easy_login(
         out.push("  (no cert checksum - enrollment proceeds with a warning)".to_string());
     }
 
-    // Extras bundle: ours pre-fills the access-email gate in the app.
-    if dpc == "ours" {
-        let mail = std::env::var("FP_ACCESS_EMAIL")
-            .unwrap_or_default()
-            .trim()
-            .to_string();
-        let mail = if mail.is_empty() {
-            "flashpilot@local".to_string()
-        } else {
-            mail
-        };
-        std::env::set_var(
-            "FRP_DPC_EXTRAS_JSON",
-            format!("{{\"android.app.extra.PROVISIONING_ADMIN_EXTRAS_BUNDLE\":{{\"fp_email\":\"{mail}\"}}}}"),
-        );
-    }
-
     // Artifact dir: `FRP_QR_OUT_DIR` (same override as `frp_qr_provision`) so
     // tests and users can keep generated QRs out of the working tree.
     let out_dir_env = std::env::var("FRP_QR_OUT_DIR")
@@ -6512,7 +6495,6 @@ pub fn flow_frp_easy_login(
     out.push("  2. Scan the QR above - the DPC installs as device owner.".to_string());
     if dpc == "ours" {
         out.push("  3. FlashPilot Setup completes setup + enables ADB by itself.".to_string());
-        out.push("     (If it asks: enter the access email from the QR extras.)".to_string());
     } else {
         out.push("  3. In the DPC app: finish provisioning / complete setup.".to_string());
     }
@@ -7618,6 +7600,7 @@ mod tests {
             .iter()
             .any(|l| l.contains("Build it first") || l.contains("build.sh")));
         assert!(out.iter().any(|l| l.contains("WARNING")));
+        assert!(!out.iter().any(|l| l.to_lowercase().contains("access email")));
     }
 
     #[test]
@@ -7646,6 +7629,9 @@ mod tests {
         assert!(p.contains("gJD2YwtOiWJHkSMkkIfLRlj-quNqG1fb6v100QmzM9w="));
         // Components match the real APKs.
         assert!(p.contains("com.afwsamples.testdpc/.DeviceAdminReceiver"));
+        // No email gate / no email extras default.
+        assert!(!p.contains("fp_email"));
+        assert!(!p.contains("PROVISIONING_ADMIN_EXTRAS_BUNDLE"));
     }
 
     #[test]

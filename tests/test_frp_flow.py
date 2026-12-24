@@ -117,4 +117,41 @@ class TestRunGuard:
         _flow_end(key="adb:AAA")
 
 
+class TestQrCertChecksum:
+    """The GUI QR generator must hash the signing-certificate DER itself.
+
+    `openssl pkcs7 -print_certs` renders text/PEM, never DER — hashing its
+    output put a checksum into PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM
+    that the setup wizard silently rejects, so enrollment failed for every
+    locally-served DPC APK. These values are pinned by the Rust side too
+    (`easy_login_cert_checksum_matches_known_testdpc`, `src/apk.rs`).
+    """
+
+    def test_testdpc_fixture_checksum(self):
+        import shutil
+        import subprocess
+        from pathlib import Path
+
+        apk = Path("mdm_qr/serve/testdpc.apk")
+        if not apk.is_file() or shutil.which("openssl") is None:
+            pytest.skip("testdpc fixture or openssl not available")
+        subprocess.run(["unzip", "-t", str(apk)], capture_output=True, check=False)
+        from python.gui.qt_app import FlashPilotWindow
+
+        got = FlashPilotWindow._apk_cert_hash(None, str(apk))
+        assert got == "gJD2YwtOiWJHkSMkkIfLRlj-quNqG1fb6v100QmzM9w"
+
+    def test_flashpilot_release_checksum(self):
+        import shutil
+        from pathlib import Path
+
+        apk = Path("mdm_qr/serve/flashpilot-dpc.apk")
+        if not apk.is_file() or shutil.which("openssl") is None:
+            pytest.skip("flashpilot-dpc fixture or openssl not available")
+        from python.gui.qt_app import FlashPilotWindow
+
+        got = FlashPilotWindow._apk_cert_hash(None, str(apk))
+        assert got == "hl-KGCYLaGGjvpUu9Cr-gw9RBWw_rwjXZIwSfFvA_CQ"
+
+
 

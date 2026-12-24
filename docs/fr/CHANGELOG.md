@@ -14,7 +14,9 @@ livré depuis 1.2.1.*
   unique « ce qui a été ajouté ou modifié » affiche le changelog de la nouvelle
   version au premier lancement (l'invite manuelle « Install Now » reste
   présente quand l'installation auto est désactivée dans Paramètres → Mises à
-  jour).
+  jour). La même fenêtre apparaît aussi au premier lancement d'une version
+  fraîchement installée (y compris le premier téléchargement), et pas
+  seulement après une mise à jour auto.
 
 ### Interface en 10 langues + changement de langue à chaud (nouveau)
 
