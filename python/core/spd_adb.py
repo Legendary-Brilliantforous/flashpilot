@@ -3,7 +3,7 @@
 The Qt button imports :func:`enable_adb_via_boot_patch` from this module.
 The module did not exist, so every press died with ImportError and the user
 saw a generic error. This module exists so the import is always safe and the
-GUI reports a truthful, actionable message instead of a fake success.
+GUI reports a truthful, actionable message instead of a fabricated success.
 
 Why the one-shot boot-ramdisk patch is refused
 ----------------------------------------------

@@ -2,8 +2,16 @@
 
 How FlashPilot's MTK path works (`src/mtk*.rs`), what the alternative
 pointer-overwrite technique reaches that kamakiri2 does not, and the concrete
-work needed to close the difference. No device was touched and no source was
-modified while writing this.
+work needed to close the difference. No device was touched while this register
+was written or updated.
+
+**Status reconciliation (2026-12-22):** this file contains historical findings
+and dated addenda. Do not treat every “gap” in earlier sections as current code:
+`§8` onward records mechanisms implemented after the original analysis. Distinguish
+wired/code-implemented, researched, synthetic/unit-tested, and live-hardware-
+verified. Most MTK exploit/flash/ADB/emergency claims remain hardware-unverified;
+bus primitives and synthetic patches are not proof that a boot cycle or unlock
+succeeded.
 
 Two public references carry most of the technical content here:
 `bkerler/mtkclient` (the authority for register tables) and
@@ -256,7 +264,7 @@ must not be mixed.
 | Exploit | kamakiri2 line-coding overflow → `brom_register_access` (0xDA) → arbitrary RAM RW | `src/mtk_exploit.rs:250-377`, `src/mtk.rs:501-560` |
 | Payload/DA | `SEND_DA` (0xD7) with checksum + optional SLA, `JUMP_DA` (0xD5) | `src/mtk.rs:478-495`, `src/mtk_da.rs:292-313` |
 | DA containers | native V5/V6 parse, 50 + 9 entries, `0xC0` loader sync | `src/mtk_daloader.rs:80-171`, `src/mtk_da.rs:1389-1503` |
-| SLA | RSA signing with 37 keys, triggered by `0x1D0D` in `send_da` | `src/mtk_sla.rs:16-61`, `src/mtk_sla_keys.rs:11`, `src/mtk.rs:433-495` |
+| SLA | RSA signing with 36 keys, triggered by `0x1D0D` in `send_da` | `src/mtk_sla.rs`, `src/mtk_sla_keys.rs`, `src/mtk.rs` (`handle_sla`) |
 
 ---
 
@@ -316,7 +324,7 @@ Consequences:
 
 | | Pointer overwrite | FlashPilot |
 |---|---|---|
-| Writes `0x22000064` to the WDT | **yes**, unconditionally, right after the preloader loop, before the exploit | **no** — no WDT write anywhere in `src/` |
+| Writes `0x22000064` to the WDT | **yes** in the external technique, unconditionally right after the preloader loop | **historical gap:** earlier analysis said “no”; the post-analysis implementation state is in `§8` and must be checked against `src/mtk_da.rs` per the cited implementation. |
 | WDT address source | per-SoC override (5 published: `0xA0030000`, `0x10212000` ×3, `0x10211000`) | `MtkChipConfig.watchdog`, only ever **read** at `watchdog+0x50` for cache priming (`mtk_exploit.rs:300`) |
 
 Why it matters: `dump_preloader` walks up to 4 MiB through `ram_read` in
@@ -353,14 +361,14 @@ Two FlashPilot defects found while comparing:
 
 | | Pointer overwrite | FlashPilot |
 |---|---|---|
-| SLA handling in code | **none** — no `0xE3`, no keys, no `0x1D0D` handling | full: `0xE3` challenge/response, 37 RSA keys, `customized_sign`, word-swapped PKCS#1 v1.5 (`mtk_sla.rs:16-56`, `mtk_sla_keys.rs:11`) |
+| SLA handling in code | **none** — no `0xE3`, no keys, no `0x1D0D` handling | full: `0xE3` challenge/response, 36 RSA keys, `customized_sign`, word-swapped PKCS#1 v1.5 (`mtk_sla.rs`, `mtk_sla_keys.rs`) |
 | How it avoids SLA | the exploit bypasses the auth check entirely; `send_da` only inspects the 2-byte status | `send_da` intercepts status `0x1D0D` and runs `handle_sla` inline (`mtk.rs:485-490`) |
 | Robustness | n/a | challenge length capped at 4096 to stop a hostile BROM forcing a 4 GiB alloc (`mtk.rs:450-452`); `0x7017` treated as already-authenticated (`mtk.rs:438-441`) |
 
 **FlashPilot is clearly ahead here.** The pointer-overwrite path only works on
 chips its exploit covers; on any SoC outside its 33-entry table it cannot
 authenticate at all, whereas FlashPilot can fall back to a real SLA signature.
-Conversely, it never needs a leaked key — the 37 keys are a legal/ethical
+Conversely, it never needs a leaked key — the 36 keys are a legal/ethical
 liability FlashPilot carries and the other technique avoids.
 
 ### 4.6 Capabilities the pointer-overwrite path has that FlashPilot does not
@@ -387,7 +395,7 @@ liability FlashPilot carries and the other technique avoids.
 
 ### 4.7 What FlashPilot does better
 
-1. **Real SLA implementation** with 37 keys and a hardened challenge path
+1. **Real SLA implementation** with 36 keys and a hardened challenge path
    (§4.5).
 2. **Arbitrary RAM read/write** after the exploit (`ram_read`/`ram_write`,
    `mtk_exploit.rs:304-358`), enabling preloader dumping on protected devices.
@@ -446,7 +454,7 @@ Worth flagging because they make the engine look more complete than it is:
 FlashPilot: `src/mtk.rs:8-52,122-127,175-182,254-274,302-324,328-361,
 366-383,389-429,433-495,501-560,565-585,599-681,720-733,737-801,803-837` ·
 `src/mtk_exploit.rs:26-94,98-164,190-243,250-377,393-437,441-534,539-581,
-583-735,751-824` · `src/mtk_sla.rs:16-61` · `src/mtk_sla_keys.rs:11-48` ·
+583-735,751-824` · `src/mtk_sla.rs` · `src/mtk_sla_keys.rs` ·
 `src/mtk_daloader.rs:58-171,174-255` ·
 `src/mtk_da.rs:292-313,1355-1375,1389-1503,1660-1720,1798-1860,1863-1889,
 1963-1970` · `src/flows.rs:81-82,145,2035,2136-2171,4074-4081,4102-4140,
@@ -505,3 +513,256 @@ Of FlashPilot's 17 SoCs, 5 appear in the upstream extraction with pointer data:
 exactly on `send_ptr`, `brom_reg_ptr`, `watchdog` and `var1`. Only `0x6899`'s
 watchdog differs (§7.2). The remaining 12 FlashPilot entries are not present in
 upstream's pointer-bearing set and could not be cross-checked this pass.
+
+---
+
+## 8. Addendum — state after the 1.2.5 exploit-engine work
+
+The gap register above is the analysis as written; several items have since
+been implemented. Current state, with the code that closes each one:
+
+| Recommendation (§5) | State | Where |
+|---|---|---|
+| 1. WDT disable before the exploit | **done** — protected-BROM DA open writes `0x22000064` | `src/mtk_da.rs` `open_da_session` |
+| 2. Pointer-overwrite engine | **done** — `MtkExploitKind::BypassUtility` | `src/mtk_exploit.rs` `BypassUtility` |
+| 3. Import the published parameter table | **done** — 52 unique hw_codes, incl. all 22 from §4.1 | `CHIP_TABLE` |
+| 4. BootROM dump | **done** — `mtk-brom-dump <t> <out>`, `MTK_BOOTROM_OUT` | `BypassUtility::dump_bootrom` |
+| 5. `upload_da_bytes` hw_code sourcing | **done** — `hw_code` is now an explicit parameter, not `target_config.raw` | `DaSession::upload_da_bytes` |
+| 6. `crash_method` 2 + retry loop | **done** — all three methods plus a bounded re-enumeration loop (`preloader_crash_to_brom_opts`) | `preloader_crash_to_brom` |
+| 7. `var_1` sweep harness | **done** — `mtk-bypass-sweep` (bounded 4096 values, resume hint on a wedged BROM) | `brom_sweep_var1` |
+| 8. Per-model preloader corpus | **mechanism done, blobs not bundled** — corpus lookup before the "no DA" error, `index.json` + filename tokens, `MMM\x01` validation | `mtk_preloader_corpus` |
+| 9. `da_auth_bypass` | **done** — mtkclient `carbonara`: DA2 patch + hash slot rewrite + XFlash `BOOT_TO` | `mtk_da_auth_bypass`, `mtk_da_patch` |
+
+Additional corrections found while implementing §2/§3:
+
+- **Payload addresses are per-SoC.** The generic bypass_utility blobs end with
+  `[uart_base][watchdog]` as little-endian literals; the reference rewrites
+  them before upload (`prepare_payload`). Uploading a generic blob unpatched on
+  a SoC with a non-default watchdog base (MT6261, MT6735, MT6737M, MT6753,
+  MT6799) points the payload at the wrong register and the exploit becomes a
+  silent no-op. `patch_bypass_payload` now does the rewrite and pads to a
+  4-byte multiple.
+- **A jump is not a bypass.** `exploit()` used to discard the payload's 4-byte
+  status magic, so a payload that never ran still produced "bypass applied".
+  It now returns `BypassOutcome` (`0xA1A2A3A4`, `0xC1C2C3C4`, the two-word
+  `0x0000C1C2` variant, no reply, unknown) and a non-success is an error.
+- **The shipped per-SoC payloads are mtkclient's, not bypass_utility's.** They
+  are protocol-compatible (they write `0xA1A2A3A4` after the jump) but they do
+  not carry the patchable tail, so `patch_bypass_payload` is a no-op on them
+  and only the `generic_*` blobs are rewritten. A per-SoC blob that needs a
+  different watchdog would have to be rebuilt upstream.
+
+Still genuinely open on this axis: none of the §4.6 items remain unimplemented
+as mechanisms. The 835-blob corpus itself is not bundled (licensing and
+wrong-model risk); users point `FLASHPILOT_MTK_PRELOADER_DIR` at their own
+dumps. The crash retry and `var_1` sweep are bounded by design, and
+`da_auth_bypass` requires the V5/V6 container because carbonara patches DA2.
+
+Hardware verification status: the DA2 patch/hash logic is unit-tested against
+synthetic DA images, but the XFlash `BOOT_TO` stage-2 boot has not been run on
+a physical protected device in this pass. Treat `da_auth_bypass` as
+EXPERIMENTAL until it is confirmed on a known-protected unit.
+
+---
+
+## 9. Addendum — MTK ADB enable (stub replaced)
+
+"ADB enable" used to be a stack of stubs rather than an operation: an invented
+DA `SET_PROP` (`0xC8`) command, a boot-image patch that parsed the ramdisk and
+then returned `not implemented: boot image rebuild+flash`, a filesystem edit
+that always failed, and an FRP-wipe fallback. None of those could enable ADB,
+and two of them looked implemented. The gap is now **closed by
+implementation**, not by dropping the operation.
+
+| Piece | State | Where |
+|---|---|---|
+| DA `SET_PROP` (`0xC8`) | **removed** — no vendor evidence for the command; it was never confirmed to work | `DaSession::enable_adb` |
+| Boot ramdisk patch | **done** — reads `boot`/`boot_a`/`boot_b` over the DA, requires `ANDROID!`, patches the ramdisk, writes and verifies | `mtk-adb-enable` |
+| Filesystem edit | **removed** — ext4/f2fs edit was never implemented and always failed | `try_userdata_edit` |
+| FRP wipe fallback | **removed** — that is `mtk-frp`'s job, not ADB enable | `mtk-frp` |
+| Ramdisk prop patching | **done** — reuses the unit-tested `src/imgtools.rs` implementation | `patch_ramdisk`, `boot_patch_adb_cli` |
+
+Command surface:
+
+```
+mtk-adb-enable <target> <da|auto> <scatter> [--dry-run] [--no-verify]
+               [--backup <dir>] [--checkpoint <path>] [--out <dir>]
+               [--prop-file <path>] [--patch-vbmeta] [--no-reboot]
+```
+
+The flow, in order:
+
+1. Read `boot` (or `boot_a`/`boot_b`) **exactly** over the DA and require the
+   `ANDROID!` magic before touching anything. Save the full partition dump as
+   `<part>.original.img` (the exact undo image), then patch only the boot
+   image's own byte extent, computed from the v0–v2 header, into
+   `<part>.image.img`. The partition's trailing zero padding is never treated
+   as image data: the patcher appends whatever tail it is handed, so feeding
+   it the whole partition would make a grown ramdisk overflow the partition.
+   An existing undo image is never overwritten — a second run writes
+   `<part>.original-2.img` instead, so the pristine dump survives — and a
+   pre-write copy is written to `<part>.preflash.img` when `--backup <dir>`
+   names a different directory. Boot headers v3+/GKI are refused explicitly —
+   the patcher only handles v0–v2 ramdisk layouts.
+2. Patch the ramdisk props with the tested `src/imgtools.rs` code — no
+   hand-rolled cpio rebuild: `ro.adb.secure=0`, `ro.debuggable=1`,
+   `ro.secure=0`, `persist.sys.usb.config=mtp,adb`, `sys.usb.configfs=1`.
+   When `default.prop` is a symlink into `/system`, the system prop text is
+   supplied with `--prop-file`.
+3. Enforce that the patched image fits the partition, then write it and read it
+   back, comparing byte-for-byte; a mismatch is a hard failure unless
+   `--no-verify`.
+4. After each verified partition, write a JSON checkpoint (`--checkpoint`,
+   default `<out>/adb_enable_checkpoint.json`). A re-run resumes
+   automatically: a partition whose already-written image hash matches is
+   skipped instead of reflashed.
+5. `--dry-run` performs the read, patch and size check but writes the patched
+   image to `--out` only, never to flash.
+6. `--patch-vbmeta` optionally sets the AVB flags (offset 80, default `0x03` =
+   `HASHTREE_DISABLED | VERIFICATION_DISABLED`) via `vbmeta_patch_cli`, and
+   refuses to report success when the read-back cannot be confirmed. A patched
+   boot image breaks AVB, so this is opt-in, not automatic.
+
+**Hardware status: EXPERIMENTAL / hardware-unverified.** No MTK device has run
+this path. The ramdisk patcher is unit-tested against synthetic boot images and
+the DA read/write primitives are exercised elsewhere, but the full
+read → patch → write → verify → boot cycle has not been confirmed on a physical
+unit. Booting a patched image may additionally require the `--patch-vbmeta`
+step or an unlocked bootloader; an enforcing device will reject the image
+otherwise. Treat a reported success as "bytes written and verified byte-for-byte
+on the bus", not as "ADB is up".
+
+---
+
+## 10. Addendum — MTK emergency console (stub replaced)
+
+"Emergency mode" was two fakes in one: `mtk-emergency-mode` returned a hard
+`NotSupported`, so the operation could never run, while `mtk-bypass … emergency`
+returned `{"results":["Emergency mode"]}` **without touching the device** — a
+fabricated success in the same family as the §9 stubs. There is also no vendor
+"emergency" DA command to implement: mtkclient has none, and inventing one is
+exactly the mistake that produced the removed `SET_PROP` (`0xC8`) path. The
+operation is now a **FlashPilot console over the already-verified DA
+primitives** — auto DA selection, BROM exploit when protected, GPT read, and DA
+`READ`/`WRITE`/`FORMAT` — not a protocol extension.
+
+| Operation | Gate | Effect |
+|---|---|---|
+| *(none)* / `--list` | — | Opens the DA and reports chip identity (`hw_code`, DA addresses), the device GPT and the available capabilities. **Read-only: changes nothing.** |
+| `--read <part>=<file>` | — | Streams the partition to `file` and reports its SHA-256. Read-only. |
+| `--write <part>=<file>` | `--i-understand` | Checks the image fits, backs up `<part>.preflash.img` (when ≤ 512 MiB), writes, then reads the write back byte-for-byte unless `--no-verify`. An existing undo image is never overwritten: later copies get `-2`, `-3`, … |
+| `--erase <part>` | `--i-understand` | Best-effort backup up to the same cap (larger partitions proceed with a loud no-undo warning), DA `FORMAT`, zero-fill fallback. |
+| `--backup <dir>` / `--no-backup` | — | Backup directory (default `flashpilot-mtk-emergency/`) or explicitly skip it. A partition over the 512 MiB cap needs `--no-backup --i-understand`. |
+| `--dry-run` | — | Does everything except the write/erase; never reboots. |
+| `--checkpoint <path>` | — | JSON checkpoint (default `<backup>/.emergency_checkpoint.json`); a re-run skips an identical already-written image. |
+| `--reboot` | opt-in | Reboots after success. Nothing else implies it. |
+
+Command surface:
+
+```
+mtk-emergency-mode <target> <da|auto> [--list]
+                   [--read <part>=<file>] [--write <part>=<file>]
+                   [--erase <part>] [--backup <dir>] [--no-backup]
+                   [--no-verify] [--dry-run] [--checkpoint <path>]
+                   [--i-understand] [--reboot]
+```
+
+`mtk-bypass <t> <da> emergency` now calls this console instead of returning a
+literal string.
+
+Safety rules, in order:
+
+1. Argument validation runs **before** the device is opened. Mutually exclusive
+   operations are rejected and `--write`/`--erase` without `--i-understand`
+   fail, so a missing confirmation never touches USB.
+2. Opening with no operation is read-only: no write, erase or reboot path is
+   reachable from it.
+3. Every write is read back and compared byte-for-byte; a mismatch is a hard
+   failure unless `--no-verify`. The backup is taken before the write, so the
+   undo image exists even when the write fails halfway.
+4. `--erase` backs up first where it can. `FORMAT` cannot be verified
+   (`verify: n/a`); the zero-fill fallback verifies only the first 4 KiB, which
+   proves the region reads as zero, not that the old contents are unrecoverable.
+5. `--dry-run` plus `--checkpoint` are the recovery story: inspect first, then
+   let a resume skip partitions whose written image already matches.
+6. "Emergency" is a FlashPilot **console concept**. It grants nothing the DA
+   primitives do not already grant, and no vendor emergency command is invented.
+
+**Hardware status: EXPERIMENTAL / hardware-unverified.** The DA read/write
+primitives are exercised by other flows and the option parsing/target
+resolution is unit-tested, but this console has not been run on MTK hardware in
+this pass. Treat a reported success as "bytes written and verified on the bus",
+not as "the device is in a vendor emergency state" — there is no such state.
+
+---
+
+## 11. Addendum — invented factory/dealer command family removed
+
+`mtk-factory <t>` and `mtk-dealer <t> <da>` were the last two fabricated MTK
+paths, in the same family as the removed DA `SET_PROP` (`0xC8`, §9) and the fake
+emergency mode (§10). Both commands sent DA command bytes that do not exist,
+and because the BROM echoes the command byte back, the echo was read as a
+confirmation and turned into a success report.
+
+What the old code claimed versus what it sent:
+
+| DA command | Old fake report | Current behaviour |
+|---|---|---|
+| `0xE0 GET_FACTORY_MODE` | "Factory mode status: 0x…" | **deleted** — `mtk-factory` removed; the GPT/capability report is `mtk-emergency-mode --list` |
+| `0xE1 ENTER_FACTORY_MODE` | "Entered factory mode" | **deleted** — no replacement; no vendor command exists |
+| `0xE2 GET_DEALER_INFO` | "Dealer info: …" | **deleted** — `mtk-dealer` removed |
+| `0xE3 SET_DEALER_MODE` | "Dealer mode enabled" | **deleted** — no replacement |
+| `0xE4 DEALER_AUTH` | "Dealer mode enabled" | **deleted** — real auth state comes from `mtk-bypass <t> <da> sla_bypass` |
+| `0xE5 UNLOCK_BOOTLOADER` | "Bootloader unlock command sent" | **deleted** — bootloader unlock is a `fastboot`/Odin-side operation, not a DA command |
+| `0xE6 ERASE_FRP` | "FRP erase command sent" | **deleted** — real FRP erase is the GPT partition erase in `mtk-frp-gpt` / `mtk-frp-brom` |
+| `0xE7` / `0xE8 READ/WRITE_SECURE_CONFIG` | "Secure config written (ADB enabled)" | **deleted** — ADB enable is the boot-image patch in `mtk-adb-enable` (§9) |
+
+`mtk_dealer_mode` additionally uploaded the DA with `hw_code = 0`, so even the
+session it opened was addressed to no real SoC.
+
+**Evidence.** `bkerler/mtkclient`'s `mtk_da_handler.py` and `xflash_lib.py` were
+fetched and contain none of `0xE0`–`0xE8` as factory/dealer/secure-config
+commands. mtkclient is the authority for the DA command surface used everywhere
+else in this engine (§7), so the absence is decisive: there is no vendor command
+to wire up, only an invented one.
+
+**The `mtk-bypass` modes now do real work** instead of printing strings:
+
+| Mode | Behaviour |
+|---|---|
+| `standard` | Opens a DA session **without** the exploit. On a protected chip it refuses and names `brom_exploit` / `da_auth_bypass` instead of silently degrading. |
+| `sla_bypass` | Reports the real auth state (`sla_required`, `sbc`, `daa`, and `auth_path` as `brom_exploit` or `none`). It is a status report, not a separate bypass operation. |
+| `custom` | Runs the operator's payload through `brom_run_payload` (`mtk-exploit <t> custom <payload>`; the bypass mode `custom` carries the path through `MtkBypassConfig.payload_path`, and a bare `custom` without a path is refused). |
+| `brom_exploit` | kamakiri2 / bypass_utility exploit — already real. |
+| `da_auth_bypass` | carbonara DA2 patch — already real (§8). |
+| `emergency` | The DA console from §10. |
+| `factory` | **rejected** with a `NotSupported` explanation — use `mtk-emergency-mode --list` for GPT/capabilities, or `--mode standard` for a plain verified DA session. |
+
+`--skip-auth` is still accepted so existing invocations do not break, but it is
+reported as "not a DA command" and never as an action.
+
+**`mtk-auth-flash` fix.** The flow's default `MTK_BYPASS_MODE=auto` was not a
+valid mode, and the resulting bypass error was swallowed with "(continuing —
+some chips don't need it)". A flow labelled "AUTH-BYPASS FLASH" therefore did a
+plain flash on protected hardware and said nothing. The default is now
+`brom_exploit`, and a bypass failure is fatal unless the operator explicitly
+sets `MTK_SKIP_BYPASS=1`, which prints
+"BYPASS SKIPPED (MTK_SKIP_BYPASS=1) — plain flash, no auth bypass" before
+continuing.
+
+**Why removal, not "wire it up".** Every one of these paths was written against
+an imagined DA command rather than a documented or observed one; the only way to
+"implement" them would be to invent the protocol again, which is precisely what
+produced the stubs. Where a real operation existed it was pointed at instead
+(`mtk-emergency-mode --list`, `mtk-frp-gpt`, `mtk-adb-enable`,
+`mtk-bypass sla_bypass`). Where none existed — bootloader unlock, secure
+config — the capability is gone rather than faked.
+
+**Hardware status: hardware-unverified — and now deliberately so.** The removed
+factory/dealer/secure-config paths were never run against a physical device;
+their "success" was a BROM echo, not a state change. The replacement behaviour
+above reuses primitives exercised elsewhere (DA open, GPT read, FRP erase,
+boot-image patch) but the `mtk-bypass` mode matrix and the `mtk-auth-flash`
+default have not been exercised on MTK hardware in this pass. Treat
+`standard`/`sla_bypass` output as a report of the session that was actually
+opened, not as evidence of an unlock, an FRP erase or ADB being up.

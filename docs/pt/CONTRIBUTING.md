@@ -347,7 +347,7 @@ Estrutura da suite de testes:
 - `tests/test_odin_safety.py` — verificação tar.md5, portões BL, negociação de
   flags do odin4.
 - `tests/test_pit.py` — parse de PIT Samsung.
-- `tests/test_bridge_io.py`, `tests/test_fus.py` — bridge I/O + downloader de
+- `tests/test_bridge_io.py`, `tests/test_firmware_hub.py` — bridge I/O + downloader de
   firmware Samsung.
 
 Se você adicionar lógica Rust, adicione módulos `#[test]` no mesmo arquivo. Se

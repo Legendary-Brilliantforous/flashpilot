@@ -24,7 +24,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 
 # The three per-DPC Easy Login flows (still offered on the Easy Login page).
-QR_ACTS = {"frp_fake_login", "frp_fake_login_testdpc", "frp_fake_login_adp"}
+QR_ACTS = {"frp_easy_login", "frp_easy_login_testdpc", "frp_easy_login_adp"}
 # The single router act that opens the shared QR window everywhere else.
 QR_ENTRY = "_qr_generator"
 

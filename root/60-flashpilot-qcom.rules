@@ -1,0 +1,11 @@
+# FlashPilot - Qualcomm EDL / diag access (plugdev)
+# 05c6:9008 = EDL (Sahara/Firehose), 05c6:9006/9026 = DIAG composites,
+# other 05c6 PIDs = diag/modem family (see src/qualcomm/sahara.rs PID tables).
+# ID_MM_DEVICE_IGNORE keeps ModemManager from grabbing qcserial/diag tty
+# ports and holding them busy for its probe window.
+SUBSYSTEM=="usb", ATTR{idVendor}=="05c6", ENV{ID_MM_DEVICE_IGNORE}="1", MODE="0660", GROUP="plugdev"
+
+# Stable alias for Qualcomm serial ports. 9008 EDL itself exposes no tty;
+# this tty rule serves diag composites whose qcserial port re-enumerates
+# under the same VID family (e.g. after Sahara hands off).
+SUBSYSTEM=="tty", ATTRS{idVendor}=="05c6", ATTRS{idProduct}=="9008", SYMLINK+="flashpilot-qdl"

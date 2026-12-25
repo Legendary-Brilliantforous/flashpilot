@@ -12,7 +12,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..theme import C, _btn_ghost, _btn_primary, _card_qss
-from ..widgets import CollapsibleSection, MetricCard, SamsungSubTabs, SectionTitle
+from ..widgets import CardRow, CollapsibleSection, MetricCard, SamsungSubTabs, SectionTitle
 
 
 class GeneralPageMixin:
@@ -42,9 +42,11 @@ class GeneralPageMixin:
         status_row.addWidget(self.batt_status, 1)
         lay.addLayout(status_row)
 
-        # three big action cards
-        cards = QHBoxLayout()
-        cards.setSpacing(12)
+        # three big action cards. A plain horizontal row grows to the sum of
+        # its cards' minimum widths (set by the button labels), which made the
+        # page wider than the middle panel on machines whose UI font falls back
+        # to a wider face — CardRow wraps the cards instead.
+        cards = CardRow(spacing=12)
 
         def action_card(title, desc, btn_label, slot, primary=False):
             c = QFrame()
@@ -83,12 +85,12 @@ class GeneralPageMixin:
         cards.addWidget(
             action_card(
                 "Battery Report",
-                "Accurate health % from the fuel gauge, level, temperature, "
-                "voltage, current draw and top consumers.",
+                "Fuel-gauge capacity, cycle count, voltage sag and internal "
+                "resistance under load - with a plain GOOD / AGING / REPLACE "
+                "verdict.",
                 "Run Report",
                 self._battery_report,
             ),
-            1,
         )
         cards.addWidget(
             action_card(
@@ -100,25 +102,26 @@ class GeneralPageMixin:
                 self._battery_repair,
                 primary=True,
             ),
-            1,
         )
         cards.addWidget(
             action_card(
                 "Load Test",
-                "Stress the battery under heavy load and measure voltage sag / "
-                "internal resistance to confirm a weak cell.",
+                "Stress CPU + screen for ~12 s and measure voltage sag / "
+                "internal resistance. Works over USB: the report judges the "
+                "measured current change, and says so when USB power masks "
+                "the sag.",
                 "Start Load Test",
                 self._battery_load_test,
             ),
-            1,
         )
-        lay.addLayout(cards, 1)
+        lay.addWidget(cards, 1)
 
         tip = QLabel(
-            self.tr("Tip: for accurate battery health the device must expose the "
-            "fuel-gauge sysfs (charge_full / charge_full_design). Connect the "
-            "phone, authorize USB debugging, then run any tool - they work on "
-            "any connected device.")
+            self.tr("Tip: capacity health comes from charge_full / "
+            "charge_full_design or BatteryService ASOC; when the gauge hides "
+            "wear the report says so and falls back to the load test. Connect "
+            "the phone, authorize USB debugging, then run any tool - they work "
+            "on any connected device.")
         )
         tip.setStyleSheet(f"color:{C['dim']}; font-size:11px;")
         tip.setWordWrap(True)
@@ -331,7 +334,8 @@ class GeneralPageMixin:
         gv.setContentsMargins(0, 0, 0, 0)
         gv.setSpacing(8)
         gen_tabs = SamsungSubTabs(
-            [("quick", "QUICK"), ("battery", "BATTERY"), ("network", "NETWORK")]
+            [("quick", self.tr("QUICK")), ("battery", self.tr("BATTERY")),
+             ("network", self.tr("NETWORK"))]
         )
         gv.addWidget(gen_tabs)
         gen_stack = QStackedWidget()

@@ -43,7 +43,7 @@ Registry-Zeilen (`src/flows.rs`, mit `flow-list` verifizieren); die GUI routet
 | `frp_browser` | Generic ADB | `chrome://settings/` on-device per Intent öffnen |
 | `frp_emergency` | Generic ADB | Settings via Emergency-Call-Dialer öffnen (on-device) |
 | `frp_settings` | Generic ADB | Settings via Notification-Shade-Pfad öffnen (on-device) |
-| `frp_fake_login` (+`_testdpc`, `+_adp`) | Generic ADB | QR-Provisioning mit einem Device-Owner-DPC, dann FRP-Clear |
+| `frp_easy_login` (+`_testdpc`, `+_adp`) | Generic ADB | QR-Provisioning mit einem Device-Owner-DPC, dann FRP-Clear |
 | `at_info` | Samsung MTP/AT | Modus + devconinfo über AT-Kanal lesen (Samsung pre-Android 8) |
 | `at_method` | Samsung MTP/AT | AT+DEBUGLVC, um ADB über den diag-Port freizuschalten |
 | `download_frp` | Samsung Download mode | CSC-/Combination-Firmware FRP-Entfernung (PIT-Safety-Vertrag) |

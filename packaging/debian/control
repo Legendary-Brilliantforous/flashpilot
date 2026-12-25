@@ -6,14 +6,14 @@ Architecture: @ARCH@
 Maintainer: FlashPilot <legendary-flashpilotforous@users.noreply.github.com>
 Homepage: https://github.com/Legendary-Brilliantforous/flashpilot
 Depends: @PYTHON_DEP@
-Recommends: adb, lz4
+Recommends: adb, lz4, gnome-keyring | kwalletmanager
 Description: Open-source FRP reset and firmware flashing toolbox
  A Linux-native equivalent of the paid Windows flashing suites: one tool that
  talks directly to the bootloader of Samsung, MediaTek, Qualcomm and
  Spreadtrum/UNISOC phones.
  .
-  * 8 transport modes (ADB, MTP, Download mode, Samsung BROM, MTK, MTK BROM,
-    Fastboot, Qualcomm EDL) and ~120 operation methods.
+  * 9 transport modes (ADB, MTP, Download mode, Rockchip, MTK, MTK BROM,
+    Fastboot, Qualcomm EDL, SPD) and ~120 operation methods.
   * Reverse-engineered Odin session protocol (Heimdall-based), PIT read/write,
     MediaTek BROM/DA flashing (scatter + GPT), Qualcomm Sahara/Firehose,
     UNISOC BSL, plus ADB/MTP/AT plumbing.

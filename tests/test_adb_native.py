@@ -17,10 +17,10 @@ def _logs():
 def test_shell_prefers_explicit_serial(monkeypatch):
     seen = {}
 
-    def fake_run(args, timeout=15):
+    def stub_run(args, timeout=15):
         seen["args"] = args
         return "ok"
-    monkeypatch.setattr(bridge, "_run", fake_run)
+    monkeypatch.setattr(bridge, "_run", stub_run)
 
     bridge.adb_shell("getprop foo", timeout=20, serial="ABC123")
     assert seen["args"][:3] == ["adb-shell", "ABC123", "20000"]
@@ -29,10 +29,10 @@ def test_shell_prefers_explicit_serial(monkeypatch):
 def test_shell_uses_ambient_scope(monkeypatch):
     seen = {}
 
-    def fake_run(args, timeout=15):
+    def stub_run(args, timeout=15):
         seen["args"] = args
         return "ok"
-    monkeypatch.setattr(bridge, "_run", fake_run)
+    monkeypatch.setattr(bridge, "_run", stub_run)
 
     with _dev.device_scope("adb:XYZ999"):
         bridge.adb_shell("getprop foo")
@@ -40,19 +40,19 @@ def test_shell_uses_ambient_scope(monkeypatch):
 
 
 def test_shell_falls_back_to_first_authorized(monkeypatch):
-    def fake_status():
+    def stub_status():
         return [
             {"serial": "AAA", "state": "unauthorized", "extra": ""},
             {"serial": "BBB", "state": "device", "extra": ""},
         ]
-    monkeypatch.setattr(bridge, "adb_status", fake_status)
+    monkeypatch.setattr(bridge, "adb_status", stub_status)
 
     seen = {}
 
-    def fake_run(args, timeout=15):
+    def stub_run(args, timeout=15):
         seen["args"] = args
         return "ok"
-    monkeypatch.setattr(bridge, "_run", fake_run)
+    monkeypatch.setattr(bridge, "_run", stub_run)
 
     bridge.adb_shell("getprop foo")
     assert seen["args"][1] == "BBB"
@@ -63,10 +63,10 @@ def test_shell_no_device_uses_first_device_legacy(monkeypatch):
 
     seen = {}
 
-    def fake_run(args, timeout=15):
+    def stub_run(args, timeout=15):
         seen["args"] = args
         return "ok"
-    monkeypatch.setattr(bridge, "_run", fake_run)
+    monkeypatch.setattr(bridge, "_run", stub_run)
 
     bridge.adb_shell("getprop foo")
     assert seen["args"][1] == "-"
@@ -77,12 +77,12 @@ def test_shell_multiple_authorized_without_scope_raises(monkeypatch):
     silently command the first one (wrong-device operation)."""
     from python.core.bridge import BridgeError
 
-    def fake_status():
+    def stub_status():
         return [
             {"serial": "AAA", "state": "device", "extra": ""},
             {"serial": "BBB", "state": "device", "extra": ""},
         ]
-    monkeypatch.setattr(bridge, "adb_status", fake_status)
+    monkeypatch.setattr(bridge, "adb_status", stub_status)
 
     def fail_run(args, timeout=15):  # pragma: no cover
         raise AssertionError("bridge must not be called for ambiguous target")
@@ -100,19 +100,19 @@ def test_shell_multiple_authorized_without_scope_raises(monkeypatch):
 def test_shell_multiple_authorized_with_scope_still_works(monkeypatch):
     """The same two phones are fine once the ambient scope pins one."""
 
-    def fake_status():
+    def stub_status():
         return [
             {"serial": "AAA", "state": "device", "extra": ""},
             {"serial": "BBB", "state": "device", "extra": ""},
         ]
-    monkeypatch.setattr(bridge, "adb_status", fake_status)
+    monkeypatch.setattr(bridge, "adb_status", stub_status)
 
     seen = {}
 
-    def fake_run(args, timeout=15):
+    def stub_run(args, timeout=15):
         seen["args"] = args
         return "ok"
-    monkeypatch.setattr(bridge, "_run", fake_run)
+    monkeypatch.setattr(bridge, "_run", stub_run)
 
     with _dev.device_scope("adb:BBB"):
         bridge.adb_shell("getprop foo")
@@ -132,10 +132,10 @@ def test_pull_requires_authorized(monkeypatch):
 def test_pull_passes_serial_through(monkeypatch):
     seen = {}
 
-    def fake_run(args, timeout=15):
+    def stub_run(args, timeout=15):
         seen["args"] = args
         return "pulled 1/1 bytes"
-    monkeypatch.setattr(bridge, "_run", fake_run)
+    monkeypatch.setattr(bridge, "_run", stub_run)
 
     out = bridge.adb_pull("SER1", "/sdcard/x", "/tmp/x", timeout=60)
     assert seen["args"][:4] == ["adb-pull", "SER1", "60000", "/sdcard/x"]
@@ -182,11 +182,11 @@ def test_adb_status_never_kills_server_on_busy(monkeypatch):
     kill-server (passive poll path - re-enumeration churn)."""
     calls = {"n": 0}
 
-    def fake_run(args, timeout=15):
+    def stub_run(args, timeout=15):
         calls["n"] += 1
         raise bridge.BridgeError("claim_interface: Resource busy - held")
 
-    monkeypatch.setattr(bridge, "_run", fake_run)
+    monkeypatch.setattr(bridge, "_run", stub_run)
 
     def _no_kill(err_str):
         raise AssertionError("adb_status must not kill-server on the poll path")
@@ -215,11 +215,11 @@ def test_adb_shell_busy_rescue_gated(monkeypatch, tmp_path):
     bridge._host_adb_cache.update(checked=False, path=None)
     calls = []
 
-    def fake_run(args, timeout=15):
+    def stub_run(args, timeout=15):
         calls.append(args[0])
         raise bridge.BridgeError("claim_interface: Resource busy - held")
 
-    monkeypatch.setattr(bridge, "_run", fake_run)
+    monkeypatch.setattr(bridge, "_run", stub_run)
     monkeypatch.setattr(
         bridge, "adb_status",
         lambda: [{"serial": "SER1", "state": "device", "extra": ""}],
@@ -252,7 +252,7 @@ def test_adb_shell_busy_rescue_kills_once_when_enabled(monkeypatch, tmp_path):
     calls = []
     kills = {"n": 0}
 
-    def fake_run(args, timeout=15):
+    def stub_run(args, timeout=15):
         calls.append(args[0])
         if args[0] == "adb-shell-server":
             raise bridge.BridgeError("adb server: connection refused")
@@ -260,18 +260,18 @@ def test_adb_shell_busy_rescue_kills_once_when_enabled(monkeypatch, tmp_path):
             raise bridge.BridgeError("claim_interface: Resource busy - held")
         return "ok"
 
-    monkeypatch.setattr(bridge, "_run", fake_run)
+    monkeypatch.setattr(bridge, "_run", stub_run)
     monkeypatch.setattr(
         bridge, "adb_status",
         lambda: [{"serial": "SER1", "state": "device", "extra": ""}],
     )
 
-    def fake_kill(err_str):
+    def stub_kill(err_str):
         assert "busy" in (err_str or "").lower()
         kills["n"] += 1
         return True
 
-    monkeypatch.setattr(bridge, "_free_adb_interface", fake_kill)
+    monkeypatch.setattr(bridge, "_free_adb_interface", stub_kill)
     monkeypatch.setattr(_t, "sleep", lambda s: None)
     assert bridge.adb_shell("getprop ro.product.model", timeout=8) == "ok"
     assert kills["n"] == 1
@@ -301,20 +301,20 @@ def test_monitor_backs_off_after_dry_native_probes(monkeypatch):
     _q._ADB_SERVER_READY.set()
 
     calls = {"n": 0}
-    fake_row = {
+    stub_row = {
         "key": "18d1:4ee7@1:2", "label": "Pixel", "vid": 0x18D1,
         "pid": 0x4EE7, "bus": 1, "address": 2, "transports": ["ADB"],
         "mode": "android-adb", "serial": "SER1",
     }
-    monkeypatch.setattr(bridge, "list_merged", lambda *a, **k: [fake_row])
+    monkeypatch.setattr(bridge, "list_merged", lambda *a, **k: [stub_row])
     monkeypatch.setattr(bridge, "list_samsung_hid", lambda: "[]")
 
-    def fake_status():
+    def stub_status():
         calls["n"] += 1
         return []  # dry probe (device resets on our CNXN)
 
     # The monitor probes presence (zero-touch), not verified status.
-    monkeypatch.setattr(bridge, "adb_presence_status", fake_status)
+    monkeypatch.setattr(bridge, "adb_presence_status", stub_status)
 
     m = DeviceMonitor(interval=0.02)
     m.start()
@@ -359,7 +359,7 @@ def test_bundled_mtk_da_dir_empty_when_missing(monkeypatch, tmp_path):
     # simplest is to verify mtk_frp_brom's error path with a stubbed resolver.
     monkeypatch.setattr(bridge_mod, "bundled_mtk_da_dir", lambda: "")
     try:
-        _b.mtk_frp_brom("auto")
+        _b.mtk_frp_brom("auto", i_understand=True)
     except Exception as e:
         assert "bundled" in str(e).lower() or "missing" in str(e).lower()
     else:
@@ -373,45 +373,47 @@ def test_mtk_frp_brom_uses_bundled_dir(monkeypatch):
 
     calls = {}
 
-    def fake_run(args, timeout=900):
+    def stub_run(args, timeout=900):
         calls["args"] = list(args)
         return "ok"
 
-    monkeypatch.setattr(bridge_mod, "_run", fake_run)
+    monkeypatch.setattr(bridge_mod, "_run", stub_run)
     monkeypatch.setattr(bridge_mod, "bundled_mtk_da_dir",
                         lambda: "/opt/mtk-containers")
-    _b.mtk_frp_brom("auto")
-    assert calls["args"][:3] == ["mtk-frp-brom", "auto", "/opt/mtk-containers"]
+    _b.mtk_frp_brom("auto", i_understand=True)
+    assert calls["args"] == [
+        "mtk-frp-brom", "auto", "/opt/mtk-containers", "--i-understand"
+    ]
 
 
 
-_FAKE_ADB = """#!/bin/sh
-# Fake platform-tools adb for transport-fallback tests.
-# FAKE_ADB_MODE=fail makes pull/push exit nonzero (native must decide).
+_STUB_ADB = """#!/bin/sh
+# Stub platform-tools adb for transport-fallback tests.
+# STUB_ADB_MODE=fail makes pull/push exit nonzero (native must decide).
 if [ "$1" = "-s" ]; then
   SER="$2"; shift 2
   case "$1" in
     shell)
       shift
-      if [ "$SER" = "KNOWNSER" ]; then echo "fake-out:$*"; exit 0; fi
+      if [ "$SER" = "KNOWNSER" ]; then echo "stub-out:$*"; exit 0; fi
       echo "error: device '$SER' not found" >&2; exit 1;;
     pull|push)
-      if [ "$FAKE_ADB_MODE" = "fail" ]; then
-        echo "fake-$1: remote object missing" >&2; exit 1
+      if [ "$STUB_ADB_MODE" = "fail" ]; then
+        echo "stub-$1: remote object missing" >&2; exit 1
       fi
-      echo "fake-$1-ok"; exit 0;;
+      echo "stub-$1-ok"; exit 0;;
   esac
 fi
 echo "error: unknown invocation" >&2; exit 1
 """
 
 
-def _fake_bin(tmp_path, monkeypatch):
-    """Install the fake platform-tools adb on PATH (shared helper)."""
+def _stub_bin(tmp_path, monkeypatch):
+    """Install the stub platform-tools adb on PATH (shared helper)."""
     import os as _os
 
     p = tmp_path / "adb"
-    p.write_text(_FAKE_ADB)
+    p.write_text(_STUB_ADB)
     _os.chmod(p, 0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}{_os.pathsep}{_os.environ.get('PATH', '')}")
     bridge._host_adb_cache.update(checked=False, path=None)
@@ -424,7 +426,7 @@ class TestHostTransportFallback:
     def test_shell_delegates_to_host_on_busy(self, tmp_path, monkeypatch):
         from python.core.bridge import USBError
 
-        _fake_bin(tmp_path, monkeypatch)
+        _stub_bin(tmp_path, monkeypatch)
         calls = []
 
         def ladder_run(args, timeout=15):
@@ -438,15 +440,15 @@ class TestHostTransportFallback:
             raise AssertionError(f"unexpected: {args}")
 
         # _server_shell_for goes through _run for the CLI; stub it refused
-        # here and let the fake binary serve KNOWNSER.
-        def fake_server(serial, cmd, timeout):
+        # here and let the stub binary serve KNOWNSER.
+        def stub_server(serial, cmd, timeout):
             assert serial == "KNOWNSER"
             raise bridge.BridgeError("adb server: connection refused")
 
-        monkeypatch.setattr(bridge, "_server_shell_for", fake_server)
+        monkeypatch.setattr(bridge, "_server_shell_for", stub_server)
         monkeypatch.setattr(bridge, "_run", ladder_run)
         out = bridge.adb_shell("getprop foo", serial="KNOWNSER")
-        assert out == "fake-out:getprop foo\n"
+        assert out == "stub-out:getprop foo\n"
         assert calls == ["adb-shell"]
 
     def test_shell_native_success_never_touches_host(self, tmp_path, monkeypatch):
@@ -458,22 +460,22 @@ class TestHostTransportFallback:
         monkeypatch.setenv("PATH", str(empty))
         bridge._host_adb_cache.update(checked=False, path=None)
 
-        def fake_run(args, timeout=15):
+        def stub_run(args, timeout=15):
             return "native-ok"
 
-        monkeypatch.setattr(bridge, "_run", fake_run)
+        monkeypatch.setattr(bridge, "_run", stub_run)
         assert bridge.adb_shell("getprop foo", serial="KNOWNSER") == "native-ok"
 
     def test_shell_falls_through_when_server_disclaims(self, tmp_path, monkeypatch):
-        _fake_bin(tmp_path, monkeypatch)
+        _stub_bin(tmp_path, monkeypatch)
 
         seen = {}
 
-        def fake_run(args, timeout=15):
+        def stub_run(args, timeout=15):
             seen["args"] = args
             return "native-ok"
 
-        monkeypatch.setattr(bridge, "_run", fake_run)
+        monkeypatch.setattr(bridge, "_run", stub_run)
         assert bridge.adb_shell("getprop foo", serial="GHOSTSER") == "native-ok"
         assert seen["args"][:2] == ["adb-shell", "GHOSTSER"]
 
@@ -508,41 +510,41 @@ class TestHostTransportFallback:
 
         seen = {}
 
-        def fake_run(args, timeout=15):
+        def stub_run(args, timeout=15):
             seen["args"] = args
             return "native-ok"
 
-        monkeypatch.setattr(bridge, "_run", fake_run)
+        monkeypatch.setattr(bridge, "_run", stub_run)
         assert bridge.adb_shell("getprop foo", serial="KNOWNSER") == "native-ok"
         assert seen["args"][:2] == ["adb-shell", "KNOWNSER"]
 
     def test_host_skipped_for_unpinned_dash(self, tmp_path, monkeypatch):
-        _fake_bin(tmp_path, monkeypatch)
+        _stub_bin(tmp_path, monkeypatch)
         monkeypatch.setattr(bridge, "adb_status", lambda: [])
 
         seen = {}
 
-        def fake_run(args, timeout=15):
+        def stub_run(args, timeout=15):
             seen["args"] = args
             return "native-ok"
 
-        monkeypatch.setattr(bridge, "_run", fake_run)
+        monkeypatch.setattr(bridge, "_run", stub_run)
         assert bridge.adb_shell("getprop foo") == "native-ok"
         assert seen["args"][1] == "-"
 
     def test_pull_push_handled_and_fallback(self, tmp_path, monkeypatch):
         from python.core.bridge import USBError
 
-        _fake_bin(tmp_path, monkeypatch)
+        _stub_bin(tmp_path, monkeypatch)
 
         def busy_native(args, timeout=15):
             raise USBError("USB error: Transfer failed: claim_interface: Resource busy")
 
         monkeypatch.setattr(bridge, "_run", busy_native)
-        assert bridge.adb_pull("KNOWNSER", "/r", "/tmp/x_l") == "fake-pull-ok\n"
-        assert bridge.adb_push("KNOWNSER", "/tmp/x_l", "/r") == "fake-push-ok\n"
+        assert bridge.adb_pull("KNOWNSER", "/r", "/tmp/x_l") == "stub-pull-ok\n"
+        assert bridge.adb_push("KNOWNSER", "/tmp/x_l", "/r") == "stub-push-ok\n"
 
-        monkeypatch.setenv("FAKE_ADB_MODE", "fail")
+        monkeypatch.setenv("STUB_ADB_MODE", "fail")
 
         def busy_native(args, timeout=15):
             raise USBError("USB error: Transfer failed: claim_interface: Resource busy")
@@ -560,10 +562,10 @@ class TestServerTransportDelegate:
     def test_server_tcp_preferred_over_binary(self, tmp_path, monkeypatch):
         from python.core.bridge import USBError
 
-        _fake_bin(tmp_path, monkeypatch)
+        _stub_bin(tmp_path, monkeypatch)
         calls = []
 
-        def fake_run(args, timeout=15):
+        def stub_run(args, timeout=15):
             calls.append(args[0])
             if args[0] == "adb-shell":
                 raise USBError("USB error: Transfer failed: claim_interface: Resource busy")
@@ -572,16 +574,16 @@ class TestServerTransportDelegate:
                 return "srv-out"
             raise AssertionError(f"binary must not run when server-TCP handles: {args}")
 
-        monkeypatch.setattr(bridge, "_run", fake_run)
+        monkeypatch.setattr(bridge, "_run", stub_run)
         assert bridge.adb_shell("getprop foo", serial="KNOWNSER") == "srv-out"
         assert calls == ["adb-shell", "adb-shell-server"]
 
     def test_server_tcp_falls_through_to_binary(self, tmp_path, monkeypatch):
         from python.core.bridge import BridgeError
 
-        _fake_bin(tmp_path, monkeypatch)
+        _stub_bin(tmp_path, monkeypatch)
 
-        def fake_run(args, timeout=15):
+        def stub_run(args, timeout=15):
             if args[0] == "adb-shell":
                 raise USBError("busy")
             if args[0] == "adb-shell-server":
@@ -591,21 +593,21 @@ class TestServerTransportDelegate:
         # Binary path needs the real USBError name; import for raise above.
         from python.core.bridge import USBError  # noqa: F811
 
-        monkeypatch.setattr(bridge, "_run", fake_run)
+        monkeypatch.setattr(bridge, "_run", stub_run)
         out = bridge.adb_shell("getprop foo", serial="KNOWNSER")
-        assert out == "fake-out:getprop foo\n"
+        assert out == "stub-out:getprop foo\n"
 
     def test_server_tcp_skipped_for_dash(self, tmp_path, monkeypatch):
-        _fake_bin(tmp_path, monkeypatch)
+        _stub_bin(tmp_path, monkeypatch)
         monkeypatch.setattr(bridge, "adb_status", lambda: [])
 
         seen = {}
 
-        def fake_run(args, timeout=15):
+        def stub_run(args, timeout=15):
             seen.setdefault("cmds", []).append(args[0])
             return "native-ok"
 
-        monkeypatch.setattr(bridge, "_run", fake_run)
+        monkeypatch.setattr(bridge, "_run", stub_run)
         assert bridge.adb_shell("getprop foo") == "native-ok"
         assert "adb-shell-server" not in seen["cmds"]
 

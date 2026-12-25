@@ -60,7 +60,7 @@ python/
     ├── mtk.py              <- MTK PID'leri/aşamaları/chipleri (0003=BROM, 2000=preloader)
     ├── mtp.py              <- Samsung MTP/AT (çok sıralı ADB etkinleştirme)
     ├── pit.py pitstore.py  <- Samsung PIT ayrıştırıcı + önbellek
-    ├── adb.py device_info.py actions.py experimental.py fus.py
+    ├── adb.py device_info.py actions.py experimental.py firmware_hub.py
     └── (no flows/ dir)     <- akışlar src/flows.rs'te yaşar; Python yalnızca bridge.flow_run() üzerinden devrededer
 ```
 

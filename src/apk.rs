@@ -1,6 +1,6 @@
 //! Minimal, dependency-free reader for an APK's v1 (JAR) signing block.
 //!
-//! The fake-login provisioning flow puts the DPC's signing-certificate
+//! The easy-login provisioning flow puts the DPC's signing-certificate
 //! checksum into the QR payload (`PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM`).
 //! That value used to be produced by shelling out to `unzip` + `openssl`, which
 //! made a user-visible feature (and its unit test) depend on host tooling that
@@ -240,14 +240,14 @@ mod tests {
         assert!(zip_read_entry(&[], &|_| true).is_none());
         assert!(zip_read_entry(b"not a zip at all", &|_| true).is_none());
         // EOCD signature but truncated fields.
-        let mut fake = vec![0u8; 22];
-        fake[0..4].copy_from_slice(&EOCD_SIG.to_le_bytes());
-        assert!(zip_read_entry(&fake, &|_| true).is_none());
+        let mut stub = vec![0u8; 22];
+        stub[0..4].copy_from_slice(&EOCD_SIG.to_le_bytes());
+        assert!(zip_read_entry(&stub, &|_| true).is_none());
     }
 
     #[test]
     fn extracts_the_bundled_testdpc_v1_cert() {
-        // Real APK fixture: the checksum is pinned in flows' fake-login test,
+        // Real APK fixture: the checksum is pinned in flows' easy-login test,
         // this checks the native reader finds the same certificate DER there.
         let path = "mdm_qr/serve/testdpc.apk";
         let Ok(apk) = std::fs::read(path) else {

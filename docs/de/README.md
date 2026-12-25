@@ -37,9 +37,9 @@ Die Android-Reparaturwelt basiert auf geschlossenen, nur unter Windows verfügba
 
 ---
 
-## 🚀 Highlights — 1.2.1 Stable (0 Warnungen)
+## 🚀 Highlights — 1.2.2 Stable (0 Warnungen)
 
-- **9 Transportmodi** — ADB, MTP, Samsung Download-Modus, Samsung BROM, MTK, MTK BROM, Fastboot, Qualcomm EDL, SPD.
+- **9 Transportmodi** — ADB, MTP, Samsung Download-Modus, Rockchip, MTK, MTK BROM, Fastboot, Qualcomm EDL, SPD.
 - **13 Job-Kategorien** — Flash Firmware, Remove FRP, Remove Screen Lock, Remove MDM, Unlock Carrier, Read Device Info, Detect Devices, Reboot, Repair Settings, plus pro Chip EXPERIMENTELL: Knox / Warranty (Samsung), QCN / Modem (Qualcomm), IMEI Repair / Change (MTK/SPD/Qualcomm), eMMC / UFS.
 - **Mehrere Geräte** — schließe mehrere Telefone an: die Verbindungsleiste listet jedes auf, jede Operation fragt (oder läuft lautlos, wenn nur eines passt), für welches Telefon sie gilt, und verschiedene Telefone können Operationen parallel ausführen (eine Operation pro Gerät, STOP wird an alle gesendet).
 - **Rust-Kern (`flashpilot-bridge`, ~9.3k LOC) — 0 `cargo check`-Warnungen** — rohes USB mit *vendored libusb* (keine System-Abhängigkeiten), echte Protokollimplementierungen (+ 18 verdrahtete Dead-Paths, `-80KB` ltcg-Trim).
@@ -203,7 +203,7 @@ flashpilot/
 │   │   ├── device_info.py    #   live device identity
 │   │   ├── actions.py        #   action helpers
 │   │   ├── experimental.py   #   per-run ack gates + audit log
-│   │   ├── fus.py            #   Samsung FUS helpers
+│   │   ├── firmware_hub.py   #   Firmware Hub helpers
 │   │   └── (no flows/ dir)   #   flows live in src/flows.rs; Python only delegates
 │   └── gui/
 │       ├── qt_app.py         #   the PyQt6 studio (~12k LOC)

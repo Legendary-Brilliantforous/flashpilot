@@ -320,6 +320,7 @@ class OdinSession:
 
     def __init__(self, target, timeout=30):
         import subprocess as _sp
+        self._terminal = False
         self._proc = _sp.Popen(
             [str(BRIDGE), "odin-agent", str(target)],
             stdin=_sp.PIPE, stdout=_sp.PIPE, stderr=_sp.DEVNULL,
@@ -345,6 +346,10 @@ class OdinSession:
         if self._proc.poll() is not None:
             raise BridgeError("odin-agent exited unexpectedly")
         payload = {"cmd": command, **kw}
+        # The agent exits right after answering these commands; remember it so
+        # close() does not try to send a normal {"cmd":"end"} shutdown.
+        if command in ("reboot-download", "reboot"):
+            self._terminal = True
         try:
             self._proc.stdin.write(json.dumps(payload) + "\n")
             self._proc.stdin.flush()
@@ -358,9 +363,26 @@ class OdinSession:
                               details=resp)
         return resp
 
+    def erase_userdata(self):
+        return self.cmd("erase-userdata")
+
+    def t_flash(self):
+        return self.cmd("t-flash")
+
+    def set_sales_code(self, code):
+        return self.cmd("sales-code", code=code)
+
+    def reboot_download(self):
+        return self.cmd("reboot-download")
+
     def close(self, kill=False):
         try:
-            if not kill and self._proc.poll() is None:
+            if not kill and self._terminal and self._proc.poll() is None:
+                try:
+                    self._proc.wait(timeout=10)
+                except Exception:
+                    pass
+            if not kill and not self._terminal and self._proc.poll() is None:
                 try:
                     self._proc.stdin.write('{"cmd":"end"}\n')
                     self._proc.stdin.flush()
@@ -391,6 +413,74 @@ def detect_all():
     return json.loads(_run(["detect-all"]))
 
 
+def serial_list():
+    """USB serial ports (sysfs: ttyACM*/ttyUSB*) with driver + mode.
+
+    Each row: ``{"port", "driver", "vid", "pid", "iface", "bus", "dev",
+    "mode", "usb_path"}`` — ``mode`` uses the same classify_mode labels as
+    ``detect`` (e.g. ``mediatek-preloader``, ``qualcomm-edl``). Linux only;
+    returns ``[]`` elsewhere or when no ports are bound."""
+    return json.loads(_run(["serial-list"]))
+
+
+def usb_watch(seconds=30):
+    """Stream USB/tty hotplug events for *seconds* (udev primary, dmesg
+    fallback). Returns the Rust summary: ``{"events": [...], "sources":
+    ["udev"|"dmesg"], "watched_seconds": N}``."""
+    seconds = max(1, min(int(seconds), 300))
+    return json.loads(
+        _run(["usb-watch", "--seconds", str(seconds)], timeout=seconds + 15)
+    )
+
+
+def serial_poke(port, baud=115200, cmd="", ms=500):
+    """One-shot serial probe: open *port*, send *cmd*, read the reply.
+
+    Returns the Rust report (``{"port", "baud", "sent", "reply", ...}``).
+    Read-only diagnostics — nothing here writes to a device."""
+    ms = max(50, min(int(ms), 10000))
+    timeout = (ms + 4000) // 1000
+    return json.loads(
+        _run(["serial-poke", str(port), str(int(baud)), str(cmd), str(ms)],
+             timeout=timeout)
+    )
+
+
+def setup_check(with_apple=False):
+    """Diagnose the USB access setup: udev rules, plugdev membership,
+    ModemManager and (with ``with_apple``) usbmuxd for Apple work.
+
+    Returns the Rust ``setup-check`` report:
+    ``{"ok": bool, "problems": [{"issue", "detail", "fix"}]}``. A device that
+    detection lists with ``open_error`` set is exactly what this diagnoses:
+    present on the bus, but not openable by this user. Raises when the bridge
+    itself fails.
+    """
+    args = ["setup-check", "--apple"] if with_apple else ["setup-check"]
+    return json.loads(_run(args))
+
+
+def detect_retry(port, timeout=8):
+    """Re-scan a previously-seen stable port path, with a reset fallback.
+
+    ``port`` is the device's ``port_numbers`` path (e.g. ``"1-2"``) from an
+    earlier detection. The Rust side returns one of:
+
+    - ``{"reset": False, "recovered": True, "reason": "present", "devices": [...]}`
+      — the device is there and healthy, nothing was done;
+    - ``{"reset": True, "recovered": bool, ...}`` — the port was wedged
+      (``open_error: busy``) and a USB port reset was sent; ``recovered``
+      says whether it re-enumerated cleanly within ``timeout`` seconds;
+    - ``{"reset": False, "recovered": False, "reason": ...}`` — the port is
+      absent from the bus (nothing to reset; replug) or a reset was refused
+      (hub, flashing stage, permission problem).
+
+    Flashing-stage devices (BROM/EDL/Odin/fastboot/SPD) are never reset, and
+    permission-denied ports are reported instead of being reset pointlessly.
+    """
+    return json.loads(_run(["detect-retry", str(port), str(int(timeout))]))
+
+
 def flow_list():
     """The Rust flow registry — every flow (key, label, job, mode) the app
     supports. The engine's source of truth under the "everything except the
@@ -400,6 +490,31 @@ def flow_list():
         return json.loads(_run(["flow-list"]))
     except Exception:  # noqa: BLE001
         return None
+
+
+def ai_transcribe(file_path, base_url, api_key, model, language="", timeout=60):
+    """Transcribe an audio file through the Rust bridge's ``ai-transcribe``.
+
+    The heavy lifting (multipart upload to the Whisper-compatible
+    ``/audio/transcriptions`` endpoint) lives in the Rust bridge so the GUI
+    never talks HTTP directly; the bridge reads the key from the
+    ``FLASHPILOT_AI_KEY`` env var (or ``--key``) and prints the transcript
+    text on stdout.
+
+    Returns the transcribed text; raises ``BridgeError``/``BridgeTimeout``
+    (and friends) when the bridge fails.
+    """
+    env = dict(os.environ)
+    env["FLASHPILOT_AI_KEY"] = api_key
+    out = _run(
+        [
+            "ai-transcribe", "--file", str(file_path),
+            "--base-url", str(base_url), "--model", str(model),
+            "--language", str(language), "--timeout", str(timeout),
+        ],
+        timeout=timeout, env=env,
+    )
+    return out.strip()
 
 
 def list_merged(vid_filter=None, timeout=30):
@@ -564,19 +679,9 @@ def mtk_exploit(target, exploit_type, payload=None, timeout=120):
     return _run(args, timeout=timeout)
 
 
-def mtk_factory(target, timeout=60):
-    """Enter factory/dealer mode on an MTK device."""
-    return _run(["mtk-factory", target], timeout=timeout)
-
-
 def mtk_emergency(timeout=60):
     """Detect MTK emergency/download mode devices."""
     return _run(["mtk-emergency"], timeout=timeout)
-
-
-def mtk_dealer(target, da_file, timeout=120):
-    """Dealer mode (auth, unlock, FRP erase, secure config)."""
-    return _run(["mtk-dealer", target, da_file], timeout=timeout)
 
 
 def mtk_emergency_mode(target, da_file, timeout=300):
@@ -614,9 +719,11 @@ def qcom_reboot(target, mode, timeout=60):
     return _run(["qcom-reboot", target, mode], timeout=timeout)
 
 
-def qcom_frp_reset(target, timeout=300):
+def qcom_frp_reset(target, timeout=300, i_understand=False):
     """FRP reset on a Qualcomm EDL device."""
-    return _run(["qcom-frp-reset", target], timeout=timeout)
+    if not i_understand:
+        raise BridgeError("qcom_frp_reset requires i_understand=True", code="FRP_CONFIRMATION_REQUIRED")
+    return _run(["qcom-frp-reset", target, "--i-understand"], timeout=timeout)
 
 
 def spd_detect(timeout=30):
@@ -1250,26 +1357,59 @@ def bundled_qcom_dir():
     return ""
 
 
-def mtk_frp_brom(target="auto", timeout=900):
+def mtk_frp_brom(target="auto", timeout=900, i_understand=False):
     """FRP bypass for ANY MediaTek device via BROM with NO user-supplied DA:
     the bundled mtkclient DA containers are parsed natively (per-chip DA
     picked by dacode), uploaded (kamakiri2 first on SBC/SLA/DAA-protected
     BROMs) and the lock partitions are erased from the device GPT."""
+    if not i_understand:
+        raise BridgeError("mtk_frp_brom requires i_understand=True", code="FRP_CONFIRMATION_REQUIRED")
     da_dir = bundled_mtk_da_dir()
     if not da_dir:
         raise BridgeError(
             "bundled MTK DA containers missing (root/tools/mtk/MTK_DA_V5.bin)",
             code="MTK_NO_BUNDLED_DA",
         )
-    return _run(["mtk-frp-brom", target, da_dir], timeout=timeout)
+    return _run(["mtk-frp-brom", target, da_dir, "--i-understand"], timeout=timeout)
 
 
 def odin_connect(target, timeout=30):
     return _run(["odin-connect", target], timeout=timeout)
 
 
+def download_mode_device(key=None, timeout=30):
+    """First Samsung USB device genuinely in Odin/download mode, or None.
+
+    The selection (Samsung VID, known Odin PID, ADB-interface exclusion,
+    stable-key match) lives in the Rust engine; this is transport only.
+    """
+    args = ["download-mode-device"]
+    if key:
+        args.append(str(key))
+    out = _run(args, timeout=timeout)
+    return json.loads(out) if out and out.strip() else None
+
+
+def firmware_model(name, timeout=15):
+    """Samsung model token from a firmware filename (Rust parser)."""
+    return json.loads(_run(["firmware-model", str(name)], timeout=timeout))
+
+
+def model_match(a, b, timeout=15):
+    """True/False when both sides are recognizable models, None when unverifiable."""
+    return json.loads(_run(["model-match", str(a), str(b)], timeout=timeout))
+
+
 def odin_pit(target, outfile=None, timeout=90):
     args = ["odin-pit", target]
+    if outfile:
+        args.append(outfile)
+    return _run(args, timeout=timeout)
+
+
+def odin_pit_mtk(target, outfile=None, timeout=90):
+    """Dump a PIT from a Samsung MediaTek download-mode device (raw ODIN probe)."""
+    args = ["odin-pit-mtk", target]
     if outfile:
         args.append(outfile)
     return _run(args, timeout=timeout)
@@ -1323,9 +1463,65 @@ def select_flash_engine(has_pit=False, is_samsung=True):
     return "odin4"       # Fallback to odin4 for complex tar multi-archive parsing
 
 
-def odin_send_pit(target, pit_file, timeout=120):
-    """Send a PIT to the device (repartition / re-map partitions)."""
-    return _run(["odin-send-pit", target, pit_file], timeout=timeout)
+def odin_send_pit(target, pit_file, timeout=120, i_understand=False,
+                  dry_run=False, backup_dir=None):
+    """Repartition with a PIT.
+
+    A real write requires ``i_understand=True`` (the Rust side refuses
+    otherwise) and always saves the device's current PIT first;
+    ``dry_run=True`` validates the PIT and dumps the current one without
+    writing. ``backup_dir`` overrides the undo-image directory."""
+    args = ["odin-send-pit", target, pit_file]
+    if dry_run:
+        args.append("--dry-run")
+    if i_understand:
+        args.append("--i-understand")
+    if backup_dir:
+        args += ["--backup", str(backup_dir)]
+    return _run(args, timeout=timeout)
+
+
+def odin_erase_userdata(target, timeout=120, i_understand=False, dry_run=False):
+    """Hardware-erase the userdata partition over the native Odin protocol.
+
+    A real erase requires ``i_understand=True``; ``dry_run=True`` reports the
+    plan without opening USB. The Rust side refuses unconfirmed writes."""
+    args = ["odin-erase-userdata", target]
+    if dry_run:
+        args.append("--dry-run")
+    if i_understand:
+        args.append("--i-understand")
+    return _run(args, timeout=timeout)
+
+
+def odin_t_flash(target, timeout=90, dry_run=False):
+    """Enable T-Flash redirection over the native Odin protocol."""
+    args = ["odin-t-flash", target]
+    if dry_run:
+        args.append("--dry-run")
+    return _run(args, timeout=timeout)
+
+
+def odin_set_sales_code(target, code, timeout=90, i_understand=False,
+                        dry_run=False):
+    """Set the 3-character CSC / sales code over the native Odin protocol.
+
+    The code is validated by the Rust side before USB is opened; a real write
+    requires ``i_understand=True`` unless ``dry_run=True``."""
+    args = ["odin-set-sales-code", target, str(code)]
+    if dry_run:
+        args.append("--dry-run")
+    if i_understand:
+        args.append("--i-understand")
+    return _run(args, timeout=timeout)
+
+
+def odin_reboot_download(target, timeout=90, dry_run=False):
+    """Reboot a Download-mode device back into Download mode via Odin."""
+    args = ["odin-reboot-download", target]
+    if dry_run:
+        args.append("--dry-run")
+    return _run(args, timeout=timeout)
 
 
 def has_adb():

@@ -161,6 +161,29 @@ class JobManager:
             jobs = [j for j in jobs if j.device_key == device_key]
         return jobs
 
+    def logs_for_device(self, device_key: str, limit: int = 120) -> list[str]:
+        """Newest log lines emitted by jobs for *device_key* (oldest first).
+
+        Includes active and finished jobs; finished jobs are pruned to the newest
+        MAX_FINISHED_JOBS, so this is a recent-history view, not a full archive.
+        Returns [] when nothing matches or when limit <= 0.
+        """
+        try:
+            if limit <= 0:
+                return []
+            with self._lock:
+                jobs = list(self._jobs.values())
+            matching = [j for j in jobs if j.device_key == device_key]
+            matching.sort(key=lambda j: j.created)
+            lines = []
+            for job in matching:
+                with job._lock:
+                    job_lines = list(job.logs)
+                lines.extend(job_lines)
+            return lines[-limit:]
+        except Exception:
+            return []
+
     def finish_job(self, job_id, state, error="", error_code=""):
         with self._lock:
             j = self._jobs.get(job_id)
@@ -219,6 +242,10 @@ def get_job(job_id):
 
 def active_jobs(device_key=None):
     return _manager.active_jobs(device_key)
+
+
+def logs_for_device(device_key: str, limit: int = 120) -> list[str]:
+    return _manager.logs_for_device(device_key, limit)
 
 
 def finish_job(job_id, state, error="", error_code=""):

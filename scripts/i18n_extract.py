@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Keep the UI translation catalogs in sync with the source code.
 
-The GUI marks user-visible text in two ways:
+The sources mark user-visible text in these ways:
 
 * ``self.tr("...")`` / ``tr("...")`` — the key is the English source phrase.
 * ``QCoreApplication.translate("context", "...")`` — used where no widget
   ``self`` exists (module-level dialog tables).
+* module constants named by ``TRANSLATABLE_CONSTANTS`` — user-visible core
+  strings that have no Qt ``tr()`` call.
 * stable ids such as ``flow.odin_flash_tar`` — data-driven labels (flow
   captions, job and transport-mode names) rendered with ``i18n.tr_key()``.
 
@@ -102,6 +104,58 @@ def translatable_literals(source: Path):
             yield text, node.lineno
 
 
+def declared_translatable_literals(tree: ast.Module):
+    """Return strings named by a module-level ``TRANSLATABLE_CONSTANTS`` list.
+
+    Constant values are resolved with :func:`ast.literal_eval`, so this works
+    without importing the package (and its relative imports). A named constant
+    may be a string or a dictionary whose values are strings.
+    """
+    constants = {}
+    declaration = None
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            targets = node.targets
+        elif isinstance(node, ast.AnnAssign):
+            targets = [node.target]
+        else:
+            continue
+        if node.value is None:
+            continue
+        for target in targets:
+            if not isinstance(target, ast.Name):
+                continue
+            if target.id == "TRANSLATABLE_CONSTANTS":
+                declaration = node.value
+            else:
+                constants[target.id] = node.value
+
+    if declaration is None:
+        return set()
+    names = ast.literal_eval(declaration)
+    if not isinstance(names, (list, tuple)) or not all(
+        isinstance(name, str) for name in names
+    ):
+        raise ValueError("TRANSLATABLE_CONSTANTS must be a list or tuple of names")
+
+    strings = set()
+    for name in names:
+        if name not in constants:
+            raise ValueError(f"unknown translatable constant {name!r}")
+        value = ast.literal_eval(constants[name])
+        if isinstance(value, str):
+            if value:
+                strings.add(value)
+            continue
+        if isinstance(value, dict) and all(
+            isinstance(item, str) for item in value.values()
+        ):
+            strings.update(item for item in value.values() if item)
+            continue
+        raise ValueError(f"translatable constant {name!r} must hold strings")
+    return strings
+
+
 def scan_sources(root: Path = SOURCE_DIR):
     """Return ``(keys, warnings)`` for the Python sources under ``root``."""
     keys: set[str] = set()
@@ -112,6 +166,13 @@ def scan_sources(root: Path = SOURCE_DIR):
         except (OSError, SyntaxError) as exc:  # pragma: no cover - defensive
             warnings.append(f"{_display(source)}: cannot parse ({exc})")
             continue
+
+        try:
+            keys.update(declared_translatable_literals(tree))
+        except (KeyError, TypeError, ValueError) as exc:
+            warnings.append(
+                f"{_display(source)}: invalid TRANSLATABLE_CONSTANTS ({exc})"
+            )
 
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
@@ -380,6 +441,8 @@ def check(keys, key_entries=None, catalog_dir: Path = CATALOG_DIR):
 
 
 def seed(catalog_dir: Path = CATALOG_DIR, languages=None):
+    # Catalog codes the translation service knows under different names.
+    _TRANSLATOR_TARGETS = {"zh": "zh-CN"}
     """Machine-translate empty entries (build-time only, needs network).
 
     Requires the optional ``deep-translator`` package. Results are marked in
@@ -407,7 +470,8 @@ def seed(catalog_dir: Path = CATALOG_DIR, languages=None):
         )
         if not missing:
             continue
-        translator = GoogleTranslator(source="en", target=code)
+        translator = GoogleTranslator(
+            source="en", target=_TRANSLATOR_TARGETS.get(code, code))
         marked = set(data.get("meta", {}).get("machine_translated", []))
         for key in missing:
             try:

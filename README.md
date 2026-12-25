@@ -15,6 +15,8 @@
 [![Good First Issues](https://img.shields.io/github/issues/Legendary-Brilliantforous/flashpilot/good%20first%20issue)](https://github.com/Legendary-Brilliantforous/flashpilot/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
 [![Contributors](https://img.shields.io/github/contributors/Legendary-Brilliantforous/flashpilot)](https://github.com/Legendary-Brilliantforous/flashpilot/graphs/contributors)
 
+**Website:** [flashpilot on GitHub Pages](https://legendary-brilliantforous.github.io/flashpilot/) — source in [`website/`](website/README.md).
+
 **What is this?** A Linux-native equivalent of the paid Windows flashing suites — one unified tool that talks straight to the bootloader of **Samsung, MediaTek, Qualcomm and Spreadtrum/UNISOC devices**. Reverse-engineered protocols + native Rust performance + a beautiful PyQt6 GUI = the open alternative to Odin, Heimdall, and expensive commercial tools.
 
 ---
@@ -35,9 +37,9 @@ The Android repair world runs on closed, Windows-only commercial tools. Their pr
 
 ---
 
-## 🚀 Highlights — 1.2.1 Stable (0 warnings)
+## 🚀 Highlights — 1.2.2 Stable (0 warnings)
 
-- **9 transport modes** — ADB, MTP, Samsung Download mode, Samsung BROM, MTK, MTK BROM, Fastboot, Qualcomm EDL, SPD.
+- **9 transport modes** — ADB, MTP, Samsung Download mode, Rockchip, MTK, MTK BROM, Fastboot, Qualcomm EDL, SPD.
 - **13 job categories** — Flash Firmware, Remove FRP, Remove Screen Lock, Remove MDM, Unlock Carrier, Read Device Info, Detect Devices, Reboot, Repair Settings, plus per-chip EXPERIMENTAL: Knox / Warranty (Samsung), QCN / Modem (Qualcomm), IMEI Repair / Change (MTK/SPD/Qualcomm), eMMC / UFS.
 - **Multi-device** — plug in several phones: the connection bar lists each one, every operation asks which phone it applies to (or runs silently when only one matches), and different phones can run operations in parallel (one op per device, STOP broadcasts to all).
 - **Rust core (`flashpilot-bridge`, ~9.3k LOC) — 0 `cargo check` warnings** — raw USB with *vendored libusb* (no system deps), real protocol implementations (+ 18 wired dead-paths, `-80KB` ltcg trim).
@@ -213,7 +215,7 @@ flashpilot/
 │   │   ├── device_info.py    #   live device identity
 │   │   ├── actions.py        #   action helpers
 │   │   ├── experimental.py   #   per-run ack gates + audit log
-│   │   ├── fus.py            #   Samsung FUS helpers
+│   │   ├── firmware_hub.py   #   Firmware Hub helpers (Samsung FUS / samloader)
 │   │   └── (no flows/ dir)   #   flows live in src/flows.rs; Python only delegates
 │   └── gui/
 │       ├── qt_app.py         #   the PyQt6 studio (~12k LOC)

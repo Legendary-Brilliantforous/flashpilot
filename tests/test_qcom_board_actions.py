@@ -125,7 +125,7 @@ def test_frp_erase_only_argv_selected_key(board):
     assert rec.flows == [], "no ADB -> must not route the ADB flow"
     assert len(rec.runs) == 1
     argv, kw = rec.runs[0]
-    assert argv == ["qcom-frp-reset", "auto"]
+    assert argv == ["qcom-frp-reset", "auto", "--i-understand"]
     assert kw["timeout"] == 600
     assert kw["device_key"] == KEY, "must target the selected device"
     assert rec.confirms and rec.confirms[0][0] == f"{LABEL} · Remove FRP"
@@ -142,7 +142,7 @@ def test_frp_wipe_variant_argv_and_confirmation(board):
 
     assert len(rec.runs) == 1
     argv, kw = rec.runs[0]
-    assert argv == ["qcom-frp-reset", "auto", "--wipe-data"]
+    assert argv == ["qcom-frp-reset", "auto", "--i-understand", "--wipe-data"]
     assert kw["device_key"] == KEY
     assert kw["timeout"] == 600
     assert rec.confirms and rec.confirms[0][3] == "wipe"
@@ -185,7 +185,7 @@ def test_frp_without_bundled_dir_still_runs_and_logs_note(board, monkeypatch):
 
     assert len(rec.runs) == 1
     argv, kw = rec.runs[0]
-    assert argv == ["qcom-frp-reset", "auto"]
+    assert argv == ["qcom-frp-reset", "auto", "--i-understand"]
     assert kw["device_key"] == KEY
     assert [t for t in rec.toasts if t[0] == "error"] == [], \
         "a missing bundle must not block the run (env resolver)"
@@ -352,8 +352,8 @@ def test_bundled_qcom_dir_reports_repo_payloads():
 
 
 def test_bundled_qcom_dir_empty_when_absent(tmp_path, monkeypatch):
-    fake = tmp_path / "python" / "core" / "bridge.py"
-    monkeypatch.setattr(bridge, "__file__", str(fake))
+    stub = tmp_path / "python" / "core" / "bridge.py"
+    monkeypatch.setattr(bridge, "__file__", str(stub))
     # An installed FlashPilot (/usr/lib, ~/.local) must not leak into the
     # "nothing bundled" case, so isolate every candidate root.
     monkeypatch.setattr(

@@ -13,9 +13,17 @@ is still missing. Read-only review of `src/usb/`; no device was touched.
 - Classification is **interface-aware**: VID/PID tables give the vendor and
   stage, and descriptor classes (ADB 255/66/1, MTP class 6, HID class 3)
   disambiguate the rest.
+- A device that is present but not openable is **reported, not dropped**: rows
+  carry `open_error: "permission-denied" | "busy"` (§3.1), so the GUI can say
+  "no access" and pull the fix from `setup-check` instead of a bare
+  "no device".
 - The remaining gaps are descriptor-level quirks (port reset before enumerate)
   and the fact that the PID table is only as good as the pairs actually
   observed.
+
+Evidence status: detection and merge code is wired and unit/mock-covered; the
+TECNO SPARK 8 scan observations are the limited live evidence cited here.
+The busy→reset path is logic-tested, not live-hardware-verified.
 
 ---
 
@@ -62,11 +70,15 @@ wedges the port.
 |---|---|---|
 | Download mode | `0x6601`, `0x685D`, `0x68C3`, `0x68EF`, `0x4EEE`, `0x4EEF` | Odin |
 | ADB composite | `0x685E`, `0x68A3`, `0x6868` | ADB without an explicit 255/66 interface |
-| Special | `0x685C` | Samsung BROM |
-| MTP | `0x6860` | MTP |
+| MTP | `0x6860`, `0x685C` | Normal-boot MTP / mass storage — **not** a BootROM |
 
 `0x685D` is also used by normal-boot ADB composites, so the coarse hint says
 `samsung-odin` while the Python layer re-checks the ADB signature.
+
+`0x685C` is **not** a Samsung BROM. Samsung MediaTek phones (A05/A06, A16,
+etc.) expose their real BootROM/preloader/DA under the MediaTek VIDs and PIDs
+(`0x0E8D:0x0003` BROM, `0x0E8D:0x2000`/preloader family, `0x0E8D:0x0004` DA).
+Samsung's proprietary Odin download mode is `0x04E8:0x685D` (or HID class 3).
 
 ---
 
@@ -86,7 +98,6 @@ Mode labels emitted by `mode_hint` / `classify_mode`:
 | `spd` | `0x1782` |
 | `apple` | `0x05AC` |
 | `samsung-odin` | `0x04E8` + download PID, no ADB interface |
-| `samsung-brom` | `0x04E8:0x685C` |
 | `samsung-hid` | `0x04E8` + HID class 3 |
 | `motorola` / `motorola-adb` / `motorola-mtp` | `0x22B8` |
 | `android-adb` | ADB interface 255/66, any VID |
@@ -107,32 +118,71 @@ Mode labels emitted by `mode_hint` / `classify_mode`:
 5. **Hotplug / re-enumeration** — the bridge is re-invoked after a reset or
    exploit; the caller re-scans rather than holding a stale handle.
 
+### 3.1 Access errors (`open_error`)
+
+`collect_devices` never drops a device it could not open — a failed `open()`
+maps through `open_error_reason` (`src/usb/mod.rs`) and the row carries the
+reason, with the string descriptors left empty:
+
+| `open_error` | libusb error | Meaning | Fix surfaced by the GUI |
+|---|---|---|---|
+| `permission-denied` | `Error::Access` | No udev rule for the VID, or the user is not in the rules' group | `setup-check` problems (udev / plugdev) in the no-device coach; "Access: permission denied" line in the descriptor dump |
+| `busy` | `Error::Busy` | Another driver (cdc_acm, ModemManager) holds the interface | "Access: held by another driver" line + `systemctl stop ModemManager` hint |
+| *(absent)* | anything else | Not an access problem — the row just looks like a normal scan entry | — |
+
+`setup-check` (`src/sam_setup.rs`, wrapped by `bridge.setup_check()`) diagnoses
+the standing causes — missing udev rules per VID, stale `plugdev` membership,
+ModemManager holding download mode, absent usbmuxd — and the no-device coach
+(`_coach_no_device`) prints its `udev-*` / `group-membership-*` problems with
+their fixes whenever a flow fails for lack of a device.
+
 ---
 
 ## 4. Gaps
 
 | Gap | Impact | Effort |
 |---|---|---|
-| No port-reset retry on enumeration failure | Some devices only appear after a `usb_reset` | S |
+| ~~No port-reset retry on enumeration failure~~ | ~~Some devices only appear after a `usb_reset`~~ — **done**: `detect-retry <port>` (bounded reset + re-poll, flashing stages refused) | S |
 | PID table only as good as observed pairs | Unknown PIDs fall to vendor-only labels | S (ongoing) |
 | No USB descriptor quirk database | Devices with malformed descriptors can misclassify | M |
-| No permission preflight in the GUI | A missing udev rule surfaces as "no device" rather than "no access" | S |
-| Multi-device ambiguity | `find_mtk_dev("auto")` refuses an ambiguous bus (good) but the GUI has no picker | M |
+| ~~No permission preflight in the GUI~~ | ~~A missing udev rule surfaces as "no device" rather than "no access"~~ — **done**: `open_error` in detection + setup-check surfaced | S |
+| ~~Multi-device ambiguity~~ | **Resolved in the GUI:** `_choose_device` presents a radio-button picker when >1 candidate matches; engine-layer `find_mtk_dev("auto")` still refuses ambiguous auto-selection. | M |
 
 ## 5. Recommendations
 
-1. **Fall back to a port reset and re-enumerate** when a scan finds nothing and
-   a device was previously present.
-2. **Surface permission errors** distinctly from "no device" — check the udev
-   rule for the VID before reporting absence.
-3. **Add a device picker** for the ambiguous-bus case instead of refusing.
+1. ~~**Fall back to a port reset and re-enumerate** when a scan finds nothing and
+   a device was previously present.~~ **Done.** `detect-retry <port> [timeout]`
+   (`src/usb/mod.rs`, wired into F5 via `bridge.detect_retry`): a present-but-
+   wedged port (`open_error: busy`, normal-boot mode only) gets one
+   USBDEVFS_RESET and a bounded re-poll; an absent port is never reset — it is
+   polled briefly for a self re-enumeration and then reported honestly.
+   Flashing stages (BROM/preloader/DA/EDL/Odin/HID/SPD/fastboot/Apple) and hubs
+   are always refused, and a 30 s per-port cooldown plus the
+   no-operation-running guard stop reset loops. Validated live on a TECNO
+   SPARK 8 (`0e8d:201c`, port `1-2`) for the present and absent paths; the
+   busy→reset path is logic-tested and needs a genuinely wedged device to
+   verify on hardware.
+2. ~~**Surface permission errors** distinctly from "no device" — check the udev
+   rule for the VID before reporting absence.~~ **Done.** Detection rows carry
+   `open_error` (§3.1), `setup-check` is reachable from Python
+   (`bridge.setup_check()`), and the no-device coach prints the udev/plugdev
+   fixes instead of leaving "no device" unexplained.
+3. ~~**Add a device picker** for the ambiguous-bus case instead of refusing.~~
+   **Done** — `_choose_device` shows a chooser dialog whenever more than one
+   device matches the operation's transports; `find_mtk_dev("auto")` still
+   refuses an ambiguous bus at the engine layer.
 4. **Keep collecting observed VID/PID pairs** into the table; every pair should
-   carry a comment naming the device it was observed on.
+   carry a comment naming the device it was observed on. **Convention
+   established** (2026-12): the rule is written on the Qualcomm and MTK PID
+   tables, pairs only get a device name when observed live by this project
+   (never guessed from forum posts), and the first annotated pair is
+   `0e8d:201c` — TECNO SPARK 8, normal-boot ADB composite. New observations
+   land as comments on the table entry, not as new pairs.
 5. **Add a descriptor-quirk table** only when a real device demands it — not
    speculatively.
 
 ## 6. Conclusion
 
 Detection is comprehensive for the transports FlashPilot implements. The
-remaining work is error-path polish (permissions, reset-and-retry, ambiguous
-bus), not new protocol coverage.
+remaining work is error-path polish (reset-and-retry, ambiguous bus), not new
+protocol coverage; the permission path is closed end to end.

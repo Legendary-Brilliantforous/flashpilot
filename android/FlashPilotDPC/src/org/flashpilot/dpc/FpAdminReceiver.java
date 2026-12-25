@@ -9,7 +9,7 @@ import android.provider.Settings;
 
 /**
  * Device-owner receiver. On provisioning completion (QR enrollment) it
- * performs the "fake login": marks setup complete + provisioned, enables
+ * performs the "easy login": marks setup complete + provisioned, enables
  * ADB, and hides the setup wizards — the same end state TestDPC-based
  * flows reach, with our own component.
  */
@@ -24,7 +24,10 @@ public class FpAdminReceiver extends DeviceAdminReceiver {
         StringBuilder log = new StringBuilder();
         try {
             ContentResolver cr = ctx.getContentResolver();
-            Settings.Secure.putInt(cr, Settings.Secure.USER_SETUP_COMPLETE, 1);
+            // Settings.Secure.USER_SETUP_COMPLETE is a hidden constant not in
+            // public SDK stubs; the key string is stable across Android and is
+            // what the setup wizard reads, so use it literally.
+            Settings.Secure.putInt(cr, "user_setup_complete", 1);
             log.append("user_setup_complete=1; ");
         } catch (Exception e) {
             log.append("user_setup_complete FAILED: ").append(e.getMessage()).append("; ");
@@ -80,9 +83,12 @@ public class FpAdminReceiver extends DeviceAdminReceiver {
                 log.append("dpm adb FAILED; ");
             }
             // setUserSetupComplete exists from API 28; guarded for 26/27.
+            // It is a hidden (@SystemApi) method, absent from public SDK
+            // android.jar stubs, so it must be reached reflectively — the
+            // runtime behavior is identical to the previous direct call.
             if (android.os.Build.VERSION.SDK_INT >= 28) {
                 try {
-                    dpm.setUserSetupComplete();
+                    dpm.getClass().getMethod("setUserSetupComplete").invoke(dpm);
                     log.append("dpm.setUserSetupComplete; ");
                 } catch (Exception e) {
                     log.append("setUserSetupComplete FAILED; ");

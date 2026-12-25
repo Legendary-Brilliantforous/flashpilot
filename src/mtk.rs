@@ -36,7 +36,14 @@ pub const MTK_DA_PIDS: &[u16] = &[0x0004, 0x1004, 0x0001, 0x0002];
 
 /// MediaTek normal-boot ADB composites (phone booted to Android — not a
 /// low-level flashing stage; ADB/MTP transports surface via interface class).
-pub const MTK_ADB_COMPOSITE_PIDS: &[u16] = &[0x0a0a, 0x2008, 0x2010, 0x201C];
+/// Table convention: every PID comment names the device it was observed on
+/// (see `operations/device_research/usb_detection_gap.md` §5.4).
+pub const MTK_ADB_COMPOSITE_PIDS: &[u16] = &[
+    0x0a0a,
+    0x2008,
+    0x2010,
+    0x201C, // observed live: TECNO SPARK 8, normal boot, ADB composite
+];
 
 /// MediaTek boot-stage USB PIDs seen on the download-mode family.
 /// Follows mtkclient convention: 0x0003 = BootROM ("MediaTek USB Port",
@@ -165,18 +172,80 @@ pub struct BromSession {
     out_ep: u8,
 }
 
+/// How many times a recoverable bulk transfer is retried before failing.
+const BULK_RETRIES: usize = 3;
+
+/// Write timeout scaled to the payload size: 2 s base + 1 s per 64 KiB,
+/// capped at 30 s. A 512-byte control echo keeps the original 2 s budget; a
+/// 1 MiB flash chunk gets 18 s instead of the old fixed 2 s (which timed out
+/// on slow eMMC/UFS parts).
+fn bulk_write_timeout(len: usize) -> Duration {
+    let extra = (len as u64) / (64 * 1024);
+    Duration::from_secs((2 + extra).min(30))
+}
+
+/// USB errors worth retrying: a timeout/interrupt means "not yet", a pipe
+/// error is an endpoint stall (recoverable with `clear_halt`). Device-gone
+/// and access errors are fatal — retrying only hides the real problem.
+fn recoverable_bulk_error(err: &rusb::Error) -> bool {
+    matches!(
+        err,
+        rusb::Error::Timeout | rusb::Error::Interrupted | rusb::Error::Pipe
+    )
+}
+
 impl BromSession {
     pub fn write(&self, data: &[u8]) -> std::result::Result<(), String> {
-        self.handle
-            .write_bulk(self.out_ep, data, Duration::from_secs(2))
-            .map(|_| ())
-            .map_err(|e| format!("bulk write: {e}"))
+        // Zero-length writes are the BROM keep-alive packets; they must still
+        // be sent (a ZLP), so handle them before the "all bytes written" loop.
+        if data.is_empty() {
+            return self
+                .handle
+                .write_bulk(self.out_ep, data, Duration::from_secs(2))
+                .map(|_| ())
+                .map_err(|e| format!("bulk write (keep-alive): {e}"));
+        }
+        let timeout = bulk_write_timeout(data.len());
+        let mut written = 0usize;
+        let mut attempt = 0usize;
+        while written < data.len() {
+            match self
+                .handle
+                .write_bulk(self.out_ep, &data[written..], timeout)
+            {
+                Ok(0) => {
+                    return Err(format!(
+                        "bulk write stalled at {written}/{} bytes",
+                        data.len()
+                    ))
+                }
+                Ok(n) => {
+                    written += n;
+                    attempt = 0;
+                }
+                Err(e) if attempt < BULK_RETRIES && recoverable_bulk_error(&e) => {
+                    attempt += 1;
+                    if matches!(e, rusb::Error::Pipe) {
+                        let _ = self.handle.clear_halt(self.out_ep);
+                    }
+                    std::thread::sleep(Duration::from_millis(25 * attempt as u64));
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "bulk write: {e} (wrote {written}/{} bytes)",
+                        data.len()
+                    ))
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn read_exact(&self, n: usize, timeout: Duration) -> std::result::Result<Vec<u8>, String> {
         let mut out = Vec::with_capacity(n);
         let mut buf = [0u8; 512];
         let deadline = std::time::Instant::now() + timeout;
+        let mut attempt = 0usize;
         while out.len() < n {
             let remain = deadline.saturating_duration_since(std::time::Instant::now());
             if remain.is_zero() {
@@ -184,8 +253,24 @@ impl BromSession {
             }
             match self.handle.read_bulk(self.in_ep, &mut buf, remain) {
                 Ok(0) => break,
-                Ok(r) => out.extend_from_slice(&buf[..r]),
-                Err(e) => return Err(format!("bulk read: {e}")),
+                Ok(r) => {
+                    out.extend_from_slice(&buf[..r]);
+                    attempt = 0;
+                }
+                Err(e) if attempt < BULK_RETRIES && recoverable_bulk_error(&e) => {
+                    attempt += 1;
+                    if matches!(e, rusb::Error::Pipe) {
+                        let _ = self.handle.clear_halt(self.in_ep);
+                    }
+                    std::thread::sleep(Duration::from_millis(20 * attempt as u64));
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "bulk read: {e} (got {}/{} bytes)",
+                        out.len(),
+                        n
+                    ))
+                }
             }
         }
         if out.len() < n {
@@ -479,8 +564,11 @@ impl BromSession {
 
     /// Real BROM SLA (0xE3) challenge-response. Returns Ok(()) once a key
     /// produces an accepted signature (mtkclient `handle_sla`, isbrom=True).
+    ///
+    /// The key list follows `MTK_SLA_KEY_POLICY`: default = every bundled key;
+    /// `sourced` = only the four artifact-sourced keys.
     pub fn handle_sla(&self) -> std::result::Result<(), String> {
-        for key in crate::mtk_sla_keys::BROM_SLA_KEYS {
+        for key in crate::mtk_sla_keys::active_keys() {
             self.echo(0xE3)?;
             let status = self.read_exact(2, Duration::from_secs(2))?;
             let status = u16::from_be_bytes([status[0], status[1]]);
@@ -930,6 +1018,47 @@ pub fn brom_mem_probe(session: &BromSession) -> Result<String> {
     Ok(serde_json::json!({"mem_probe": out}).to_string())
 }
 
+/// RAM read/write/verify self-test over BROM. Touches only internal SRAM
+/// (never flash), so it is safe to run on a live device. Returns all_ok=false
+/// on any mismatch or transfer error.
+pub fn brom_mem_test(session: &BromSession) -> Result<String> {
+    let mut out: Vec<String> = Vec::new();
+    let addrs: &[u32] = &[0x100600, 0x100610, 0x100620];
+    let patterns: &[u32] = &[0x12345678, 0xA5A5A5A5, 0x00000000, 0xFFFFFFFF];
+    let mut all_ok = true;
+    for &addr in addrs {
+        for &pat in patterns {
+            if let Err(e) = session.write32(addr, &[pat]) {
+                out.push(format!("write32@0x{addr:08x} fail: {e}"));
+                all_ok = false;
+                continue;
+            }
+            match session.read32(addr, 1) {
+                Ok(bytes) if bytes.len() >= 4 => {
+                    let got = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+                    if got == pat {
+                        out.push(format!("0x{addr:08x}: 0x{pat:08x} OK"));
+                    } else {
+                        out.push(format!(
+                            "0x{addr:08x}: MISMATCH wrote 0x{pat:08x} read 0x{got:08x}"
+                        ));
+                        all_ok = false;
+                    }
+                }
+                Ok(_) => {
+                    out.push(format!("read32@0x{addr:08x}: short read"));
+                    all_ok = false;
+                }
+                Err(e) => {
+                    out.push(format!("read32@0x{addr:08x} fail: {e}"));
+                    all_ok = false;
+                }
+            }
+        }
+    }
+    Ok(serde_json::json!({"mem_test": out, "all_ok": all_ok}).to_string())
+}
+
 pub fn mtk_reset_device_cli(target: &str) -> Result<String> {
     let devices = usb::collect_devices(None).map_err(|e| e.to_string())?;
     let dev = devices
@@ -1049,5 +1178,27 @@ mod tests {
         std::env::set_var("MTK_ALLOW_ZERO_CHECKSUM", "1");
         assert!(BromSession::checksum_matches(0x6666, 0));
         std::env::remove_var("MTK_ALLOW_ZERO_CHECKSUM");
+    }
+
+    #[test]
+    fn bulk_write_timeout_scales_with_payload_size() {
+        // Small control echoes keep the original 2 s budget.
+        assert_eq!(bulk_write_timeout(0), Duration::from_secs(2));
+        assert_eq!(bulk_write_timeout(512), Duration::from_secs(2));
+        // A 1 MiB flash chunk must not inherit the 2 s control timeout.
+        assert_eq!(bulk_write_timeout(1024 * 1024), Duration::from_secs(18));
+        // Large DA uploads are capped so a wedged endpoint still fails.
+        assert_eq!(bulk_write_timeout(64 * 1024 * 1024), Duration::from_secs(30));
+    }
+
+    #[test]
+    fn recoverable_bulk_errors_exclude_fatal_ones() {
+        // Transient conditions are retried.
+        assert!(recoverable_bulk_error(&rusb::Error::Timeout));
+        assert!(recoverable_bulk_error(&rusb::Error::Interrupted));
+        assert!(recoverable_bulk_error(&rusb::Error::Pipe));
+        // A detached device or a permission problem must surface, not retry.
+        assert!(!recoverable_bulk_error(&rusb::Error::NoDevice));
+        assert!(!recoverable_bulk_error(&rusb::Error::Access));
     }
 }

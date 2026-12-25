@@ -683,10 +683,135 @@ struct QcomFirehoseSession {
     soc: Option<String>,
 }
 
+/// Read-only summary of the Qualcomm programmer payload directories
+/// (`qcom-payload-check [soc]`). For every directory in resolution order it
+/// reports whether it carries an `index.json`, how many programmer candidates
+/// it contributes for `soc`, and how many index entries were skipped
+/// (missing file or sha256 mismatch). `order` is the full candidate list the
+/// Sahara layer would try, `first` the image it would open with. Pure
+/// diagnostics over the filesystem — no device, no writes.
+pub fn summarize_programmer_dirs(dirs: &[PathBuf], soc: Option<&str>) -> serde_json::Value {
+    let mut dir_reports: Vec<serde_json::Value> = Vec::new();
+    let mut order: Vec<String> = Vec::new();
+
+    for dir in dirs {
+        if !dir.is_dir() {
+            continue;
+        }
+        let mut candidates = 0usize;
+        let mut skipped_missing = 0usize;
+        let mut skipped_sha = 0usize;
+        let mut indexed = false;
+
+        let index_path = dir.join("index.json");
+        if index_path.is_file() {
+            if let Ok(json) = std::fs::read_to_string(&index_path) {
+                if let Ok(entries) = parse_programmer_index(&json) {
+                    indexed = true;
+                    for entry in order_programmer_entries(&entries, soc) {
+                        let path = dir.join(&entry.file);
+                        if !path.is_file() {
+                            skipped_missing += 1;
+                            continue;
+                        }
+                        if !index_sha_ok(&path, &entry.sha256) {
+                            skipped_sha += 1;
+                            continue;
+                        }
+                        candidates += 1;
+                        let shown = path.display().to_string();
+                        if !order.contains(&shown) {
+                            order.push(shown);
+                        }
+                    }
+                }
+            }
+        } else {
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                let mut files: Vec<PathBuf> = entries
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_file() && has_programmer_extension(p))
+                    .collect();
+                files.sort();
+                candidates = files.len();
+                for f in files {
+                    let shown = f.display().to_string();
+                    if !order.contains(&shown) {
+                        order.push(shown);
+                    }
+                }
+            }
+        }
+
+        dir_reports.push(serde_json::json!({
+            "dir": dir.display().to_string(),
+            "indexed": indexed,
+            "candidates": candidates,
+            "skipped_missing": skipped_missing,
+            "skipped_sha": skipped_sha,
+        }));
+    }
+
+    serde_json::json!({
+        "soc_hint": soc,
+        "dirs": dir_reports,
+        "order": order,
+        "first": order.first(),
+    })
+}
+
+/// Human rendering of [`summarize_programmer_dirs`] for the
+/// `qcom-payload-check` CLI, in the style of `mtk-payload-check`.
+pub fn payload_check(soc: Option<&str>) -> Result<String> {
+    let dirs = programmer_dirs(soc);
+    let summary = summarize_programmer_dirs(&dirs, soc);
+    let mut out = String::new();
+    match soc {
+        Some(s) => out.push_str(&format!("SoC hint: {s}\n")),
+        None => out.push_str("SoC hint: none (pass one, or set QCOM_SOC / QCOM_MODEL)\n"),
+    }
+    for dir in summary["dirs"].as_array().unwrap_or(&Vec::new()) {
+        out.push_str(&format!(
+            "  {:>2} candidate(s)  {}{}{}\n",
+            dir["candidates"],
+            dir["dir"].as_str().unwrap_or("?"),
+            if dir["indexed"].as_bool().unwrap_or(false) {
+                "  [indexed]"
+            } else {
+                "  [scanned]"
+            },
+            {
+                let missing = dir["skipped_missing"].as_u64().unwrap_or(0);
+                let sha = dir["skipped_sha"].as_u64().unwrap_or(0);
+                if missing + sha == 0 {
+                    String::new()
+                } else {
+                    format!("  (skipped: {missing} missing, {sha} sha-mismatch)")
+                }
+            }
+        ));
+    }
+    if summary["dirs"].as_array().map(|d| d.is_empty()).unwrap_or(true) {
+        out.push_str("  (no payload directory exists yet)\n");
+    }
+    match summary["first"].as_str() {
+        Some(first) => out.push_str(&format!(
+            "Sahara would open with: {first}\n(then {} more candidate(s) in order)\n",
+            summary["order"].as_array().map(|a| a.len()).unwrap_or(0) - 1
+        )),
+        None => out.push_str(
+            "No programmer resolved. Drop a per-model image in\n  \
+             ~/.local/share/flashpilot/payloads/qcom/<soc>/prog.mbn\n\
+             (or add it to payloads/qcom + index.json) and re-run.\n",
+        ),
+    }
+    Ok(out)
+}
+
 /// Best-effort SoC/model hint for programmer selection. `QCOM_SOC` /
 /// `QCOM_MODEL` win; otherwise the USB product string is used.
-fn soc_hint_for_device(dev: &crate::config::DeviceInfo) -> Option<String> {
-    if let Some(hint) = soc_hint_from_env() {
+fn soc_hint_for_device(dev: &crate::config::DeviceInfo) -> Option<String> {    if let Some(hint) = soc_hint_from_env() {
         return Some(hint);
     }
     dev.product
@@ -1932,28 +2057,61 @@ fn select_misc_for_wipe(partitions: &[QcomPartition]) -> Result<&QcomPartition> 
         })
 }
 
-/// Erase the FRP (Factory Reset Protection) partition set - the standard
-/// service-tool "FRP reset" for Qualcomm devices.
-///
-/// Signs of life are explicit: an empty erase set is an error, every erased
-/// partition is reported with its LUN/sector range, and absent partitions
-/// are logged one by one.
-pub fn qcom_frp_reset(target: &str) -> Result<String> {
-    qcom_frp_reset_v(target, None, false, StorageType::Auto)
+/// Validate the sector geometry used by Firehose before any destructive
+/// command is issued. `size` may be omitted by a device, but if present it
+/// must fit within the reported sector range.
+fn validate_frp_partition_geometry(partition: &QcomPartition) -> Result<u64> {
+    if partition.num_sectors == 0 {
+        return Err(protocol_fail(format!(
+            "refusing to erase '{}' on LUN {}: device reports 0 sectors",
+            partition.name, partition.physical_partition
+        )));
+    }
+    if partition.sector_size == 0 {
+        return Err(protocol_fail(format!(
+            "refusing to use '{}' on LUN {}: device reports 0-byte sectors",
+            partition.name, partition.physical_partition
+        )));
+    }
+    partition
+        .start_sector
+        .checked_add(partition.num_sectors)
+        .ok_or_else(|| {
+            protocol_fail(format!(
+                "refusing to use '{}' on LUN {}: sector range overflows",
+                partition.name, partition.physical_partition
+            ))
+        })?;
+    let capacity = partition
+        .num_sectors
+        .checked_mul(partition.sector_size as u64)
+        .ok_or_else(|| {
+            protocol_fail(format!(
+                "refusing to use '{}' on LUN {}: byte geometry overflows",
+                partition.name, partition.physical_partition
+            ))
+        })?;
+    if partition.size > capacity {
+        return Err(protocol_fail(format!(
+            "refusing to use '{}' on LUN {}: reported size {} exceeds sector capacity {}",
+            partition.name, partition.physical_partition, partition.size, capacity
+        )));
+    }
+    Ok(if partition.size > 0 {
+        partition.size
+    } else {
+        capacity
+    })
 }
 
-pub fn qcom_frp_reset_v(
-    target: &str,
-    programmer: Option<&str>,
+/// Pure FRP preflight: validate every erase range and the optional misc BCB
+/// destination before the caller can issue its first erase.
+fn preflight_frp_reset(
+    partitions: &[QcomPartition],
     wipe_data: bool,
-    storage: StorageType,
-) -> Result<String> {
-    let session = open_firehose_session(target, programmer, storage)?;
-    let programmer_used = session.programmer.display().to_string();
-    let mut firehose = session.firehose;
-
-    let partitions = firehose.get_partition_table_all(storage.max_luns())?;
-    let plan = plan_frp_erase(&partitions);
+    write_sector_size: u32,
+) -> Result<(FrpErasePlan, Option<QcomPartition>, Option<Vec<u8>>)> {
+    let plan = plan_frp_erase(partitions);
     if plan.is_empty() {
         return Err(protocol_fail(format!(
             "no FRP-related partition found on any LUN (looked for: {}; device has {} partition(s))",
@@ -1961,18 +2119,77 @@ pub fn qcom_frp_reset_v(
             partitions.len()
         )));
     }
+    for partition in &plan.erase {
+        validate_frp_partition_geometry(partition)?;
+    }
+
+    if !wipe_data {
+        return Ok((plan, None, None));
+    }
+
+    let misc = select_misc_for_wipe(partitions)?.clone();
+    let misc_capacity = validate_frp_partition_geometry(&misc)?;
+    let block = build_wipe_data_bcb()?;
+    let sector_size = if write_sector_size == 0 {
+        512
+    } else {
+        write_sector_size
+    } as u64;
+    let write_sectors = (block.len() as u64).div_ceil(sector_size);
+    let padded_len = write_sectors.checked_mul(sector_size).ok_or_else(|| {
+        protocol_fail("--wipe-data: misc write geometry overflows")
+    })?;
+    if misc_capacity < padded_len {
+        return Err(protocol_fail(format!(
+            "--wipe-data: misc is only {misc_capacity} bytes, needs {padded_len} for the padded bootloader message"
+        )));
+    }
+    if write_sectors > misc.num_sectors {
+        return Err(protocol_fail(
+            "--wipe-data: bootloader message extends beyond the misc sector range",
+        ));
+    }
+    Ok((plan, Some(misc), Some(block)))
+}
+
+/// Erase the FRP (Factory Reset Protection) partition set - the standard
+/// service-tool "FRP reset" for Qualcomm devices.
+///
+/// Signs of life are explicit: an empty erase set is an error, every erased
+/// partition is reported with its LUN/sector range, and absent partitions
+/// are logged one by one.
+pub fn qcom_frp_reset(target: &str, i_understand: bool) -> Result<String> {
+    qcom_frp_reset_v(target, None, false, StorageType::Auto, i_understand)
+}
+
+pub fn qcom_frp_reset_v(
+    target: &str,
+    programmer: Option<&str>,
+    wipe_data: bool,
+    storage: StorageType,
+    i_understand: bool,
+) -> Result<String> {
+    if !i_understand {
+        return Err(BridgeError::InvalidArgument(
+            "refusing Qualcomm FRP erase without --i-understand".to_string(),
+        ));
+    }
+    let session = open_firehose_session(target, programmer, storage)?;
+    let programmer_used = session.programmer.display().to_string();
+    let mut firehose = session.firehose;
+
+    let partitions = firehose.get_partition_table_all(storage.max_luns())?;
+    // Validate every planned erase and the complete optional misc write before
+    // the first destructive Firehose command. A bad misc row must never be
+    // discovered after the FRP partitions have already been erased.
+    let (plan, misc, wipe_block) =
+        preflight_frp_reset(&partitions, wipe_data, firehose.sector_size)?;
     for name in &plan.absent {
         eprintln!("[frp] '{name}' not present on this device — skipped");
     }
 
     let mut erased = Vec::new();
     for partition in &plan.erase {
-        if partition.num_sectors == 0 {
-            return Err(protocol_fail(format!(
-                "refusing to erase '{}' on LUN {}: device reports 0 sectors",
-                partition.name, partition.physical_partition
-            )));
-        }
         eprintln!(
             "[frp] erasing '{}' (LUN {}, {} sectors @ {})",
             partition.name,
@@ -1995,16 +2212,7 @@ pub fn qcom_frp_reset_v(
     }
 
     let mut wiped_data = false;
-    if wipe_data {
-        let misc = select_misc_for_wipe(&partitions)?;
-        let block = build_wipe_data_bcb()?;
-        if misc.size_bytes() < BOOTLOADER_MESSAGE_SIZE as u64 {
-            return Err(protocol_fail(format!(
-                "--wipe-data: misc is only {} bytes, needs {} for the bootloader message",
-                misc.size_bytes(),
-                BOOTLOADER_MESSAGE_SIZE
-            )));
-        }
+    if let (Some(misc), Some(block)) = (misc.as_ref(), wipe_block.as_ref()) {
         eprintln!(
             "[frp] writing {}-byte bootloader message (boot-recovery/--wipe_data) to 'misc' LUN {} @ {}",
             block.len(),
@@ -2013,7 +2221,7 @@ pub fn qcom_frp_reset_v(
         );
         firehose.program_data_for_lun(
             &misc.name,
-            &block,
+            block,
             misc.start_sector,
             misc.physical_partition,
         )?;
@@ -2055,6 +2263,7 @@ mod tests {
             product: None,
             manufacturer: None,
             serial: None,
+            open_error: None,
             interfaces: vec![],
             is_samsung: false,
             configs: 1,
@@ -2157,9 +2366,52 @@ mod tests {
         assert!(parse_programmer_index("not json").is_err());
     }
 
+    /// The payload-check summary must report what the Sahara layer would
+    /// actually try, per directory: indexed vs scanned, candidates in try
+    /// order, and honest skip counts (missing file, sha256 mismatch).
     #[test]
-    fn soc_match_is_case_insensitive_and_ordered_first() {
-        let entries = parse_programmer_index(INDEX).unwrap();
+    fn payload_summary_reports_candidates_skips_and_order() {
+        let dir = temp_dir("payload_check");
+        let good = dir.join("prog_soc.mbn");
+        std::fs::write(&good, b"\x01\x02\x03\x04").unwrap();
+        let generic = dir.join("prog_generic.mbn");
+        std::fs::write(&generic, b"\x05\x06\x07\x08").unwrap();
+        let sha = crate::util::sha256_file(&good).unwrap();
+        let sha_generic = crate::util::sha256_file(&generic).unwrap();
+        std::fs::write(dir.join("badsha.mbn"), b"\xaa\xbb\xcc\xdd").unwrap();
+        std::fs::write(
+            dir.join("index.json"),
+            format!(
+                r#"[
+                    {{"file": "prog_soc.mbn", "socs": ["SM6125"], "sha256": "{sha}"}},
+                    {{"file": "prog_generic.mbn", "socs": [], "sha256": "{sha_generic}"}},
+                    {{"file": "gone.mbn", "socs": [], "sha256": ""}},
+                    {{"file": "badsha.mbn", "socs": [], "sha256": "deadbeef"}}
+                ]"#
+            ),
+        )
+        .unwrap();
+
+        let summary = summarize_programmer_dirs(&[dir.clone()], Some("sm6125"));
+        assert_eq!(summary["soc_hint"], "sm6125");
+        let dirs = summary["dirs"].as_array().unwrap();
+        assert_eq!(dirs.len(), 1);
+        assert_eq!(dirs[0]["indexed"], true);
+        assert_eq!(dirs[0]["candidates"], 2, "{dirs:?}");
+        assert_eq!(dirs[0]["skipped_missing"], 1, "{dirs:?}");
+        assert_eq!(dirs[0]["skipped_sha"], 1, "{dirs:?}");
+        // SoC-matching entry first, generic second; duplicates dropped.
+        assert_eq!(
+            summary["order"].as_array().unwrap().len(),
+            2,
+            "{summary:?}"
+        );
+        assert_eq!(summary["first"], good.display().to_string());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn soc_match_is_case_insensitive_and_ordered_first() {        let entries = parse_programmer_index(INDEX).unwrap();
         let ordered = order_programmer_entries(&entries, Some("msm8998"));
         assert_eq!(
             ordered.iter().map(|e| e.file.as_str()).collect::<Vec<_>>(),

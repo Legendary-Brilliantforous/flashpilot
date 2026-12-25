@@ -56,13 +56,22 @@ BOOT_STAGE = {
 }
 
 # pid -> boot stage (for USB-detect entries that lack mtk-detect data).
+# Mirrors the Rust `mtk` PID tables (`MTK_BROM_PIDS`, `MTK_PRELOADER_PIDS`,
+# `MTK_DA_PIDS`, `MTK_ADB_COMPOSITE_PIDS`) so both sides name every stage.
 _PID_STAGE = {
     0x0003: "brom",
     0x2000: "preloader",
     0x2001: "preloader",
+    0xF200: "preloader",
+    0xD1E9: "preloader",
+    0xD1E2: "preloader",
+    0xD1EC: "preloader",
+    0xD1DD: "preloader",
     0x0004: "da",
     0x1004: "da",
-    0x0a0a: "mtk-adb",
+    0x0001: "da",
+    0x0002: "da",
+    0x0A0A: "mtk-adb",
     0x201C: "mtk-adb",
     0x2010: "mtk-adb",
     0x2008: "mtk-adb",

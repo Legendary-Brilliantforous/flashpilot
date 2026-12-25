@@ -40,6 +40,14 @@ images, not bypass_utility payloads).
 Set `MTK_PAYLOAD_DIR` to point at your own mtkclient checkout if you prefer not
 to use the bundled copies.
 
+## Per-model preloader corpus
+
+`payloads/mtk/preloader/` is a drop-in location for per-model preloader dumps
+used as a DA fallback when the V5/V6 containers have no entry for the detected
+`hw_code`. No blobs are bundled; see
+[`preloader/README.md`](preloader/README.md) for the naming/index format,
+lookup order and provenance policy.
+
 ## Current usage (chip table)
 
 The 52-chip table in `src/mtk_exploit.rs` references 18 `*_payload.bin` files via the

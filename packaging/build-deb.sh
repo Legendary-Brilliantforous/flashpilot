@@ -10,10 +10,12 @@
 #   /usr/lib/flashpilot/flashpilot-bridge    compiled Rust bridge
 #   /usr/lib/flashpilot/payloads/mtk/       MediaTek BROM payloads (GPLv3)
 #   /usr/lib/flashpilot/payloads/qcom/      Qualcomm firehose programmers + index
+#   /usr/lib/flashpilot/payloads/rockchip/  Rockchip mask-ROM DDR init + usbplug
 #   /usr/lib/flashpilot/venv/               bundled Python venv (PyQt6 + segno)
 #   /usr/share/flashpilot/                  python/, main.py, scripts/, root/,
 #                                          pit/, docs/, i18n/, LICENSE, README
 #   /usr/lib/udev/rules.d/60-odin4.rules   Samsung USB rules (no sudo flashing)
+#   /usr/lib/udev/rules.d/60-flashpilot-*.rules  MediaTek / SPD / Rockchip / Qualcomm rules
 #   /usr/share/applications/flashpilot.desktop
 #   /usr/share/icons/hicolor/{256,512}x{256,512}/apps/flashpilot.png
 #
@@ -73,7 +75,18 @@ install -m 0644 payloads/qcom/*.mbn "$STAGE/usr/lib/flashpilot/payloads/qcom/"
 install -m 0644 payloads/qcom/index.json "$STAGE/usr/lib/flashpilot/payloads/qcom/index.json"
 install -m 0644 payloads/qcom/README.md "$STAGE/usr/lib/flashpilot/payloads/qcom/README.md"
 
-# 4. Bundled venv (PyQt6 + segno + lz4 + samloader + requests + tqdm).
+# 3d. Bundled Rockchip mask-ROM payloads (Rockchip EULA, see
+#     payloads/rockchip/README.md). One directory per SoC.
+mkdir -p "$STAGE/usr/lib/flashpilot/payloads/rockchip"
+for soc in payloads/rockchip/*/; do
+  [ -d "$soc" ] || continue
+  name=$(basename "$soc")
+  mkdir -p "$STAGE/usr/lib/flashpilot/payloads/rockchip/$name"
+  install -m 0644 "$soc"*.bin "$STAGE/usr/lib/flashpilot/payloads/rockchip/$name/"
+done
+install -m 0644 payloads/rockchip/README.md "$STAGE/usr/lib/flashpilot/payloads/rockchip/README.md"
+
+# 4. Bundled venv (PyQt6 + segno + lz4).
 #    Default: build a FRESH, clean venv from requirements so the .deb is
 #    reproducible and immune to local .venv pollution.
 #    Opt-in: export FLASHPILOT_REUSE_VENV=1 to reuse the repo's .venv instead
@@ -111,58 +124,51 @@ rm -rf "$SP/pytest" "$SP/_pytest" "$SP/pluggy" "$SP/iniconfig" "$SP/py"
 rm -rf "$SP/Pygments" "$SP/pygments" "$SP/packaging"
 # Unused heavyweight libs (verified: nothing in the app or in declared
 # dependencies imports them; strip defensively in case they get reinstalled).
-# NOTE: tqdm + Cryptodome stay — samloader (FUS firmware downloader) needs both.
 rm -rf "$SP/PySide6" "$SP/shiboken6" "$SP/pyside6_addons" "$SP/pyside6_essentials"
 rm -rf "$SP/lxml" "$SP/pyaxmlparser"
 rm -rf "$SP/asn1crypto" "$SP/click" "$SP/sipbuild" "$SP/sip" "$SP/py"
 rm -f "$V/bin/py.test" "$V/bin/pytest" "$V/bin/pygmentize" \
       "$V/bin/pip3.12"
-rm -rf "$SP"/*.dist-info
+# Keep .dist-info for packages we ship: importlib.metadata reads
+# entry_points.txt from it, and keyring discovers its SecretService backend
+# solely through that metadata (`keyring.backends` entry points). Deleting
+# every dist-info silently turned keyring into fail.Keyring in installed
+# packages, which disabled the AI advisor ("no Secret Service backend").
+# Drop metadata only for the packages whose code was stripped above.
+for pkg in pip setuptools pytest pluggy iniconfig pygments packaging \
+           pyside6 shiboken6 pyside6_addons pyside6_essentials lxml \
+           pyaxmlparser asn1crypto click sipbuild sip; do
+    rm -rf "$SP/${pkg}"*.dist-info
+done
 find "$V" -name "__pycache__" -type d -prune -exec rm -rf {} +
 find "$V" -name "*.pyc" -delete
 
-# 4b. Remove Qt components the widgets-only app never imports (Qt QML / Quick,
-#     Multimedia, PDF, Designer, DB drivers, ...). Keeps QtCore/Gui/Widgets/
-#     Network/Svg/OpenGL + the platform plugins intact. Verified below by
-#     constructing the real main window with QT_QPA_PLATFORM=offscreen.
-rm -rf "$QT6/Qt6/qml" "$QT6/Qt6/translations" "$QT6/Qt6/qsci"
-rm -rf "$QT6/bindings/QtDesigner" "$QT6/uic"
-rm -f "$QT6"/QtQuick.abi3.so "$QT6"/QtQuickWidgets.abi3.so \
-      "$QT6"/QtQml.abi3.so "$QT6"/QtQmlModels.abi3.so \
-      "$QT6"/QtMultimedia.abi3.so "$QT6"/QtMultimediaWidgets.abi3.so \
-      "$QT6"/QtPdf.abi3.so "$QT6"/QtPdfWidgets.abi3.so \
-      "$QT6"/QtDesigner.abi3.so "$QT6"/QtTest.abi3.so \
-      "$QT6"/QtSql.abi3.so "$QT6"/QtBluetooth.abi3.so "$QT6"/QtNfc.abi3.so \
-      "$QT6"/QtPositioning.abi3.so "$QT6"/QtWebSockets.abi3.so \
-      "$QT6"/QtWebChannel.abi3.so "$QT6"/QtSensors.abi3.so \
-      "$QT6"/QtGamepad.abi3.so "$QT6"/QtRemoteObjects.abi3.so \
-      "$QT6"/QtSerialPort.abi3.so "$QT6"/QtSerialBus.abi3.so \
-      "$QT6"/QtTextToSpeech.abi3.so "$QT6"/QtCharts.abi3.so \
-      "$QT6"/QtDataVisualization.abi3.so "$QT6"/QtSpatialAudio.abi3.so \
-      "$QT6"/QtLocation.abi3.so "$QT6"/QtScxml.abi3.so
-QLIB="$QT6/Qt6/lib"
-rm -f "$QLIB"/libQt6Quick*.so* "$QLIB"/libQt6Qml*.so* \
-      "$QLIB"/libQt6Quick3D*.so* "$QLIB"/libQt6ShaderTools*.so* \
-      "$QLIB"/libQt6Multimedia*.so* "$QLIB"/libQt6Pdf*.so* \
-      "$QLIB"/libQt6Designer*.so* "$QLIB"/libQt6Sql*.so* \
-      "$QLIB"/libQt6Test*.so* "$QLIB"/libQt6Bluetooth*.so* \
-      "$QLIB"/libQt6Nfc*.so* "$QLIB"/libQt6Positioning*.so* \
-      "$QLIB"/libQt6Sensors*.so* "$QLIB"/libQt6Gamepad*.so* \
-      "$QLIB"/libQt6RemoteObjects*.so* "$QLIB"/libQt6WebChannel*.so* \
-      "$QLIB"/libQt6WebSockets*.so* "$QLIB"/libQt6SerialPort*.so* \
-      "$QLIB"/libQt6SerialBus*.so* "$QLIB"/libQt6TextToSpeech*.so* \
-      "$QLIB"/libQt6Charts*.so* "$QLIB"/libQt6DataVisualization*.so* \
-      "$QLIB"/libQt6SpatialAudio*.so* "$QLIB"/libQt6Location*.so* \
-      "$QLIB"/libQt6Scxml*.so* "$QLIB"/libQt6StateMachine*.so* \
-      "$QLIB"/libQt6HttpServer*.so* "$QLIB"/libQt6OpenGLWidgets*.so* \
-      "$QLIB"/libavcodec*.so* "$QLIB"/libavformat*.so* "$QLIB"/libavutil*.so* \
-      "$QLIB"/libswscale*.so* "$QLIB"/libswresample*.so*
-rm -rf "$QT6/Qt6/plugins/qmltooling" "$QT6/Qt6/plugins/sqldrivers" \
-       "$QT6/Qt6/plugins/sceneparsers"
+# 4b. Remove Qt components the widgets-only app never imports. Detected
+#     automatically from the shipped source tree (packaging/strip_pyqt.py)
+#     instead of a hardcoded list: scan python/ + main.py for PyQt6.<Module>
+#     references, keep only those (plus a small baseline) and their transitive
+#     Qt library dependencies, drop the rest. Verified below by constructing
+#     the real main window with QT_QPA_PLATFORM=offscreen.
+"$PYBIN" "$ROOT/packaging/strip_pyqt.py" "$V" "$ROOT"
 echo "   venv after strip: $(du -sh "$V" | cut -f1)"
+
+# 4c. Verify keyring's backend entry points survived the strip. The advisor
+#     needs them to find SecretService/KWallet; without the metadata keyring
+#     falls back to fail.Keyring and the AI UI reports "no Secret Service
+#     backend" even when gnome-keyring is running.
+"$V/bin/python" - <<'PY'
+import importlib.metadata as md
+
+names = {ep.name for ep in md.entry_points(group="keyring.backends")}
+if "SecretService" not in names:
+    raise SystemExit(
+        "packaged venv lost keyring backend entry points: " + repr(sorted(names))
+    )
+PY
 
 # 5. Application (python + assets).
 cp main.py "$STAGE/usr/share/flashpilot/"
+cp CHANGELOG.md "$STAGE/usr/share/flashpilot/"
 cp -r python "$STAGE/usr/share/flashpilot/"
 cp -r scripts "$STAGE/usr/share/flashpilot/"
 # root/ is copied as-is (the proprietary odin4 path is gone - the native Odin
@@ -170,6 +176,10 @@ cp -r scripts "$STAGE/usr/share/flashpilot/"
 rsync -a root/ "$STAGE/usr/share/flashpilot/root/"
 [ -d pit ] && cp -r pit "$STAGE/usr/share/flashpilot/" || echo "   (no pit/ dir - skipping)"
 cp -r docs "$STAGE/usr/share/flashpilot/"
+# Operation notes: the AI advisor's retrieval corpus (BM25 over operations/*.md).
+# Small (~300 KB) and read-only; without it the advisor falls back to the
+# capability card alone.
+cp -r operations "$STAGE/usr/share/flashpilot/"
 # UI translation catalogs + manifest (runtime lookup expects them next to
 # python/, i.e. /usr/share/flashpilot/i18n/json/*.json).
 cp -r i18n "$STAGE/usr/share/flashpilot/"
@@ -180,11 +190,15 @@ find "$STAGE/usr/share/flashpilot" -type f ! -name "*.sh" -exec chmod 0644 {} +
 find "$STAGE/usr/share/flashpilot" -type f -name "*.sh" -exec chmod 0755 {} +
 find "$STAGE/usr/share/flashpilot" -type d -exec chmod 0755 {} +
 
-# 6. Udev rules: Samsung (04e8), MediaTek (0e8d), Spreadtrum/UNISOC (1782)
-#    -> plugdev users get device access without sudo.
+# 6. Udev rules: Samsung (04e8), MediaTek (0e8d), Spreadtrum/UNISOC (1782),
+#    Rockchip (2207), Qualcomm (05c6) -> plugdev users get device access
+#    without sudo. Keep this list in sync with root/60-*.rules; the preflight
+#    test asserts every bundled rule is installed by this script.
 install -m 0644 root/60-odin4.rules "$STAGE/usr/lib/udev/rules.d/60-odin4.rules"
 install -m 0644 root/60-flashpilot-mtk.rules "$STAGE/usr/lib/udev/rules.d/60-flashpilot-mtk.rules"
+install -m 0644 root/60-flashpilot-qcom.rules "$STAGE/usr/lib/udev/rules.d/60-flashpilot-qcom.rules"
 install -m 0644 root/60-flashpilot-spd.rules "$STAGE/usr/lib/udev/rules.d/60-flashpilot-spd.rules"
+install -m 0644 root/60-flashpilot-rockchip.rules "$STAGE/usr/lib/udev/rules.d/60-flashpilot-rockchip.rules"
 
 # 7. Launcher.
 install -m 0755 packaging/launcher.sh "$STAGE/usr/bin/flashpilot"

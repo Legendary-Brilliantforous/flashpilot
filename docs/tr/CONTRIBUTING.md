@@ -342,7 +342,7 @@ Test suite düzeni:
 - `tests/test_odin_safety.py` — tar.md5 doğrulama, BL gate'leri, odin4 flag
   negotiation.
 - `tests/test_pit.py` — Samsung PIT parsing.
-- `tests/test_bridge_io.py`, `tests/test_fus.py` — bridge I/O + Samsung firmware
+- `tests/test_bridge_io.py`, `tests/test_firmware_hub.py` — bridge I/O + Samsung firmware
   downloader.
 
 Rust mantığı eklerseniz aynı dosyada `#[test]` modülleri ekleyin. Akış

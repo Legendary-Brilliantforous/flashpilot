@@ -1,6 +1,7 @@
 //! Device row composition for GUI: USB + ADB merged rows (filtering lives in usb::filtering)
 #![allow(dead_code)] // list_devices_filtered is Python-facing API surface
 
+use crate::config::DeviceInfo;
 use crate::error::Result;
 use crate::usb::filtering::{
     adb_extra_field, brand_from_vid, brand_hint, classify_mode, compute_transports, device_key,
@@ -171,9 +172,200 @@ pub fn list_devices_filtered_vid(vid_filter: Option<u16>) -> Result<String> {
     serde_json::to_string_pretty(&rows).map_err(|e| crate::error::BridgeError::Io(e.to_string()))
 }
 
+// ---------------------------------------------------------------------------
+// Samsung download-mode device selection
+// ---------------------------------------------------------------------------
+
+/// Samsung USB vendor ID.
+const SAMSUNG_VID: u16 = 0x04E8;
+
+/// ADB interface signature (class 255 / subclass 66 / protocol 1). PID
+/// 0x685d is also a normal-boot ADB composite on A14/A06-class phones, so a
+/// PID match alone never proves download mode.
+fn has_adb_interface(d: &DeviceInfo) -> bool {
+    d.interfaces
+        .iter()
+        .any(|i| i.class == 255 && i.subclass == 66 && i.protocol == 1)
+}
+
+/// True only for a Samsung USB device genuinely in Odin/download mode:
+/// Samsung VID, one of the known Odin PIDs, and no ADB interface.
+pub fn is_download_mode_device(d: &DeviceInfo) -> bool {
+    d.vid == SAMSUNG_VID
+        && crate::usb::SAMSUNG_ODIN_PIDS.contains(&d.pid)
+        && !has_adb_interface(d)
+}
+
+/// Does `d` match a stable device key? Accepts the canonical keys produced
+/// by `filtering::device_key` (`adb:<serial>`, `usb:<port>`,
+/// `usb:<vid>:<pid>@<bus>:<addr>`), raw serial strings, and the bare
+/// `<vid>:<pid>@<bus>:<addr>` / `<bus>:<addr>` transport forms.
+fn device_matches_key(d: &DeviceInfo, key: &str) -> bool {
+    let key = key.trim();
+    if key.is_empty() {
+        return false;
+    }
+    if device_key(Some(d), None) == key {
+        return true;
+    }
+    let serial = normalize_serial(d.serial.as_deref());
+    if !serial.is_empty() && serial == key {
+        return true;
+    }
+    match crate::device::StableDeviceIdentity::parse(key) {
+        Some(crate::device::StableDeviceIdentity::Serial(want)) => {
+            normalize_serial(d.serial.as_deref()) == want
+        }
+        Some(crate::device::StableDeviceIdentity::PortPath(want)) => d.port_numbers == want,
+        Some(crate::device::StableDeviceIdentity::Volatile {
+            vid,
+            pid,
+            bus,
+            addr,
+        }) => {
+            (vid == 0 || d.vid == vid)
+                && (pid == 0 || d.pid == pid)
+                && d.bus == bus
+                && d.address == addr
+        }
+        None => false,
+    }
+}
+
+/// Pure selector behind `download-mode-device`: first Samsung device in
+/// Odin/download mode (optionally pinned by stable device key).
+pub fn select_download_mode_device<'a>(
+    devices: &'a [DeviceInfo],
+    key: Option<&str>,
+) -> Option<&'a DeviceInfo> {
+    let want = key.map(str::trim).filter(|k| !k.is_empty());
+    devices.iter().find(|d| {
+        is_download_mode_device(d) && want.map_or(true, |k| device_matches_key(d, k))
+    })
+}
+
+/// `download-mode-device [key]` JSON body (`null` when none) from an
+/// already-enumerated device list.
+pub fn download_mode_device_from(devices: &[DeviceInfo], key: Option<&str>) -> Result<String> {
+    let found = select_download_mode_device(devices, key);
+    serde_json::to_string_pretty(&found)
+        .map_err(|e| crate::error::BridgeError::Io(e.to_string()))
+}
+
+/// `download-mode-device [key]` — first Samsung USB device genuinely in
+/// Odin/download mode as JSON, or `null`.
+pub fn download_mode_device_cli(key: Option<&str>) -> Result<String> {
+    let devices = crate::usb::collect_devices(Some(SAMSUNG_VID))?;
+    download_mode_device_from(&devices, key)
+}
+
+// ---------------------------------------------------------------------------
+// Samsung firmware filename model token + model comparison
+// ---------------------------------------------------------------------------
+
+/// Length of a `[A-Z]\d{3}[A-Z]` token at the start of `b` (5 ASCII bytes).
+fn model_token_len(b: &[u8]) -> Option<usize> {
+    if b.len() >= 5
+        && b[0].is_ascii_uppercase()
+        && b[1].is_ascii_digit()
+        && b[2].is_ascii_digit()
+        && b[3].is_ascii_digit()
+        && b[4].is_ascii_uppercase()
+    {
+        Some(5)
+    } else {
+        None
+    }
+}
+
+/// Extract the Samsung model token (`(?:SM-)?[A-Z]\d{3}[A-Z]`) from a
+/// firmware filename, or `""` when none is present.
+///
+/// Handles `AP_SM-A145P_...` -> `SM-A145P`, the no-SM-prefix archive form
+/// `AP_A145PXXSCDZE3_...` -> `A145P`, `CSC_OJM_A145POJMCDZE3_...` -> `A145P`.
+/// The token requires a trailing letter, so sloppy digit runs like `B1102`
+/// (inside `MQB110285214`) never match.
+pub fn firmware_model_from_name(name: &str) -> String {
+    let bytes = name.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        // Greedy optional `SM-` prefix, then the token; a failed prefixed
+        // attempt still falls through to the bare token at `i` (regex
+        // backtracking semantics).
+        if bytes[i..].starts_with(b"SM-") {
+            if let Some(len) = model_token_len(&bytes[i + 3..]) {
+                return name[i..i + 3 + len].to_string();
+            }
+        }
+        if let Some(len) = model_token_len(&bytes[i..]) {
+            return name[i..i + len].to_string();
+        }
+        // Advance one UTF-8 character so slicing stays on a boundary.
+        i += name[i..]
+            .chars()
+            .next()
+            .map(|c| c.len_utf8())
+            .unwrap_or(1);
+    }
+    String::new()
+}
+
+/// Canonical model form: uppercase, strip `SM-`/`SM_`, drop everything that
+/// is not ASCII A-Z/0-9. `SM-A145P` == `a145p` == `A145P`.
+pub fn normalize_model(s: &str) -> String {
+    let up = s.to_uppercase();
+    let stripped = up.replace("SM-", "").replace("SM_", "");
+    stripped
+        .chars()
+        .filter(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        .collect()
+}
+
+/// True when the model string is a recognizable device model
+/// (`^[A-Z]\d{3}[A-Z0-9]$` after normalization). Combo PIT labels like
+/// `COM_TAR2MTK6765` are not device models.
+pub fn is_device_model(s: &str) -> bool {
+    let n = normalize_model(s);
+    let b = n.as_bytes();
+    b.len() == 5
+        && b[0].is_ascii_uppercase()
+        && b[1].is_ascii_digit()
+        && b[2].is_ascii_digit()
+        && b[3].is_ascii_digit()
+        && (b[4].is_ascii_uppercase() || b[4].is_ascii_digit())
+}
+
+/// Compare two model strings. Returns `Some(true/false)` only when BOTH are
+/// recognizable device models; `None` when either side is empty or
+/// unverifiable (e.g. a combo PIT label).
+pub fn models_match(a: &str, b: &str) -> Option<bool> {
+    if a.is_empty() || b.is_empty() {
+        return None;
+    }
+    let na = normalize_model(a);
+    let nb = normalize_model(b);
+    if !is_device_model(&na) || !is_device_model(&nb) {
+        return None;
+    }
+    Some(na == nb)
+}
+
+/// `firmware-model <filename>` — JSON string token (empty when none).
+pub fn firmware_model_cli(name: &str) -> Result<String> {
+    serde_json::to_string(&firmware_model_from_name(name))
+        .map_err(|e| crate::error::BridgeError::Io(e.to_string()))
+}
+
+/// `model-match <a> <b>` — JSON `true` / `false` / `null`.
+pub fn model_match_cli(a: &str, b: &str) -> Result<String> {
+    serde_json::to_string(&models_match(a, b))
+        .map_err(|e| crate::error::BridgeError::Io(e.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::InterfaceInfo;
     #[test]
     fn classify_samsung_odin() {
         assert_eq!(classify_mode(0x04E8, 0x685D, &[]), "samsung-odin");
@@ -256,6 +448,7 @@ mod tests {
             product: Some("TECNO Mobile".into()),
             manufacturer: Some("TECNO".into()),
             serial: None,
+            open_error: None,
             interfaces: Vec::new(),
             is_samsung: false,
             configs: 1,
@@ -280,5 +473,278 @@ mod tests {
         let (model, brand) = row_identity(Some(&samsung), None);
         assert_eq!(model, None);
         assert_eq!(brand.as_deref(), Some("SAMSUNG"));
+    }
+
+    // ---- download-mode-device --------------------------------------------
+
+    fn usb_dev(
+        vid: u16,
+        pid: u16,
+        bus: u8,
+        address: u8,
+        serial: Option<&str>,
+        ports: &str,
+        interfaces: Vec<InterfaceInfo>,
+    ) -> DeviceInfo {
+        DeviceInfo {
+            vid,
+            pid,
+            bus,
+            address,
+            product: Some("SAMSUNG Mobile USB".into()),
+            manufacturer: Some("SAMSUNG".into()),
+            serial: serial.map(|s| s.to_string()),
+            open_error: None,
+            interfaces,
+            is_samsung: vid == SAMSUNG_VID,
+            configs: 1,
+            active_config: 1,
+            device_class: 0,
+            bcd_usb: 0x0200,
+            bcd_device: 0x0100,
+            device_speed: 3,
+            port_numbers: ports.into(),
+            max_packet_size0: 64,
+            mode: "samsung-odin".into(),
+        }
+    }
+
+    fn adb_iface() -> InterfaceInfo {
+        InterfaceInfo {
+            number: 1,
+            class: 255,
+            subclass: 66,
+            protocol: 1,
+            endpoints: Vec::new(),
+        }
+    }
+
+    fn mass_storage_iface() -> InterfaceInfo {
+        InterfaceInfo {
+            number: 0,
+            class: 8,
+            subclass: 6,
+            protocol: 0x50,
+            endpoints: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn odin_pid_is_not_enough_when_the_adb_interface_is_present() {
+        // 04e8:685d is the normal-boot ADB composite on A14/A06-class phones:
+        // the ADB interface must be absent for download mode.
+        let adb_composite = usb_dev(
+            SAMSUNG_VID,
+            0x685d,
+            1,
+            4,
+            Some("R58M123456A"),
+            "1-2",
+            vec![adb_iface()],
+        );
+        assert!(!is_download_mode_device(&adb_composite));
+        assert!(select_download_mode_device(&[adb_composite.clone()], None).is_none());
+        // A pinned key cannot force the ADB composite through either.
+        assert!(select_download_mode_device(&[adb_composite], Some("adb:R58M123456A")).is_none());
+
+        // The same PID without the ADB interface is a genuine download-mode device.
+        let odin = usb_dev(
+            SAMSUNG_VID,
+            0x685d,
+            1,
+            5,
+            None,
+            "1-2",
+            vec![mass_storage_iface()],
+        );
+        assert!(is_download_mode_device(&odin));
+        assert!(select_download_mode_device(&[odin], None).is_some());
+    }
+
+    #[test]
+    fn all_odin_pids_are_accepted_and_other_devices_rejected() {
+        for pid in [0x6601, 0x685d, 0x68c3, 0x68ef, 0x4eee, 0x4eef] {
+            let d = usb_dev(SAMSUNG_VID, pid, 1, 2, None, "1-2", Vec::new());
+            assert!(is_download_mode_device(&d), "pid {pid:#06x}");
+        }
+        // Samsung MTP / normal-boot PID is not download mode.
+        let mtp = usb_dev(SAMSUNG_VID, 0x6860, 1, 2, None, "1-2", Vec::new());
+        assert!(!is_download_mode_device(&mtp));
+        // Same PID under another vendor (e.g. MediaTek BROM 0e8d:0003) is not Samsung.
+        let mtk = usb_dev(0x0E8D, 0x0003, 1, 2, None, "1-2", Vec::new());
+        assert!(!is_download_mode_device(&mtk));
+    }
+
+    #[test]
+    fn download_mode_device_key_selection() {
+        let first = usb_dev(
+            SAMSUNG_VID,
+            0x685d,
+            1,
+            3,
+            Some("R58M000001A"),
+            "1-2",
+            vec![],
+        );
+        let second = usb_dev(SAMSUNG_VID, 0x68c3, 2, 7, None, "1-3.4", vec![]);
+        let devices = vec![first, second];
+
+        // Default = first match.
+        assert_eq!(
+            select_download_mode_device(&devices, None).unwrap().pid,
+            0x68c3 ^ 0x68c3 ^ 0x685d
+        );
+        // Serial key, with or without the canonical `adb:` prefix.
+        assert_eq!(
+            select_download_mode_device(&devices, Some("adb:R58M000001A"))
+                .unwrap()
+                .pid,
+            0x685d
+        );
+        assert_eq!(
+            select_download_mode_device(&devices, Some("R58M000001A"))
+                .unwrap()
+                .pid,
+            0x685d
+        );
+        // Stable USB port path.
+        assert_eq!(
+            select_download_mode_device(&devices, Some("usb:1-3.4"))
+                .unwrap()
+                .pid,
+            0x68c3
+        );
+        // Volatile vid:pid@bus:addr (canonical and bare forms).
+        assert_eq!(
+            select_download_mode_device(&devices, Some("usb:04e8:68c3@2:7"))
+                .unwrap()
+                .bus,
+            2
+        );
+        assert_eq!(
+            select_download_mode_device(&devices, Some("04e8:68c3@2:7"))
+                .unwrap()
+                .address,
+            7
+        );
+        // Unknown key never falls back to first-match.
+        assert!(select_download_mode_device(&devices, Some("usb:9-9")).is_none());
+        assert!(select_download_mode_device(&devices, Some("adb:NOPE")).is_none());
+        // Blank key behaves like no key (first match).
+        assert_eq!(
+            select_download_mode_device(&devices, Some("  "))
+                .unwrap()
+                .pid,
+            0x685d
+        );
+    }
+
+    #[test]
+    fn download_mode_device_cli_json_is_null_or_device() {
+        let empty: Vec<DeviceInfo> = Vec::new();
+        assert_eq!(download_mode_device_from(&empty, None).unwrap(), "null");
+
+        let dev = usb_dev(SAMSUNG_VID, 0x685d, 1, 3, Some("R58M000001A"), "1-2", vec![]);
+        let out = download_mode_device_from(&[dev], None).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(parsed["vid"], 0x04E8);
+        assert_eq!(parsed["pid"], 0x685D);
+        assert_eq!(parsed["bus"], 1);
+        assert_eq!(parsed["address"], 3);
+        assert_eq!(parsed["serial"], "R58M000001A");
+
+        // An ADB composite serializes as null (excluded), never as a device.
+        let composite = usb_dev(
+            SAMSUNG_VID,
+            0x685d,
+            1,
+            4,
+            Some("R58M000001A"),
+            "1-2",
+            vec![adb_iface()],
+        );
+        assert_eq!(
+            download_mode_device_from(&[composite], Some("adb:R58M000001A")).unwrap(),
+            "null"
+        );
+    }
+
+    // ---- firmware-model --------------------------------------------------
+
+    #[test]
+    fn firmware_model_extracts_samsung_tokens() {
+        assert_eq!(
+            firmware_model_from_name("AP_SM-A145P_AP_A145PXXU1CXG1_factory.tar.md5"),
+            "SM-A145P"
+        );
+        assert_eq!(
+            firmware_model_from_name("AP_A145PXXSCDZE3_AP_A145PXXSCDZE3_factory.tar"),
+            "A145P"
+        );
+        assert_eq!(
+            firmware_model_from_name("CSC_OJM_A145POJMCDZE3_factory.tar.md5"),
+            "A145P"
+        );
+        assert_eq!(firmware_model_from_name("BL_SM-A145F_A145FXXU1CXG1.tar"), "SM-A145F");
+        assert_eq!(firmware_model_from_name("SM-A145P"), "SM-A145P");
+        assert_eq!(firmware_model_from_name("A145P"), "A145P");
+        // Second `SM-` prefix: the first fails the token check, the next wins.
+        assert_eq!(firmware_model_from_name("SM_SM-A145P_x"), "SM-A145P");
+    }
+
+    #[test]
+    fn firmware_model_rejects_non_tokens() {
+        // Trailing digit makes the token invalid.
+        assert_eq!(firmware_model_from_name("MQB110285214"), "");
+        assert_eq!(firmware_model_from_name("AP_B1102_x"), "");
+        assert_eq!(firmware_model_from_name("AP_SM-A1450_x"), "");
+        // Combo PIT labels and vendor names are not device models.
+        assert_eq!(firmware_model_from_name("COM_TAR2MTK6765"), "");
+        assert_eq!(firmware_model_from_name("GT-I9300_stock"), "");
+        // Lowercase never matches `[A-Z]`.
+        assert_eq!(firmware_model_from_name("ap_a145p_xx"), "");
+        assert_eq!(firmware_model_from_name(""), "");
+    }
+
+    #[test]
+    fn firmware_model_cli_emits_json_string() {
+        assert_eq!(
+            firmware_model_cli("AP_A145PXXSCDZE3_x").unwrap(),
+            "\"A145P\""
+        );
+        assert_eq!(firmware_model_cli("generic.bin").unwrap(), "\"\"");
+    }
+
+    // ---- model-match -----------------------------------------------------
+
+    #[test]
+    fn normalize_model_strips_sm_prefix_and_punctuation() {
+        assert_eq!(normalize_model("SM-A145P"), "A145P");
+        assert_eq!(normalize_model("sm_a145p"), "A145P");
+        assert_eq!(normalize_model(" SM-A145P "), "A145P");
+        assert_eq!(normalize_model("COM_TAR2MTK6765"), "COMTAR2MTK6765");
+    }
+
+    #[test]
+    fn models_match_comparison_and_unverifiable_rules() {
+        assert_eq!(models_match("SM-A145P", "a145p"), Some(true));
+        assert_eq!(models_match("SM-A145P", "SM-A145P"), Some(true));
+        assert_eq!(models_match("SM-A145P", "SM-A145F"), Some(false));
+        // Combo PIT labels / empty strings are unverifiable (None, not false).
+        assert_eq!(models_match("COM_TAR2MTK6765", "A145P"), None);
+        assert_eq!(models_match("SM-A145P", "COM_TAR2MTK6765"), None);
+        assert_eq!(models_match("", "A145P"), None);
+        assert_eq!(models_match("A145P", ""), None);
+        // `[A-Z]\d{3}[A-Z0-9]` allows a trailing digit.
+        assert_eq!(models_match("A1450", "a1450"), Some(true));
+        // Too long / wrong shape is not a device model.
+        assert_eq!(models_match("A145PX", "A145PX"), None);
+    }
+
+    #[test]
+    fn model_match_cli_emits_json_bool_or_null() {
+        assert_eq!(model_match_cli("SM-A145P", "A145P").unwrap(), "true");
+        assert_eq!(model_match_cli("SM-A145P", "A145F").unwrap(), "false");
+        assert_eq!(model_match_cli("COM_TAR2MTK6765", "A145P").unwrap(), "null");
     }
 }

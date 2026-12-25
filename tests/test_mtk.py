@@ -27,9 +27,14 @@ class TestMTKBootStages:
         assert pid_stage(0x0003) == "brom"
         assert pid_stage(0x2000) == "preloader"
         assert pid_stage(0x2001) == "preloader"
+        for pid in (0xF200, 0xD1E9, 0xD1E2, 0xD1EC, 0xD1DD):
+            assert pid_stage(pid) == "preloader", hex(pid)
         assert pid_stage(0x0004) == "da"
         assert pid_stage(0x1004) == "da"
-        assert pid_stage(0x0a0a) == "mtk-adb"
+        for pid in (0x0001, 0x0002):
+            assert pid_stage(pid) == "da", hex(pid)
+        for pid in (0x0A0A, 0x2008, 0x2010, 0x201C):
+            assert pid_stage(pid) == "mtk-adb", hex(pid)
         assert pid_stage(0x1234) == "other"
 
     def test_stage_labels(self):

@@ -51,6 +51,34 @@ def test_handler_drops_the_notice_and_keeps_everything_else(capsys):
     assert "qt.qpa.plugin: cound not find plugin" in capsys.readouterr().err
 
 
+def test_handler_drops_benign_ffmpeg_recording_info_only(capsys):
+    qt_logging.handler(
+        None,
+        _ctx("qt.multimedia.ffmpeg.encoder"),
+        'Recording new media with muxer WAV / WAVE (Waveform Audio) to "/tmp/x.wav"',
+    )
+    qt_logging.handler(
+        None,
+        _ctx("qt.multimedia.ffmpeg"),
+        "Using Qt multimedia with FFmpeg version 7.1.5 LGPL version 2.1 or later",
+    )
+    assert capsys.readouterr().err == ""
+
+    # Real errors from the same backend still get through.
+    qt_logging.handler(None, _ctx("qt.multimedia.ffmpeg"), "encoder failed to open")
+    assert "encoder failed to open" in capsys.readouterr().err
+
+
+def test_handler_keeps_ffmpeg_info_when_override_is_set(capsys, monkeypatch):
+    monkeypatch.setenv(qt_logging.SHOW_MEDIA_ENV, "1")
+    qt_logging.handler(
+        None,
+        _ctx("qt.multimedia.ffmpeg.encoder"),
+        "Recording new media with muxer WAV / WAVE",
+    )
+    assert "Recording new media with muxer" in capsys.readouterr().err
+
+
 def test_install_honours_the_show_override(monkeypatch):
     monkeypatch.setenv(qt_logging.SHOW_ENV, "1")
     assert qt_logging.install() is False

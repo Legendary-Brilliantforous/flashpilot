@@ -41,7 +41,7 @@ bridge `flow-run <key> [target]` se chalata hai.
 | `frp_browser` | Generic ADB | on-device via intent `chrome://settings/` open karna |
 | `frp_emergency` | Generic ADB | Emergency-call dialer se Settings open (on-device) |
 | `frp_settings` | Generic ADB | notification-shade path se Settings open (on-device) |
-| `frp_fake_login` (`_testdpc`, `+_adp`) | Generic ADB | device-owner DPC ke saath QR provisioning, phir FRP clear |
+| `frp_easy_login` (`_testdpc`, `+_adp`) | Generic ADB | device-owner DPC ke saath QR provisioning, phir FRP clear |
 | `at_info` | Samsung MTP/AT | AT channel se mode + devconinfo read karna (Samsung pre-Android 8) |
 | `at_method` | Samsung MTP/AT | diag port par ADB enable karne ke liye AT+DEBUGLVC |
 | `download_frp` | Samsung Download mode | CSC/Combination firmware FRP remove (PIT safety contract) |

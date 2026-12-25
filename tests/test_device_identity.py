@@ -103,10 +103,10 @@ class TestDeviceType:
             "getprop ro.build.characteristics": "tablet",
         }
 
-        def fake_shell(cmd, timeout=6, serial=None, rescue=True):
+        def stub_shell(cmd, timeout=6, serial=None, rescue=True):
             return props.get(cmd, "")
 
-        monkeypatch.setattr(_bridge, "adb_shell", fake_shell)
+        monkeypatch.setattr(_bridge, "adb_shell", stub_shell)
         monkeypatch.setattr(_di, "_mtp_serial_and_build", lambda: ("", ""))
         monkeypatch.setattr(_di, "_usb_target_serial", lambda: "")
 
@@ -130,10 +130,10 @@ class TestDeviceType:
             "getprop ro.product.model": "KG6-GL",
         }
 
-        def fake_shell(cmd, timeout=6, serial=None, rescue=True):
+        def stub_shell(cmd, timeout=6, serial=None, rescue=True):
             return props.get(cmd, "")
 
-        monkeypatch.setattr(_bridge, "adb_shell", fake_shell)
+        monkeypatch.setattr(_bridge, "adb_shell", stub_shell)
         monkeypatch.setattr(_di, "_mtp_serial_and_build", lambda: ("", ""))
         monkeypatch.setattr(_di, "_usb_target_serial", lambda: "")
 

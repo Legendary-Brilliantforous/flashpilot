@@ -17,7 +17,7 @@ from PyQt6.QtWidgets import (
 from ..animations import ShimmerBar
 from ..common import _experimental_banner, _risk_banner
 from ..startup import stage as _stage
-from ..theme import C, _btn_danger, _btn_ghost, _btn_primary, _card_qss
+from ..theme import C, FONT_SIZE, _btn_danger, _btn_ghost, _btn_primary, _card_qss
 from ..widgets import CollapsibleSection, FlowLayout, SamsungSubTabs, SectionTitle
 
 
@@ -59,11 +59,11 @@ class SamsungPageMixin:
         # Unlock opens its own inner tab row (FRP / MDM / CARRIER / SCREEN LOCK).
         self.samsung_tabs = SamsungSubTabs(
             [
-                ("supported", "SUPPORTED DEVICES"),
-                ("flash", "ODIN FLASH"),
-                ("unlock", "UNLOCK"),
-                ("adv", "ADVANCED FLASH"),
-                ("tools", "INFO & TOOLS"),
+                ("supported", self.tr("SUPPORTED DEVICES")),
+                ("flash", self.tr("ODIN FLASH")),
+                ("unlock", self.tr("UNLOCK")),
+                ("adv", self.tr("ADVANCED FLASH")),
+                ("tools", self.tr("INFO & TOOLS")),
             ]
         )
         self.samsung_tabs.tab_selected.connect(self._on_samsung_tab)
@@ -134,9 +134,19 @@ class SamsungPageMixin:
         uv.setSpacing(8)
         unlock_tabs = SamsungSubTabs(
             [("frp", "FRP"), ("mdm", "MDM"),
-             ("carrier", "CARRIER LOCK"), ("lock", "SCREEN LOCK")]
+             ("carrier", self.tr("CARRIER LOCK")),
+             ("lock", self.tr("SCREEN LOCK"))]
         )
         uv.addWidget(unlock_tabs)
+        # Always-visible hint strip: these flows need an authorized ADB
+        # connection or a Download-mode path — say so before the user burns
+        # time on a flow that cannot reach the phone.
+        unlock_hint = QLabel(
+            self.tr("Locked screen or unauthorized ADB? FRP and lock flows need an authorized ADB connection (allow USB debugging on the phone) or a Download-mode path — see each action's guidance.")
+        )
+        unlock_hint.setStyleSheet(f"color:{C['warn']}; font-size:{FONT_SIZE['small']}px;")
+        unlock_hint.setWordWrap(True)
+        uv.addWidget(unlock_hint)
         unlock_stack = QStackedWidget()
         unlock_stack.setStyleSheet("QStackedWidget { background: transparent; }")
         u_keys = ["frp", "mdm", "carrier", "lock"]
@@ -599,10 +609,17 @@ class SamsungPageMixin:
         sc_row.addWidget(self.sales_code_edit, 1)
         sc_run = _adv_run(
             "odin_sales_code", "Apply",
-            "Change the CSC / sales code on the device (needs a matching CSC archive)"
+            "Change the CSC / sales code on the device via ADB (needs a matching CSC archive)"
         )
         sc_run.setMinimumWidth(64)
         sc_row.addWidget(sc_run)
+        sc_odin_run = _adv_run(
+            "odin_set_sales_code", "Apply (Download)",
+            "Set the 3-character CSC / sales code over the native Odin protocol "
+            "(Download mode; requires confirmation)"
+        )
+        sc_odin_run.setMinimumWidth(112)
+        sc_row.addWidget(sc_odin_run)
         a_lay.addLayout(sc_row)
 
         # multi-partition specs -> one row
@@ -632,7 +649,8 @@ class SamsungPageMixin:
         pit_btn.clicked.connect(lambda: self._browse_slot(self.pit_file_edit, "pit"))
         pit_run = _adv_run(
             "odin_send_pit", "Send",
-            "Send the PIT to the device (repartition)"
+            "Repartition: write this PIT to the device. Saves the current PIT "
+            "first; you must type REPARTITION to confirm."
         )
         pit_run.setMinimumWidth(64)
         pit_row.addWidget(pit_run)
@@ -662,3 +680,32 @@ class SamsungPageMixin:
         vb_run.setMinimumWidth(64)
         vb_row.addWidget(vb_run)
         a_lay.addLayout(vb_row)
+
+        # protocol-only Download-mode operations
+        ops_row = QHBoxLayout()
+        ops_label = QLabel(self.tr("Odin ops"))
+        ops_label.setStyleSheet(f"color: {C['accent_hi']}; font-weight: 800; min-width: 70px; font-size: 11px;")
+        ops_row.addWidget(ops_label)
+        tflash_run = _adv_run(
+            "odin_t_flash", "T-Flash",
+            "Enable T-Flash redirection over the native Odin protocol "
+            "(Download mode; requires confirmation)"
+        )
+        tflash_run.setMinimumWidth(64)
+        ops_row.addWidget(tflash_run)
+        reboot_dl_run = _adv_run(
+            "odin_reboot_download", "Reboot Download",
+            "Reboot the device back into download mode over the native Odin protocol"
+        )
+        reboot_dl_run.setMinimumWidth(64)
+        ops_row.addWidget(reboot_dl_run)
+        erase_userdata_run = _adv_run(
+            "odin_erase_userdata", "Erase Userdata",
+            "DESTRUCTIVE: hardware-erase the userdata partition over the native "
+            "Odin protocol. Wipes all user data; type ERASE to confirm."
+        )
+        erase_userdata_run.setStyleSheet(_btn_danger())
+        erase_userdata_run.setMinimumWidth(64)
+        ops_row.addWidget(erase_userdata_run)
+        ops_row.addStretch(1)
+        a_lay.addLayout(ops_row)

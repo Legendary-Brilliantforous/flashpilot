@@ -153,8 +153,25 @@ impl DaContainer {
     /// The DA binary: region[1] (mtkclient `upload_da1`'s stage 1).
     /// Returns (bytes, load address, signature length).
     pub fn stage1<'a>(&self, entry: &'a DaEntry, data: &'a [u8]) -> Result<(&'a [u8], u32, usize)> {
-        let r = entry.regions.get(1).ok_or_else(|| {
-            BridgeError::InvalidArgument("DA entry has no stage-1 region".to_string())
+        self.stage_region(entry, data, 1, "stage-1")
+    }
+
+    /// The second-stage DA: region[2] (mtkclient `region[2]`). Used by the
+    /// `carbonara` DA auth bypass, which patches this image and boots it with
+    /// BOOT_TO instead of letting DA1 verify it.
+    pub fn stage2<'a>(&self, entry: &'a DaEntry, data: &'a [u8]) -> Result<(&'a [u8], u32, usize)> {
+        self.stage_region(entry, data, 2, "stage-2")
+    }
+
+    fn stage_region<'a>(
+        &self,
+        entry: &'a DaEntry,
+        data: &'a [u8],
+        index: usize,
+        label: &str,
+    ) -> Result<(&'a [u8], u32, usize)> {
+        let r = entry.regions.get(index).ok_or_else(|| {
+            BridgeError::InvalidArgument(format!("DA entry has no {label} region"))
         })?;
         let start = r.m_buf as usize;
         let end = start
@@ -162,7 +179,7 @@ impl DaContainer {
             .filter(|&end| end <= data.len())
             .ok_or_else(|| {
                 BridgeError::InvalidArgument(format!(
-                    "DA stage-1 region {start}..{} exceeds container size {}",
+                    "DA {label} region {start}..{} exceeds container size {}",
                     start + r.m_len as usize,
                     data.len()
                 ))
@@ -251,5 +268,17 @@ mod tests {
         let c = parse_container(&data).unwrap();
         let e = c.pick(0x766).unwrap();
         assert!(c.stage1(e, &data).is_err());
+    }
+
+    #[test]
+    fn missing_stage2_does_not_break_stage1() {
+        // A single-stage entry (region_count = 2) is a valid DA for flashing;
+        // only the carbonara path needs region[2].
+        let mut data = v5_container();
+        data[0x6C + 18..0x6C + 20].copy_from_slice(&2u16.to_le_bytes());
+        let c = parse_container(&data).unwrap();
+        let e = c.pick(0x766).unwrap();
+        assert!(c.stage1(e, &data).is_ok());
+        assert!(c.stage2(e, &data).is_err());
     }
 }

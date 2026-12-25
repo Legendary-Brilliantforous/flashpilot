@@ -123,14 +123,24 @@ class FlowRenderMixin:
         if confirm:
             title, text = confirm
             if run_cb is None:
-                on_confirm = (lambda _=False, j=job, m=mode, k=key, n=label:
-                              self._run_ops_flow(j, m, k, n))
+                if key in ("odin_erase_userdata", "odin_set_sales_code"):
+                    on_confirm = (lambda _=False, j=job, m=mode, k=key, n=label:
+                                  self._run_ops_flow(
+                                      j, m, k, n,
+                                      extra_ctx={"i_understand": True}))
+                else:
+                    on_confirm = (lambda _=False, j=job, m=mode, k=key, n=label:
+                                  self._run_ops_flow(j, m, k, n))
             else:
                 on_confirm = (lambda _=False, j=job, m=mode, k=key, n=label:
                               run_cb(j, m, k, n))
+            confirm_kwargs = {}
+            if key == "odin_erase_userdata":
+                confirm_kwargs["require_phrase"] = "ERASE"
             self._confirm_overlay(
                 title, text, confirm_label=tr("Continue"),
                 on_confirm=on_confirm,
+                **confirm_kwargs,
             )
             return
         if run_cb is None:

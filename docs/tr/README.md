@@ -37,9 +37,9 @@ Android onarım dünyası kapalı, yalnızca Windows'ta çalışan ticari araçl
 
 ---
 
-## 🚀 Öne çıkanlar — 1.2.1 Stabil (0 uyarı)
+## 🚀 Öne çıkanlar — 1.2.2 Stabil (0 uyarı)
 
-- **9 taşıma modu** — ADB, MTP, Samsung Download mode, Samsung BROM, MTK, MTK BROM, Fastboot, Qualcomm EDL, SPD.
+- **9 taşıma modu** — ADB, MTP, Samsung Download mode, Rockchip, MTK, MTK BROM, Fastboot, Qualcomm EDL, SPD.
 - **13 iş kategorisi** — Flash Firmware, Remove FRP, Remove Screen Lock, Remove MDM, Unlock Carrier, Read Device Info, Detect Devices, Reboot, Repair Settings, ayrıca çip başına DENEYSEL: Knox / Garanti (Samsung), QCN / Modem (Qualcomm), IMEI Repair / Change (MTK/SPD/Qualcomm), eMMC / UFS.
 - **Çoklu cihaz** — birkaç telefon bağlayın: bağlantı çubuğu her birini listeler, her işlem hangi telefona uygulanacağını sorar (yalnızca biri eşleşirse sessizce çalışır) ve farklı telefonlar işlemleri paralel çalıştırabilir (cihaz başına bir işlem, STOP tümüne yayın).
 - **Rust çekirdeği (`flashpilot-bridge`, ~9.3k LOC) — 0 `cargo check` uyarısı** — *vendored libusb* ile ham USB (sistem bağımlılığı yok), gerçek protokol uygulamaları (+ 18 kablo bağlı ölü yol, -80KB ltcg kırpma).
@@ -203,7 +203,7 @@ flashpilot/
 │   │   ├── device_info.py    #   canlı cihaz kimliği
 │   │   ├── actions.py        #   işlem yardımcıları
 │   │   ├── experimental.py   #   çalıştırma başına ack geçitleri + denetim günlüğü
-│   │   ├── fus.py            #   Samsung FUS yardımcıları
+│   │   ├── firmware_hub.py   #   Firmware Hub yardımcıları
 │   │   └── (no flows/ dir)   #   akışlar src/flows.rs'de yaşar; Python yalnızca devrededer
 │   └── gui/
 │       ├── qt_app.py         #   PyQt6 stüdyosu (~12k LOC)

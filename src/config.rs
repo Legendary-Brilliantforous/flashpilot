@@ -15,6 +15,15 @@ pub struct DeviceInfo {
     pub product: Option<String>,
     pub manufacturer: Option<String>,
     pub serial: Option<String>,
+    /// Set when libusb enumerated the device but this process could not open
+    /// it. `"permission-denied"` means a missing udev rule or plugdev
+    /// membership; `"busy"` means another driver (ModemManager, cdc_acm)
+    /// holds the interface. `None` means the device opened normally, or the
+    /// open failed for a reason that is not an access problem. Detection
+    /// still lists the device so the UI can report "no access" instead of a
+    /// bare "no device".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_error: Option<String>,
     pub interfaces: Vec<InterfaceInfo>,
     pub is_samsung: bool,
     /// Number of USB configurations exposed by the device. Download-mode /

@@ -224,7 +224,7 @@ cargo test                      # Rust unit tests (incl. MTK stage mapping, SLA,
 - `tests/test_carrier_lock.py` — вердикт SIM-lock + MTK patch gating + DA discovery.
 - `tests/test_odin_safety.py` — tar.md5 verification, BL gates, odin4 flag negotiation.
 - `tests/test_pit.py` — парсинг Samsung PIT.
-- `tests/test_bridge_io.py`, `tests/test_fus.py` — bridge I/O + Samsung firmware downloader.
+- `tests/test_bridge_io.py`, `tests/test_firmware_hub.py` — bridge I/O + Samsung firmware downloader.
 
 Если добавляете Rust-логику — добавьте `#[test]`-модули в том же файле. Если добавляете потоки — добавьте pytest, запускающий поток с fake/offline context где возможно. Новые резолверы должны принимать `key=None`; новые тесты должны покрывать multi-device фильтрацию (см. `test_devices.py`) вместо предположения об одном телефоне.
 

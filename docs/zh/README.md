@@ -37,9 +37,9 @@ Android 修复的世界运行在封闭、仅 Windows 的商业工具之上。它
 
 ---
 
-## 🚀 亮点 — 1.2.1 Stable（0 警告）
+## 🚀 亮点 — 1.2.2 Stable（0 警告）
 
-- **9 种传输模式** —— ADB、MTP、Samsung Download 模式、Samsung BROM、MTK、MTK BROM、Fastboot、Qualcomm EDL、SPD。
+- **9 种传输模式** —— ADB、MTP、Samsung Download 模式、Rockchip、MTK、MTK BROM、Fastboot、Qualcomm EDL、SPD。
 - **13 个任务类别** —— Flash Firmware（刷写固件）、Remove FRP（移除 FRP）、Remove Screen Lock（移除屏幕锁）、Remove MDM（移除 MDM）、Unlock Carrier（运营商解锁）、Read Device Info（读取设备信息）、Detect Devices（检测设备）、Reboot（重启）、Repair Settings（修复设置），以及按芯片的 EXPERIMENTAL（实验性）：Knox / Warranty（Samsung）、QCN / Modem（Qualcomm）、IMEI Repair / Change（MTK/SPD/Qualcomm）、eMMC / UFS。
 - **多设备** —— 插入多部手机：连接栏列出每一部，每项操作询问作用于哪部手机（或仅匹配一台时静默运行），不同手机可并行执行操作（每台设备一项操作，STOP 广播到所有设备）。
 - **Rust 核心（`flashpilot-bridge`，约 9.3k LOC）—— 0 个 `cargo check` 警告** —— 原始 USB + *随附的 libusb*（无系统依赖），真实的协议实现（+ 18 条接通的死路径，`-80KB` ltcg 裁剪）。
@@ -203,7 +203,7 @@ flashpilot/
 │   │   ├── device_info.py    #   live device identity
 │   │   ├── actions.py        #   action helpers
 │   │   ├── experimental.py   #   per-run ack gates + audit log
-│   │   ├── fus.py            #   Samsung FUS helpers
+│   │   ├── firmware_hub.py   #   Firmware Hub helpers
 │   │   └── (no flows/ dir)   #   flows live in src/flows.rs; Python only delegates
 │   └── gui/
 │       ├── qt_app.py         #   the PyQt6 studio (~12k LOC)

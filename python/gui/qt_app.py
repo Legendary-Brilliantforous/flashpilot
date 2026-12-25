@@ -2,6 +2,7 @@ import threading
 import time as _time
 import math
 import os
+import re
 import shutil
 import subprocess
 import weakref
@@ -85,7 +86,7 @@ from PyQt6.QtWidgets import (
     QLayout,
 )
 
-from ..core import bridge, core, mtk, mtp, fus, pit, pitstore, device_info, experimental, jobs
+from ..core import bridge, core, firmware_hub, mtk, mtp, pit, pitstore, device_info, experimental, jobs
 from ..core import devices as _devices
 from ..core import APP_VERSION
 from .toast import ToastHost
@@ -127,8 +128,9 @@ from .widgets import (  # noqa: F401
 from . import devices as device_pages
 from .nav import NavRail
 from .pages import (  # noqa: F401
+    AiPageMixin,
     FlowRenderMixin,
-    FusPageMixin,
+    FirmwareHubPageMixin,
     GeneralPageMixin,
     MtkPageMixin,
     QcPageMixin,
@@ -213,6 +215,17 @@ def _flows_running():
     """Number of devices with an in-flight operation (for the global STOP)."""
     with _FLOW_GUARD_LOCK:
         return len(_FLOW_LABELS)
+
+
+def _advisor_request_active(window):
+    """Read-only, non-blocking advisor activity probe for the global STOP."""
+    if getattr(window, "_ai_busy", False):
+        return True
+    try:
+        from .pages import ai as ai_page
+        return getattr(ai_page, "_ACTIVE_AI_CANCEL", None) is not None
+    except Exception:
+        return False
 
 
 
@@ -301,6 +314,27 @@ class _AdbFlagModule(type(_sys.modules[__name__])):
         super().__setattr__(name, value)
 
 _sys.modules[__name__].__class__ = _AdbFlagModule
+
+
+def _device_pick_wait_seconds(modes):
+    """Bounded wait budget (seconds) before a device pick gives up.
+
+    MTK / BROM-mode operations (a phone mid power-cycle into BROM via a
+    Vol-key + USB plug can take 10-30 s to enumerate) poll well past the
+    short generic settle window; everything else keeps the short window.
+    """
+    wanted = modes if isinstance(modes, (set, frozenset, list, tuple)) else {modes}
+    keys = {str(m).strip().upper() for m in wanted if str(m).strip()}
+    if any(
+        ("MTK" in k) or ("MEDIATEK" in k) or ("BROM" in k)
+        or k in ("SPD", "UNISOC")
+        for k in keys
+    ):
+        # MTK / BROM / SPD download-mode entry can take 10-30 s to enumerate
+        # after a Vol-key (or Vol- + USB) power-cycle — poll well past the
+        # short generic settle window.
+        return 25.0
+    return 2.5
 
 
 class DeviceMonitor(QObject):
@@ -525,8 +559,8 @@ _SAMSUNG_PIDS = {
     0x68A2: "NORMAL BOOT (MTP)",
     0x68A3: "ADB ENABLED (debug composite)",
     0x68C0: "NORMAL BOOT (MTP)",
-    # Additional Samsung flashing modes
-    0x685C: "BROM MODE (BootROM)",
+    # Additional Samsung modes
+    0x685C: "NORMAL BOOT (MTP) - pid 0x685c",
     0x6863: "DIAG/MODEM MODE (AT port)",
     0x6865: "CDC SERIAL (DIAG)",
     0x6867: "NETWORK ADAPTER (RNDIS)",
@@ -738,6 +772,46 @@ def _has_mtp_iface(d):
     return any(i.get("class") == 6 for i in d.get("interfaces", []))
 
 
+def _is_samsung_normal_boot_mtp(d):
+    """True when `d` is a Samsung USB device enumerated in a normal-boot MTP
+    mode — the state where a refused MTP session means the phone is likely
+    sitting on a locked/FRP screen. Download / diag / ADB-composite modes
+    are excluded: there a failed MTP probe is not diagnostic."""
+    if not isinstance(d, dict) or d.get("vid") != 0x04E8:
+        return False
+    known = _SAMSUNG_PIDS.get(d.get("pid")) or ""
+    if "NORMAL BOOT" in known:
+        return True
+    if known:
+        # A known PID that is not a normal-boot mode (download / HID / diag).
+        return False
+    ifaces = [i for i in (d.get("interfaces") or []) if isinstance(i, dict)]
+    has_image = any(i.get("class") == 6 for i in ifaces)
+    return (has_image and not _has_adb_iface(d)
+            and not any(i.get("class") == 2 for i in ifaces))
+
+
+def _mtp_probe_refused(info, exc=None):
+    """Defensive refusal test for an MTP probe result, valid under both core
+    contracts: the old core raises BridgeError / returns None when the MTP
+    session is refused, while a newer core may return a refusal-bearing
+    result instead. A plain-unavailable probe (None / empty) counts too, so
+    the GUI hint covers "no session" as well as an explicit refusal."""
+    if exc is not None:
+        return True
+    if not info:
+        return True
+    if isinstance(info, dict):
+        for key in ("refused", "session_refused", "refusal", "open_session_refused"):
+            if info.get(key):
+                return True
+    try:
+        blob = str(info).lower()
+    except Exception:
+        return False
+    return "refus" in blob
+
+
 def _find_target_device():
     """Find the actual phone/tablet: prefer ADB transport, then MTP, then
     any merged row — matched back to the raw detect_all dict (callers read
@@ -813,6 +887,9 @@ def _generic_android_mode(d):
         return "ANDROID DEVICE"
     pid = d.get("pid", 0)
     vid = d.get("vid", 0)
+    # Apple (VID 0x05ac) is never an Android device.
+    if vid == _APPLE_VID:
+        return False
     if _has_adb_iface(d):
         return "ANDROID DEVICE - ADB (debug composite)"
     if any(i.get("class") == 255 and i.get("subclass") == 66 and i.get("protocol") == 3
@@ -823,6 +900,10 @@ def _generic_android_mode(d):
     prod = (d.get("product") or "").strip()
     if prod:
         return f"ANDROID DEVICE - {prod.upper()}"
+    if vid in (0x04E8, 0x05C6, 0x1782, _MTK_VIDS):
+        # Vendor / chip-class devices with no recognized transport are not
+        # generic Android — keep them distinct instead of inventing a label.
+        return False
     return f"ANDROID DEVICE (VID 0x{vid:04X} PID 0x{pid:04X})"
 
 
@@ -932,25 +1013,6 @@ def _is_generic_android(d):
     return False
 
 
-def _generic_android_mode(d):
-    """Human label for a generic (non-vendor) Android device."""
-    if not isinstance(d, dict):
-        return "ANDROID DEVICE"
-    pid = d.get("pid", 0)
-    vid = d.get("vid", 0)
-    if _has_adb_iface(d):
-        return "ANDROID DEVICE - ADB (debug composite)"
-    if any(i.get("class") == 255 and i.get("subclass") == 66 and i.get("protocol") == 3
-           for i in d.get("interfaces", [])):
-        return "ANDROID DEVICE - FASTBOOT (bootloader)"
-    if _has_mtp_iface(d):
-        return "ANDROID DEVICE - MTP (media transfer)"
-    prod = (d.get("product") or "").strip()
-    if prod:
-        return f"ANDROID DEVICE - {prod.upper()}"
-    return f"ANDROID DEVICE (VID 0x{vid:04X} PID 0x{pid:04X})"
-
-
 # Spreadtrum / UNISOC feature-phone download & engineering modes (VID 0x1782).
 # 0x4d00 is the classic SC6531-family download (BROM/FDL) port.
 # Union with the doc-observed download PIDs (0x0001/0x0002) to match the
@@ -1036,6 +1098,20 @@ def _fmt_usb_full(d):
         extras.append(f"bcdDev={v>>8}.{v&0xFF:x}")
     if extras:
         lines.append(f"  Detection    : {'  '.join(extras)}")
+    # An unopenable device is a real device, not a missing one: say what
+    # blocks the open so "no access" never reads as "no device".
+    open_error = d.get("open_error")
+    if open_error == "permission-denied":
+        lines.append(
+            "  Access       : permission denied — no udev rule or plugdev"
+            " membership for this user (reinstall the .deb or run"
+            " setup-check, then replug)"
+        )
+    elif open_error == "busy":
+        lines.append(
+            "  Access       : held by another driver (cdc_acm /"
+            " ModemManager) — try `sudo systemctl stop ModemManager`"
+        )
     for i in d.get("interfaces", []):
         eps = i.get("endpoints", [])
         ep_str = " ".join(
@@ -1067,6 +1143,10 @@ def _detect_mode(samsung, mtk_devs=None, adb_devs=None, fastboot=None, edl_devs=
 
     # Generic non-vendor Android (any brand that isn't Samsung/MTK/QCOM/SPD/Apple).
     if other_android:
+        # If ADB is available for this device, prefer ADB label even when the
+        # USB descriptor only exposes MTP (merged Rust rows carry no iface list).
+        if adb_devs:
+            return "ANDROID DEVICE - ADB (debug composite)"
         return _generic_android_mode(other_android[0])
 
     # Check for Samsung Download Mode (Odin mode / HID / download PIDs) FIRST
@@ -1079,7 +1159,7 @@ def _detect_mode(samsung, mtk_devs=None, adb_devs=None, fastboot=None, edl_devs=
 
     for d in samsung:
         pid = d.get("pid")
-        if pid in (0x685D, 0x685C, 0x685B, 0x685F) or any(i.get("class") == 3 for i in d.get("interfaces", [])):
+        if pid in (0x685D, 0x685B, 0x685F) or any(i.get("class") == 3 for i in d.get("interfaces", [])):
             return "DOWNLOAD MODE (Samsung Odin / Download)"
 
     # Spreadtrum feature-phone download/engineering port (1782:4d00 FDL/BROM).
@@ -1146,13 +1226,9 @@ def _detect_mode(samsung, mtk_devs=None, adb_devs=None, fastboot=None, edl_devs=
         if d.get("vid") == 0x05C6 and d.get("pid") == 0x9008:
             return "EDL MODE (Qualcomm Emergency Download)"
 
-    # Check for BROM mode (BootROM)
-    for d in samsung:
-        if d.get("pid") == 0x685C:
-            return "BROM MODE (BootROM - low-level flashing)"
-
-    # Check for MTK MediaTek devices (VID 0x0E8D) - the Samsung MTK (A05/A06)
-    # low-level modes appear as their own USB vendor, not under 04e8.
+    # Check for MTK MediaTek devices (VID 0x0E8D + OEM VIDs) - the Samsung
+    # MTK (A05/A06) low-level modes appear as their own USB vendor, not
+    # under 04e8. There is no Samsung BootROM at 04e8:685c.
     for d in (mtk_devs or []):
         pid = d.get("pid")
         brand = _usb_brand(d)
@@ -1161,11 +1237,12 @@ def _detect_mode(samsung, mtk_devs=None, adb_devs=None, fastboot=None, edl_devs=
         # (e.g. a normal-boot Tecno in PTP/MTP: 0e8d:2008, product string
         # "Android ADB Interface") must fall through to interface-based
         # protocol naming below - the badge names the actual USB protocol.
-        if pid == 0x0003:
+        stage = mtk.pid_stage(pid)
+        if stage == "brom":
             return f"{prefix} BROM (held state)"
-        elif pid in (0x2000, 0x2001):
+        elif stage == "preloader":
             return f"{prefix} PRELOADER (first bootloader stage)"
-        elif pid in (0x0004, 0x1004):
+        elif stage == "da":
             return f"{prefix} DA (flashing active)"
     
     if adb and diag and image:
@@ -1545,17 +1622,101 @@ class SplashScreen(QWidget):
 
 
 # ---------------------------------------------------------------------------
+# Network report helpers (pure — unit-testable without a device)
+# ---------------------------------------------------------------------------
+# LTE level thresholds Android prints in the signal dump when it has none.
+_LTE_LEVEL_THRESHOLDS = (-128, -118, -108, -98)
+# 99 / -1 / 0 / INT_MAX are Android's "unknown" sentinels for signal fields.
+_SIGNAL_UNKNOWN = (99, -1, 0, 2147483647)
+
+
+def _format_signal(raw):
+    """Parse 'mSignalStrength=SignalStrength: ...' into a human summary."""
+    # 'SignalStrength: 99 99 -120 -160 -120 -160 -1 99 -113 -14 115 0 0 ... gsm|lte [-128, -118, -108, -98] [-115, -105, -95, -85]'
+    # LTE RSRP is field 8; 99/-1/0 are unknown sentinels. Level comes from the
+    # bracket thresholds Android prints (default -128/-118/-108/-98).
+    # Return e.g. 'RSRP -113 dBm (level 2/4)'; for GSM-only dumps use
+    # 'RSSI 18/31 (level 4/4)'; return '' when the value is unknown.
+    text = str(raw or "")
+    start = text.find("SignalStrength:")
+    if start < 0:
+        return ""
+    body = text[start + len("SignalStrength:"):]
+    # The bracket threshold lists trail the numeric fields; split them off so
+    # the integer walk below does not trip over '[-128,'.
+    thresholds = []
+    bracket = re.search(r"\[(-?\d+(?:\s*,\s*-?\d+)+)\]", body)
+    if bracket:
+        try:
+            thresholds = [int(part) for part in bracket.group(1).split(",")]
+        except ValueError:
+            thresholds = []
+        body = body[:bracket.start()]
+    fields = []
+    for token in body.split():
+        try:
+            fields.append(int(token))
+        except ValueError:
+            break  # 'gsm|lte' / flag names end the numeric run
+    if len(fields) > 8:
+        rsrp = fields[8]
+        if rsrp not in _SIGNAL_UNKNOWN and rsrp < 0:
+            levels = thresholds if len(thresholds) == 4 else list(_LTE_LEVEL_THRESHOLDS)
+            level = sum(1 for edge in levels if rsrp >= edge)
+            return f"RSRP {rsrp} dBm (level {level}/4)"
+    if fields:
+        # GSM ASU (0-31, 99 = unknown) — the only usable value on 2G-only dumps.
+        rssi = fields[0]
+        if 1 <= rssi <= 31:
+            if rssi >= 12:
+                level = 4
+            elif rssi >= 8:
+                level = 3
+            elif rssi >= 5:
+                level = 2
+            else:
+                level = 1
+            return f"RSSI {rssi}/31 (level {level}/4)"
+    return ""
+
+
+def _data_state_name(value):
+    """mDataConnectionState int → 'disconnected'/'connecting'/'connected'/'suspended'."""
+    try:
+        state = int(str(value).strip())
+    except (TypeError, ValueError):
+        return ""
+    return {
+        0: "disconnected",
+        1: "connecting",
+        2: "connected",
+        3: "suspended",
+    }.get(state, "unknown")
+
+
+def _reg_state(raw, kind):
+    """'mVoiceRegState=0(IN_SERVICE)' → 'IN_SERVICE'; '' when absent."""
+    text = str(raw or "")
+    if not text:
+        return ""
+    field = "mDataRegState" if str(kind or "").lower().startswith("data") else "mVoiceRegState"
+    match = re.search(field + r"\s*=\s*-?\d+\s*\(([^)]*)\)", text)
+    return match.group(1).strip() if match else ""
+
+
+# ---------------------------------------------------------------------------
 # Main window
 # ---------------------------------------------------------------------------
 class FlashPilotWindow(
     SamsungPageMixin,
     QuickPageMixin,
     GeneralPageMixin,
-    FusPageMixin,
+    FirmwareHubPageMixin,
     MtkPageMixin,
     QcPageMixin,
     SpdPageMixin,
     SettingsPageMixin,
+    AiPageMixin,
     FlowRenderMixin,
     QMainWindow,
 ):
@@ -1564,6 +1725,10 @@ class FlashPilotWindow(
         self.setWindowTitle(self.tr("FlashPilot"))
 
         self._cached_model = None
+        # Decorated "Brand · Model" shown in the tiles/scene. Kept separate
+        # from _cached_model, which must stay the RAW getprop value: mixing
+        # them made the raw model look "new" on every 3 s poll (model flap).
+        self._cached_model_display = None
         self._cached_adb_status = None
         self._cached_build = None
         self._cached_android = None
@@ -1686,6 +1851,7 @@ class FlashPilotWindow(
 
         # Separate flags: model refresh and update check must not block each other
         self._model_refresh_in_progress = False
+        self._mtp_refusal_hint_key = None  # last port the MTP-refusal hint fired for
         self._update_in_progress = False
         self._update_check_in_progress = False
         if self.settings.value("auto_update_check", False, type=bool):
@@ -1714,6 +1880,9 @@ class FlashPilotWindow(
 
     def showEvent(self, event):
         super().showEvent(event)
+        if not getattr(self, "_first_show_done", False):
+            self._first_show_done = True
+            QTimer.singleShot(900, self._maybe_show_new_version_window)
         if not self._combo_styled:
             self._combo_styled = True
             self._restyle_combos()
@@ -1797,6 +1966,11 @@ class FlashPilotWindow(
         # F11 — console full-screen (terminal) mode; fully reversible.
         QShortcut(QKeySequence("F11"), self).activated.connect(
             self._toggle_console_maximised)
+        # Ctrl+Shift+A — the floating advisor, from anywhere.
+        QShortcut(QKeySequence("Ctrl+Shift+A"), self).activated.connect(
+            self._ai_toggle_panel)
+        QShortcut(QKeySequence("Ctrl+Shift+M"), self).activated.connect(
+            self._ai_toggle_recording)
 
     # ----------------------------- layout builders -------------------------
     def _build_ui(self):
@@ -1912,9 +2086,13 @@ class FlashPilotWindow(
         self.global_stop_btn.setFixedHeight(32)
         self.global_stop_btn.setMinimumWidth(110)
         tb.addWidget(self.global_stop_btn, 0, Qt.AlignmentFlag.AlignVCenter)
-        # Auto-sync: global STOP is enabled while ANY device has an op running.
+        # Auto-sync: global STOP is enabled for device operations and advisor requests.
         self._global_stop_timer = QTimer(self)
-        self._global_stop_timer.timeout.connect(lambda: self.global_stop_btn.setEnabled(_flows_running() > 0))
+        self._global_stop_timer.timeout.connect(
+            lambda: self.global_stop_btn.setEnabled(
+                _flows_running() > 0 or _advisor_request_active(self)
+            )
+        )
         self._global_stop_timer.start(150)
         # Per-row job-state chips: driven from the JobManager, no second
         # scan. Terminal states hold briefly (their chip shows), then the
@@ -1955,10 +2133,11 @@ class FlashPilotWindow(
             oem_items.append((f"dev_{b['key']}", b.get('icon', '▣'), b['label']))
         oem_items.append(("general", "⚡", self.tr("General")))
         tools = [
-            ("fus", "⬇", "FUS"),
+            ("firmware_hub", "⬇", self.tr("Firmware Hub")),
             ("mtk", "▣", "MTK"),
             ("qc", "◈", "Qualcomm"),
             ("spd", "✦", "SPD"),
+            ("ai", "✧", self.tr("Advisor")),
         ]
         self.oem_bar = OemChipBar(oem_items, tools=tools)
         self.oem_bar.section_selected.connect(self._on_section)
@@ -2097,10 +2276,11 @@ class FlashPilotWindow(
             ("adb", lambda: device_pages.build_adb_hub_page(self)),
             ("fastboot", lambda: device_pages.build_fastboot_hub_page(self)),
             ("easylogin", lambda: device_pages.build_easylogin_hub_page(self)),
-            ("fus", lambda: self._build_fus_page()),
+            ("firmware_hub", lambda: self._build_firmware_hub_page()),
             ("mtk", lambda: self._build_mtk_page()),
             ("qc", lambda: self._build_qc_page()),
             ("spd", lambda: self._build_spd_page()),
+            ("ai", lambda: self._build_ai_page()),
             ("settings", lambda: self._build_settings_page()),
         )
         for key, builder in hub_builders:
@@ -2343,6 +2523,12 @@ class FlashPilotWindow(
     # *content* floor is higher (`_PAGE_MIN_W`) — below it the page scrolls
     # sideways instead of clipping, so the window can stay reasonably narrow.
     _DOCK_MIN_TOP = 228 + 240 + 6   # px — page area minimum width
+    # The DEFAULT split keeps more room for the page than the hard floor
+    # above: the floor is what the user may drag down to, the default is
+    # what the app hands out on its own. Without it a narrow window let the
+    # console take its full default width and squeezed the middle page so
+    # far that the page content ran under the console edge.
+    _DOCK_DEFAULT_TOP = 228 + 560 + 6   # px — page area width kept by default
     _DOCK_DEFAULT_WIDTH = 420    # px — default console width (right dock)
     _DOCK_COLLAPSED_W = 44       # px — thin bar width when collapsed
 
@@ -2754,6 +2940,23 @@ class FlashPilotWindow(
         self._page_scroll.setMinimumWidth(max(1, splitter.sizes()[1]))
 
 
+    def _apply_splitter_sizes(self, dock_sizes, body_sizes):
+        """Restore the splitter proportions after an in-place UI rebuild.
+
+        A rebuilt splitter has no useful width until the first layout pass,
+        so ``setSizes()`` is ignored while its width is zero.  Apply the
+        captured sizes when possible and let the normal default handlers
+        refresh the persisted widths for splitters the user has not moved.
+        """
+        splitter = getattr(self, "_splitter", None)
+        if splitter is not None and splitter.width() > 0 and dock_sizes:
+            splitter.setSizes(list(dock_sizes))
+        body = getattr(self, "_body_splitter", None)
+        if body is not None and body.width() > 0 and body_sizes:
+            body.setSizes(list(body_sizes))
+        self._apply_default_dock_split()
+        self._apply_default_body_split()
+
     def _on_body_splitter_moved(self, *_args):
         """Remember the user's device-panel width (persisted via QSettings)."""
         try:
@@ -2779,14 +2982,19 @@ class FlashPilotWindow(
         self._apply_default_body_split()
 
     def _desired_dock_console_width(self, total):
-        """Console width for `total` px: persisted width if sane, else default."""
+        """Console width for `total` px: persisted width if sane, else default.
+
+        The console never grows past what is left over for the page area's
+        default width (`_DOCK_DEFAULT_TOP`), so the middle panel keeps room
+        for its content instead of being squeezed under the console edge.
+        """
         if getattr(self, "_console_maximised", False):
             return total
         try:
             w = int(getattr(self, "_console_dock_width", None) or 0)
         except (TypeError, ValueError):
             w = 0
-        room = max(self._DOCK_MIN_CONSOLE, total - self._DOCK_MIN_TOP)
+        room = max(self._DOCK_MIN_CONSOLE, total - self._DOCK_DEFAULT_TOP)
         if w > 0:
             return max(self._DOCK_MIN_CONSOLE, min(w, room))
         return max(self._DOCK_MIN_CONSOLE,
@@ -3365,16 +3573,17 @@ class FlashPilotWindow(
             pass
 
     def _apply_tool_relevance(self):
-        """Tool-chip pattern: grey the MTK/Qualcomm/SPD/FUS tool chips that the
-        current brand's models cannot use. Samsung tools (FUS) light for
-        Samsung; chip tools light when ANY of the brand's model engines
-        matches or the connected phone exposes that transport. Never
-        removes a chip — greyed chips show a why tooltip."""
+        """Tool-chip pattern: grey the MTK/Qualcomm/SPD/Firmware Hub tool chips that the
+        current brand's models cannot use. The Firmware Hub lights for every
+        brand its providers cover (Samsung, Tecno/Infinix/itel, Oppo/Realme/
+        OnePlus, Xiaomi/Redmi, Motorola, Apple); chip tools light when ANY of
+        the brand's model engines matches or the connected phone exposes that
+        transport. Never removes a chip — greyed chips show a why tooltip."""
         try:
             section = getattr(self, "_current_section", "samsung")
             brand_key = section.removeprefix("dev_")
-            if brand_key not in ("samsung", "mtk", "qc", "spd", "fus",
-                                 "general", "settings", "adb", "fastboot"):
+            if brand_key not in ("samsung", "mtk", "qc", "spd", "firmware_hub",
+                                 "general", "settings", "adb", "fastboot", "ai"):
                 engines = set()
                 for b in device_pages.BRAND_BY_KEY.get(brand_key, {}).get("models", []):
                     e = (b.get("engine") or "").lower()
@@ -3391,16 +3600,34 @@ class FlashPilotWindow(
                 live_eng.add("spd")
             if "EDL" in live:
                 live_eng.add("qcom")
+            # Firmware Hub providers cover these brands; the live-transport
+            # dimension additionally lights it when a phone using one of the
+            # covered chip transports (or an Apple device) is connected.
+            fw_hub_brands = frozenset((
+                "samsung", "tecno", "infinix", "itel", "oppo", "realme",
+                "oneplus", "xiaomi", "motorola", "apple",
+            ))
+            fw_hub_engines = {"mtk", "spd", "qcom"}
+            if any((r.get("mode") or "").lower() == "apple"
+                   for r in device_pages.connected_rows()):
+                fw_hub_engines.add("apple")
             relevance = {
-                "fus": ("samsung", {"odin"}),
+                "firmware_hub": ("firmware_hub", fw_hub_engines),
                 "mtk": ("mtk", {"mtk"}),
                 "qc": ("qc", {"qcom"}),
                 "spd": ("spd", {"spd"}),
             }
             for key, (tool_section, tool_engines) in relevance.items():
-                ok = (engines is None
-                      or bool(engines & tool_engines)
-                      or bool(live_eng & tool_engines))
+                if key == "firmware_hub":
+                    # Brand-list gating (NOT engine matching): an engine check
+                    # would also light the hub for uncovered brands like vivo.
+                    ok = (engines is None
+                          or brand_key in fw_hub_brands
+                          or bool(live_eng & tool_engines))
+                else:
+                    ok = (engines is None
+                          or bool(engines & tool_engines)
+                          or bool(live_eng & tool_engines))
                 brand = brand_key.title() if brand_key else self.tr("This brand")
                 why = ("" if ok else self.tr(
                     "{brand} models don't use this tool (connect a matching phone to enable)"
@@ -3531,6 +3758,13 @@ class FlashPilotWindow(
             pass
         if hasattr(self, "oem_bar"):
             self.oem_bar.select(key)
+        if key == "ai":
+            # The floating panel may have added turns while the page was hidden.
+            try:
+                self._ai_render_history()
+                self._ai_refresh_status()
+            except Exception:
+                pass
         self.set_status(f"Section: {key.upper()}")
         # Phase-1 device-first: the newly shown page gets the dimming pass,
         # and the tool chips re-grey for the brand now on screen.
@@ -3604,7 +3838,7 @@ class FlashPilotWindow(
             "Continue?",
             confirm_label=self.tr("Remove FRP"),
             on_confirm=lambda k=key, d=da_dir: self._mtk_run(
-                ["mtk-frp-brom", "auto", d], timeout=1800, device_key=k),
+                ["mtk-frp-brom", "auto", d, "--i-understand"], timeout=1800, device_key=k),
             chip="frp",
         )
 
@@ -3662,6 +3896,48 @@ class FlashPilotWindow(
             chip="wipe" if wipe else "lock",
         )
 
+    def _mtk_brom_factory_reset(self):
+        """BROM factory reset for MTK devices (all MTK families).
+
+        Wipes userdata (factory-reset grade) over BROM via the bundled
+        MediaTek DA — the MTK-side analog of the SPD BROM factory reset.
+        The BROM wipe rides the per-SoC engine dispatch (kamakiri2 / bypass
+        paths), covering MTK5-class and MTK6 / recent-v6 hardware, not just
+        the Samsung MTK (A05/A06) family.
+        """
+        da_dir = self._mtk_board_da("Factory Reset", "Factory Reset")
+        if not da_dir:
+            return
+        key = self._mtk_board_key()
+        self.log_line("[step] MTK BROM factory reset: wiping userdata via bundled DA")
+        self._confirm_overlay(
+            self.tr("BROM Factory Reset (MTK)"),
+            self.tr("Factory reset over BROM: userdata (apps, photos, accounts) is "
+                   "erased via the bundled MediaTek DA.\n\n"
+                   "ALL USER DATA WILL BE LOST. Continue?"),
+            confirm_label=self.tr("Factory Reset"),
+            on_confirm=lambda k=key, d=da_dir: self._mtk_run(
+                ["mtk-screen-lock", "auto", d, "--wipe-userdata"], timeout=1800, device_key=k),
+            chip="wipe",
+        )
+
+    def _mtk_brom_reset(self):
+        """BROM-level reset (handshake reset) for MTK devices: send the BROM
+        USB reset so the BootROM/preloader re-handshakes cleanly. Companion
+        to the BROM factory reset / wipe — clears stuck preloader states."""
+        key = self._mtk_board_key()
+        self.log_line("[step] MTK BROM reset: sending BROM reset via selected device")
+        self._confirm_overlay(
+            self.tr("BROM Reset (MTK)"),
+            self.tr("Send a BROM-level USB reset (handshake reset) for the selected\n"
+                   "MediaTek device. The BootROM/preloader will re-enter on next\n"
+                   "handshake. Continue?"),
+            confirm_label=self.tr("Reset"),
+            on_confirm=lambda k=key: self._mtk_run(
+                ["mtk-reset", self._bus_addr_for_key(k)], timeout=30, device_key=k),
+            chip="mtk",
+        )
+
     def _mtk_board_backup(self, label):
         """Back up the device GPT over BROM to a user-picked folder."""
         da_dir = self._mtk_board_da(label, "Backup")
@@ -3706,11 +3982,15 @@ class FlashPilotWindow(
         fmt_data = box.addButton(
             self.tr("Format all + wipe data"), QMessageBox.ButtonRole.DestructiveRole)
         flash_only = box.addButton(self.tr("Flash only"), QMessageBox.ButtonRole.AcceptRole)
+        check_only = box.addButton(
+            self.tr("Check folder only (no write)"), QMessageBox.ButtonRole.ActionRole)
         cancel = box.addButton(QMessageBox.StandardButton.Cancel)
         box.exec()
         clicked = box.clickedButton()
         if clicked is None or clicked is cancel:
             return ""
+        if clicked is check_only:
+            return "check"
         if clicked is fmt_data:
             return "format_data"
         if clicked is fmt_all:
@@ -3738,21 +4018,41 @@ class FlashPilotWindow(
         elif mode == "format":
             mode_flags = ["--format-all"]
             mode_label = "Format All + download"
+        elif mode == "check":
+            mode_flags = ["--dry-run"]
+            mode_label = "Check only (dry run)"
         else:
             mode_flags = []
             mode_label = "Flash only"
+        if mode == "check":
+            body = (
+                f"Mode: {mode_label}\nFolder:\n{folder}\n\n"
+                "Every image is resolved against the device GPT/scatter,\n"
+                "normalized (sparse/LZ4) and checked for fit. Nothing is\n"
+                "written to flash.\n\nContinue?"
+            )
+            title = self.tr("{label} · Check Firmware").format(label=label)
+            confirm = self.tr("Check Firmware")
+            chip = "info"
+        else:
+            body = (
+                f"Mode: {mode_label}\nFolder:\n{folder}\n\n"
+                "mtk-flash-auto matches images to partitions from the device\n"
+                "GPT/scatter and OVERWRITES those partitions. A wrong folder,\n"
+                "a mismatched model or an interrupted cable can leave the\n"
+                "phone unbootable.\n\nContinue?"
+            )
+            title = self.tr("{label} · Flash Firmware").format(label=label)
+            confirm = self.tr("Flash Firmware")
+            chip = "flash"
         self._confirm_overlay(
-            self.tr("{label} · Flash Firmware").format(label=label),
-            f"Mode: {mode_label}\nFolder:\n{folder}\n\n"
-            "mtk-flash-auto matches images to partitions from the device\n"
-            "GPT/scatter and OVERWRITES those partitions. A wrong folder,\n"
-            "a mismatched model or an interrupted cable can leave the\n"
-            "phone unbootable.\n\nContinue?",
-            confirm_label=self.tr("Flash Firmware"),
+            title,
+            body,
+            confirm_label=confirm,
             on_confirm=lambda f=folder, k=key, mf=list(mode_flags): self._mtk_run(
                 ["mtk-flash-auto", "auto", f, "--da", "auto", *mf],
                 timeout=3600, device_key=k),
-            chip="flash",
+            chip=chip,
         )
 
     def start_model_action(self, act, brand_label, meta, feature=None):
@@ -3855,11 +4155,11 @@ class FlashPilotWindow(
             # banner reads sensibly. The flow name itself is the source of truth.
             job_mode = {
                 "tecno_frp_adb":         ("Remove FRP",          "ADB"),
-                "tecno_frp_brom":        ("Remove FRP",          "Samsung BROM" if engine == "spd" else "MTK BROM"),
+                "tecno_frp_brom":        ("Remove FRP",          "SPD" if engine == "spd" else "MTK BROM"),
                 "tecno_screen_lock_adb": ("Remove Screen Lock",  "ADB"),
-                "tecno_screen_lock_brom":("Remove Screen Lock",  "Samsung BROM" if engine == "spd" else "MTK BROM"),
+                "tecno_screen_lock_brom":("Remove Screen Lock",  "SPD" if engine == "spd" else "MTK BROM"),
                 "tecno_mdm_adb":         ("Remove MDM",          "ADB"),
-                "tecno_mdm_brom":        ("Remove MDM",          "Samsung BROM" if engine == "spd" else "MTK BROM"),
+                "tecno_mdm_brom":        ("Remove MDM",          "SPD" if engine == "spd" else "MTK BROM"),
                 "tecno_device_info":     ("Read Device Info",     "ADB"),
                 "tecno_enable_adb":      ("Remove FRP",          "MTP"),
                 "moto_frp_adb":          ("Remove FRP",          "ADB"),
@@ -3868,9 +4168,9 @@ class FlashPilotWindow(
                 "moto_fb_factory_adb":   ("Remove FRP",          "FASTBOOT"),
                 "fastboot_unlock":       ("Unlock Bootloader",   "FASTBOOT"),
                 "fastboot_lock":         ("Lock Bootloader",     "FASTBOOT"),
-                "frp_fake_login":        ("Remove FRP",          "ADB"),
-                "frp_fake_login_testdpc": ("Remove FRP",        "ADB"),
-                "frp_fake_login_adp":     ("Remove FRP",        "ADB"),
+                "frp_easy_login":        ("Remove FRP",          "ADB"),
+                "frp_easy_login_testdpc": ("Remove FRP",        "ADB"),
+                "frp_easy_login_adp":     ("Remove FRP",        "ADB"),
                 "pac_extract":           ("Flash Firmware",      "SPD"),
                 "pac_pack":              ("Flash Firmware",      "SPD"),
                 "ofp_extract":           ("Flash Firmware",      "SPD"),
@@ -4011,7 +4311,7 @@ class FlashPilotWindow(
                     self._toasts.show_info(
                         self.tr("{label} · Enable ADB").format(label=label),
                         self.tr("Moto FRP-locked has no ADB: use the MDM ▸ Generate QR "
-                                "fake-login (enrolls a device owner that enables ADB), "
+                                "easy-login (enrolls a device owner that enables ADB), "
                                 "the factory-bootmode cycle (FRP REMOVE → factory-mode), "
                                 "or on-phone wizard escapes. No Samsung *#0*#/AT."))
                     return
@@ -4032,7 +4332,7 @@ class FlashPilotWindow(
                     self.log_line("[device] " + self.tr("{label}: Moto G6 FRP — no ADB, use browser/fastboot").format(label=label))
                     self._toasts.show_info(
                         f"{label} · FRP",
-                        self.tr("No ADB: MDM ▸ Generate QR (fake-login enables ADB), "
+                        self.tr("No ADB: MDM ▸ Generate QR (easy-login enables ADB), "
                                 "FRP REMOVE → factory-mode cycle, or on-phone wizard "
                                 "escapes (Browser → Settings → remove account)."))
                     return
@@ -4397,6 +4697,7 @@ class FlashPilotWindow(
                 lines.append(f"Block access: {'yes (root-level I/O possible)' if can_dd else 'no (SELinux blocks shell)'}")
 
                 # FRP state markers
+                in_oobe = False
                 try:
                     prov = sh("settings get global device_provisioned")
                     setup = sh("settings get secure user_setup_complete")
@@ -4404,6 +4705,13 @@ class FlashPilotWindow(
                     lines.append(f"OOBE   : {'STILL IN SETUP WIZARD (FRP likely active)' if in_oobe else 'completed'}")
                 except Exception as e:
                     lines.append(f"OOBE   : unknown ({e})")
+
+                # One UI 6.1+ hardening silently blocks ADB installs/commands
+                # on locked devices — name the workaround whenever the triage
+                # found an enforced lock or an active FRP marker.
+                if enforced or in_oobe:
+                    lines.append(self.tr(
+                        "One UI 6.1+ 'Auto Blocker' can block ADB installs/commands — disable it in Settings ▸ Security and privacy ▸ Auto Blocker if actions fail."))
 
                 lines.append("")
                 if not enforced:
@@ -4448,16 +4756,47 @@ class FlashPilotWindow(
 
         threading.Thread(target=work, daemon=True).start()
 
+    @staticmethod
+    def _pit_map_text(parsed):
+        """Render the PIT storage map from the Rust `pit-parse` JSON.
+
+        Display formatting only - every value comes from the Rust parser.
+        """
+        entries = (parsed or {}).get("entries") or []
+        if not entries:
+            return "map: (no entries)"
+        lines = ["map:", f"  {'name':<22} {'blocks':>10}  {'size':>12}"]
+        for e in entries:
+            name = str(e.get("name") or e.get("flash_filename") or "?")
+            blocks = e.get("block_count")
+            size = e.get("file_size")
+            try:
+                blocks_s = f"{int(blocks):,}" if blocks is not None else "-"
+            except (TypeError, ValueError):
+                blocks_s = str(blocks)
+            try:
+                size_s = f"{int(size):,}" if size is not None else "-"
+            except (TypeError, ValueError):
+                size_s = str(size)
+            lines.append(f"  {name:<22} {blocks_s:>10}  {size_s:>12}")
+        return "\n".join(lines)
+
     def _pit_fetch_clicked(self):
         if getattr(self, "_pit_fetching", False):
             return
-        d = mtp.find_samsung()
-        in_dl = core._download_mode_device()
-        if not in_dl and not (d and d.get("pid") == 0x685d
-                              and not mtp.is_adb_composite(d)):
+        # Device selection is Rust's job (Samsung VID + Odin PID + no ADB
+        # interface); the GUI only reacts to the answer.
+        try:
+            d = bridge.download_mode_device()
+        except Exception as e:
+            d = None
+            self.log_line(f"[pit-fetch] device scan failed: {e}")
+        if not d:
             self._toasts.show_warn(
-                "PIT fetch", "Put the phone in Download mode first "
-                "(Vol Down + Power, then Vol Up)."
+                self.tr("PIT fetch"),
+                self.tr("No Samsung phone in Download mode found. "
+                        "Put the phone in Download mode first "
+                        "(Vol Down + Power, then Vol Up)."),
             )
             return
         self._pit_fetching = True
@@ -4466,18 +4805,29 @@ class FlashPilotWindow(
         target = f"04e8:{d['pid']:04x}@{d['bus']}:{d['address']}"
 
         def work():
+            import tempfile
+
+            path = os.path.join(tempfile.gettempdir(), "flashpilot_pit.bin")
             try:
-                contract = core.pit_contract(target=target, log=None)
-                health = contract["health"]
-                raw = contract["raw"]
-                text_lines = [f"target: {target}"
-                              + ("  (cached)" if contract["from_cache"] else ""),
-                              health["summary"], ""]
+                # Detach cdc_acm so the Odin bulk endpoints can be claimed.
+                try:
+                    bridge.usb_detach_kernel(target, timeout=15)
+                except Exception:
+                    pass
+                try:
+                    bridge.odin_pit(target, outfile=path)
+                except Exception:
+                    # Samsung MTK phones answer the ODIN probe with raw PIT
+                    # bytes instead of the LOKE handshake.
+                    bridge.odin_pit_mtk(target, outfile=path)
+                health = bridge.pit_health(path)
+                parsed = bridge.pit_parse(path)
+                text_lines = [f"target: {target}", health["summary"], ""]
                 for f in health["findings"]:
                     mark = {"fail": "FAIL", "warn": "warn", "info": "info"}[f["severity"]]
                     text_lines.append(f"[{mark}] {f['message']}")
                 text_lines.append("")
-                text_lines.append(pit.pit_map(raw))
+                text_lines.append(self._pit_map_text(parsed))
                 text, verdict = "\n".join(text_lines), health["verdict"]
                 stats = health["stats"]
             except Exception as e:
@@ -4499,8 +4849,23 @@ class FlashPilotWindow(
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _fus_detect_device(self):
-        self.fus_status_lbl.setText(self.tr("Scanning connected Samsung device (ADB or Download mode)..."))
+    def _firmware_hub_detect_device(self):
+        """Detect a connected device for the selected Firmware Hub brand.
+
+        Samsung keeps its ADB + Download-mode path; the other Android brands
+        read the generic build props over ADB; Apple reads usbmuxd/lockdown
+        (ProductType == the ipsw.me identifier)."""
+        provider = self._firmware_hub_provider()
+        if provider == "apple":
+            self._firmware_hub_detect_apple()
+            return
+        if provider == "samsung":
+            self._firmware_hub_detect_samsung()
+            return
+        self._firmware_hub_detect_android()
+
+    def _firmware_hub_detect_samsung(self):
+        self.firmware_hub_status_lbl.setText(self.tr("Scanning connected Samsung device (ADB or Download mode)..."))
         def work():
             try:
                 try:
@@ -4508,21 +4873,35 @@ class FlashPilotWindow(
                 except Exception:
                     devs = []
                 if devs:
-                    model, csc = self._fus_detect_via_adb()
+                    model, csc = self._firmware_hub_detect_via_adb()
                     def ok_adb():
-                        self.fus_model_input.setText(model)
-                        self.fus_region_input.setText(csc)
-                        self.fus_status_lbl.setText(self.tr("Detected connected device: {model} ({csc})")
-                                                    .format(model=model, csc=csc))
-                        self.show_toast(self.tr("Detected {model} [{csc}]").format(model=model, csc=csc), "success")
-                        self._fus_check_version()
+                        self.firmware_hub_model_input.setText(model)
+                        self._firmware_hub_remember("model", model)
+                        if csc:
+                            self.firmware_hub_region_input.setText(csc)
+                            self._firmware_hub_remember("region", csc)
+                            self.firmware_hub_status_lbl.setText(
+                                self.tr("Detected connected device: {model} ({csc})")
+                                .format(model=model, csc=csc))
+                            self.show_toast(
+                                self.tr("Detected {model} [{csc}]")
+                                .format(model=model, csc=csc), "success")
+                        else:
+                            self.firmware_hub_status_lbl.setText(
+                                self.tr("Detected connected device: {model} "
+                                        "(region unreadable - verify it)")
+                                .format(model=model))
+                            self.show_toast(
+                                self.tr("Detected {model}").format(model=model),
+                                "success")
+                        self._firmware_hub_check_version()
                     self._ui.ui.emit(ok_adb)
                     return
                 # No ADB: fall back to download (Odin) mode.
                 def _dlog(msg):
                     try:
                         if hasattr(self, "_ui") and self._ui:
-                            self._ui.line.emit(f"[fus-detect] {msg}")
+                            self._ui.line.emit(f"[firmware_hub-detect] {msg}")
                     except Exception:
                         pass
                 # Zero-USB fast path: the background monitor may already have
@@ -4536,10 +4915,13 @@ class FlashPilotWindow(
                     model = cached.upper()
                 else:
                     _dlog(self.tr("no ADB device - trying download (Odin) mode ..."))
-                    model = self._fus_detect_via_download_mode(log=_dlog)
+                    model = self._firmware_hub_detect_via_download_mode(log=_dlog)
                 def ok_dl():
-                    region = self.fus_region_input.text().strip() or "EUX"
-                    self.fus_model_input.setText(model)
+                    self.firmware_hub_model_input.setText(model)
+                    self._firmware_hub_remember("model", model)
+                    region = self.firmware_hub_region_input.text().strip()
+                    if region:
+                        self._firmware_hub_remember("region", region)
                     try:
                         if model and model != getattr(self, "_cached_model", None):
                             self._cached_model = model
@@ -4547,29 +4929,30 @@ class FlashPilotWindow(
                             self.info["Device Model"].set(model)
                     except Exception:
                         pass
-                    self.fus_status_lbl.setText(
+                    self.firmware_hub_status_lbl.setText(
                         self.tr("Detected download-mode phone: {model} "
-                                "(CSC unreadable in download mode - verify region [{region}], then Check Version)")
-                        .format(model=model, region=region)
+                                "(CSC unreadable in download mode - verify the "
+                                "region, then Check Version)")
+                        .format(model=model)
                     )
                     self.show_toast(self.tr("Detected {model} (download mode)").format(model=model), "success")
-                    self._fus_check_version()
+                    self._firmware_hub_check_version()
                 self._ui.ui.emit(ok_dl)
             except Exception as e:
                 err = str(e)
                 def fail():
-                    self.fus_status_lbl.setText(self.tr("Detection failed: {err}").format(err=err))
+                    self.firmware_hub_status_lbl.setText(self.tr("Detection failed: {err}").format(err=err))
                     self.show_toast(self.tr("Device detection failed: {err}").format(err=err), "error")
                 self._ui.ui.emit(fail)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _fus_detect_via_adb(self):
+    def _firmware_hub_detect_via_adb(self):
         """Return (model, csc) from an ADB-connected phone. Raises on failure.
 
         Pinned to the displayed device when it is ADB-authorized (a model/CSC
         read from the wrong phone offers the wrong firmware for download).
-        Explicit FUS Detect context: default rescue applies.
+        Explicit Firmware Hub Detect context: default rescue applies.
         """
         serial = None
         try:
@@ -4588,12 +4971,13 @@ class FlashPilotWindow(
         if not csc:
             csc = bridge.adb_shell("getprop ro.csc.sales_code", timeout=5, serial=serial, rescue=False).strip()
         if not model:
-            model = "SM-S918B"
-        if not csc:
-            csc = "EUX"
+            raise RuntimeError(
+                self.tr("Could not read the model over ADB. Make sure USB "
+                        "debugging is authorised, or enter the SM- model manually.")
+            )
         return model, csc
 
-    def _fus_detect_via_download_mode(self, log=None):
+    def _firmware_hub_detect_via_download_mode(self, log=None):
         """Read the SM- model from a phone in Odin download mode.
 
         Returns the model string (e.g. 'SM-A145M'). CSC/region cannot be
@@ -4609,7 +4993,7 @@ class FlashPilotWindow(
             except Exception:
                 pass
         _log(self.tr("scanning USB for Samsung download-mode phone ..."))
-        d = core._download_mode_device()
+        d = bridge.download_mode_device()
         if not d:
             raise RuntimeError(
                 self.tr("No ADB device authorized/connected and no Samsung phone in "
@@ -4659,121 +5043,571 @@ class FlashPilotWindow(
                         "Type the SM- model manually.")
                 .format(model=model)
             )
-        # FUS wants the marketing model (SM-A145M). The Odin probe sometimes
+        # Firmware Hub wants the marketing model (SM-A145M). The Odin probe sometimes
         # returns a bare code (A145M); restore the SM- prefix in that case.
         if not model.startswith(("SM-", "GT-", "SC-")) and re.match(r"^[A-Z]\d", model):
             model = "SM-" + model
         return model.upper()
 
-    def _fus_set_details(self, details):
-        """Fill the SamFW-style firmware card. Runs on the GUI thread."""
+    def _firmware_hub_detect_android(self):
+        """Generic Android detect: read the build props over ADB once and map
+        them onto the selected brand's fields (best effort — the user
+        verifies anything the props cannot answer)."""
+        self.firmware_hub_status_lbl.setText(
+            self.tr("Scanning connected device over ADB..."))
+        def work():
+            try:
+                try:
+                    devs = bridge.adb_devices()
+                except Exception:
+                    devs = []
+                if not devs:
+                    raise RuntimeError(self.tr(
+                        "No ADB device authorized/connected. Connect the phone with USB "
+                        "debugging enabled, or enter the model manually."))
+                props = self._firmware_hub_props()
+                def ok():
+                    filled = self._firmware_hub_apply_detected(props)
+                    label = (props.get("ro.product.model")
+                             or props.get("ro.product.name")
+                             or props.get("ro.product.device") or "").strip()
+                    self.firmware_hub_status_lbl.setText(
+                        self.tr("Detected connected device: {model} ({filled} fields filled)")
+                        .format(model=label or "?", filled=filled))
+                    self.show_toast(
+                        self.tr("Detected {model}").format(model=label or "device"), "success")
+                    self._firmware_hub_check_version()
+                self._ui.ui.emit(ok)
+            except Exception as e:
+                err = str(e)
+                def fail():
+                    self.firmware_hub_status_lbl.setText(
+                        self.tr("Detection failed: {err}").format(err=err))
+                    self.show_toast(
+                        self.tr("Device detection failed: {err}").format(err=err), "error")
+                self._ui.ui.emit(fail)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _firmware_hub_props(self):
+        """One `adb shell getprop` dump parsed into a dict (one round-trip)."""
+        out = bridge.adb_shell("getprop", timeout=6, rescue=False)
+        props = {}
+        for m in re.finditer(r"^\[([^\]]+)\]:\s*\[(.*)\]$", out or "", re.M):
+            props[m.group(1)] = m.group(2)
+        return props
+
+    def _firmware_hub_apply_detected(self, props):
+        """Fill the selected brand's fields from ADB props. Returns how many
+        fields were filled (runs on the GUI thread)."""
+        provider = self._firmware_hub_provider()
+        filled = 0
+
+        def _set(widget, key, value):
+            nonlocal filled
+            value = (value or "").strip()
+            if value:
+                widget.setText(value)
+                self._firmware_hub_remember(key, value)
+                filled += 1
+
+        if provider == "transsion":
+            # fingerprint = {oem}/{product_base}-{region}/... — the name
+            # carries both: "KL7-OP" -> base KL7, region OP.
+            name = (props.get("ro.product.name") or "").strip()
+            base = name.split("-")[0] if name else ""
+            region = name.split("-", 1)[1] if "-" in name else ""
+            oem = (props.get("ro.product.manufacturer") or "").strip().title()
+            idx = self.firmware_hub_oem_combo.findText(oem)
+            if idx >= 0:
+                self.firmware_hub_oem_combo.setCurrentIndex(idx)
+                self._firmware_hub_remember("ts_oem", oem)
+                filled += 1
+            _set(self.firmware_hub_product_base_input, "ts_product_base", base)
+            _set(self.firmware_hub_ts_region_input, "ts_region", region)
+            _set(self.firmware_hub_ts_incremental_input, "ts_incremental",
+                 props.get("ro.build.version.incremental"))
+            _set(self.firmware_hub_ts_android_input, "ts_android",
+                 props.get("ro.build.version.release"))
+        elif provider == "oplus":
+            # model = ro.product.name (RMX…/CPH…/ONEPLUS…), otaVersion =
+            # ro.build.version.ota, rui = major of ro.build.version.realmeui.
+            _set(self.firmware_hub_oplus_model_input, "oplus_model",
+                 props.get("ro.product.name") or props.get("ro.product.device"))
+            _set(self.firmware_hub_oplus_ota_input, "oplus_ota",
+                 props.get("ro.build.version.ota"))
+            rui = (props.get("ro.build.version.realmeui") or "").strip()
+            if rui and rui[0].isdigit():
+                idx = self.firmware_hub_rui_combo.findData(int(rui[0]))
+                if idx >= 0:
+                    self.firmware_hub_rui_combo.setCurrentIndex(idx)
+                    self._firmware_hub_remember("oplus_rui", str(rui[0]))
+                    filled += 1
+        elif provider == "xiaomi":
+            _set(self.firmware_hub_codename_input, "mi_codename",
+                 props.get("ro.product.device") or props.get("ro.product.name"))
+        elif provider == "motorola":
+            _set(self.firmware_hub_moto_model_input, "moto_model",
+                 props.get("ro.product.name") or props.get("ro.product.device"))
+        return filled
+
+    def _firmware_hub_detect_apple(self):
+        """Apple detect: ProductType straight from usbmuxd/lockdown — it is
+        exactly the ipsw.me device identifier."""
+        self.firmware_hub_status_lbl.setText(
+            self.tr("Looking for a connected Apple device (usbmuxd)..."))
+        def work():
+            try:
+                info = device_info.apple_lockdown_info() or {}
+                identifier = (info.get("ProductType") or "").strip()
+                if not identifier:
+                    raise RuntimeError(self.tr(
+                        "No Apple device found over usbmuxd. Connect the iPhone/iPad (trust "
+                        "this computer) or enter the identifier manually (e.g. iPhone15,2)."))
+                version = (info.get("ProductVersion") or "").strip()
+                def ok():
+                    self.firmware_hub_identifier_input.setText(identifier)
+                    self._firmware_hub_remember("apple_identifier", identifier)
+                    self.firmware_hub_status_lbl.setText(
+                        self.tr("Detected Apple device: {identifier} ({version})")
+                        .format(identifier=identifier, version=version or "version unknown"))
+                    self.show_toast(
+                        self.tr("Detected {identifier}").format(identifier=identifier), "success")
+                    self._firmware_hub_check_version()
+                self._ui.ui.emit(ok)
+            except Exception as e:
+                err = str(e)
+                def fail():
+                    self.firmware_hub_status_lbl.setText(
+                        self.tr("Detection failed: {err}").format(err=err))
+                    self.show_toast(
+                        self.tr("Device detection failed: {err}").format(err=err), "error")
+                self._ui.ui.emit(fail)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _firmware_hub_current_brand(self):
+        """The selected chip key (samsung/tecno/itel/infinix/oppo/redmi/
+        motorola/apple); samsung when nothing was selected yet."""
+        return getattr(self, "firmware_hub_brand", "samsung") or "samsung"
+
+    def _firmware_hub_provider(self):
+        """Provider brand for the bridge commands (aliases resolved)."""
+        try:
+            return firmware_hub.provider_brand(self._firmware_hub_current_brand())
+        except firmware_hub.FusError:
+            return "samsung"
+
+    def _firmware_hub_brand_fields(self):
+        """The selected brand's field bag for fw_check/fw_details/fw_download."""
+        provider = self._firmware_hub_provider()
+        def _txt(widget):
+            try:
+                return widget.text().strip()
+            except Exception:
+                return ""
+        def _data(widget):
+            try:
+                return widget.currentData()
+            except Exception:
+                return None
+        if provider == "samsung":
+            return {
+                "model": _txt(self.firmware_hub_model_input),
+                "region": _txt(self.firmware_hub_region_input),
+                "version": _txt(self.firmware_hub_version_input),
+            }
+        if provider == "transsion":
+            return {
+                "oem": _data(self.firmware_hub_oem_combo)
+                or _txt(self.firmware_hub_oem_combo),
+                "product_base": _txt(self.firmware_hub_product_base_input),
+                "region": _txt(self.firmware_hub_ts_region_input),
+                "incremental": _txt(self.firmware_hub_ts_incremental_input),
+                "android": _txt(self.firmware_hub_ts_android_input),
+            }
+        if provider == "oplus":
+            return {
+                "model": _txt(self.firmware_hub_oplus_model_input),
+                "ota_version": _txt(self.firmware_hub_oplus_ota_input),
+                "rui": _data(self.firmware_hub_rui_combo),
+                "region": _data(self.firmware_hub_oplus_region_combo),
+            }
+        if provider == "xiaomi":
+            return {
+                "codename": _txt(self.firmware_hub_codename_input),
+                "kind": _data(self.firmware_hub_kind_combo),
+                "region": _data(self.firmware_hub_mi_region_combo),
+                "branch": _data(self.firmware_hub_mi_branch_combo) or "stable",
+                "phone_id": _txt(self.firmware_hub_mi_phone_id_input),
+                "phone_name": _txt(self.firmware_hub_mi_phone_name_input),
+            }
+        if provider == "motorola":
+            fields = {
+                "model": _txt(self.firmware_hub_moto_model_input),
+                "carrier": _txt(self.firmware_hub_moto_carrier_input) or "retla",
+            }
+            ident = _txt(self.firmware_hub_moto_id_input)
+            kind = _data(self.firmware_hub_moto_id_kind_combo) or "imei"
+            if ident:
+                fields["imei" if kind == "imei" else "serial"] = ident
+            return fields
+        if provider == "apple":
+            signing = _data(self.firmware_hub_apple_signing_combo) or "all"
+            fields = {"identifier": _txt(self.firmware_hub_identifier_input)}
+            if signing == "signed":
+                fields["signed_only"] = True
+            elif signing == "unsigned":
+                fields["unsigned_only"] = True
+            return fields
+        return {}
+
+    def _firmware_hub_missing_fields(self, fields):
+        """Human list of still-missing required fields ('', i18n'd), or ''."""
+        provider = self._firmware_hub_provider()
+        labels = {
+            "samsung": (("model", "Device Model"), ("region", "Region")),
+            "transsion": (("oem", "OEM"), ("product_base", "Product Base")),
+            "oplus": (("model", "Device Model"), ("ota_version", "OTA Version")),
+            "xiaomi": (("codename", "Codename"),),
+            "apple": (("identifier", "Device Identifier"),),
+        }.get(provider)
+        if provider == "motorola":
+            if not fields.get("model"):
+                return "Device Model"
+            if not fields.get("imei") and not fields.get("serial"):
+                return "IMEI or Serial"
+            # A token from the ambient env also satisfies the bridge.
+            if not (firmware_hub.get_moto_token()
+                    or os.environ.get("FLASHPILOT_MOTO_TOKEN")):
+                return "Account Token"
+            return ""
+        missing = [label for key, label in (labels or ()) if not fields.get(key)]
+        return ", ".join(missing)
+
+    def _firmware_hub_out_file(self, provider, fields):
+        """Destination file path for a generic-provider download."""
+        details = getattr(self, "_firmware_hub_details", None) or {}
+        filename = (details.get("filename") or "").strip()
+        if not filename:
+            stem = (fields.get("model") or fields.get("codename")
+                    or fields.get("identifier") or provider)
+            stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._") or provider
+            filename = f"{provider}_{stem}.zip"
+        out_dir = os.path.expanduser(
+            self.firmware_hub_out_input.text().strip()
+            or os.path.join(os.path.expanduser("~/Downloads"), "SamsungFirmware"))
+        os.makedirs(out_dir, exist_ok=True)
+        return os.path.join(out_dir, os.path.basename(filename))
+
+    def _firmware_hub_remember(self, key, value):
+        settings = getattr(self, "settings", None)
+        if settings is None:
+            return
+        try:
+            settings.setValue(f"firmware_hub/{key}", str(value or ""))
+        except Exception:
+            pass
+
+    def _firmware_hub_browse_dir(self):
+        start = self.firmware_hub_out_input.text().strip() or os.path.expanduser("~/Downloads")
+        if not os.path.isdir(start):
+            start = os.path.expanduser("~")
+        d = QFileDialog.getExistingDirectory(
+            self, self.tr("Select firmware download directory"), start
+        )
+        if d:
+            self.firmware_hub_out_input.setText(d)
+            self._firmware_hub_remember("out_dir", d)
+
+    def _firmware_hub_clear_checksum(self):
+        self._firmware_hub_checksum = {}
+        for key in ("md5", "sha256"):
+            lbl = (getattr(self, "firmware_hub_detail_vals", None) or {}).get(key)
+            if lbl is not None:
+                lbl.setText("—")
+                try:
+                    lbl.setToolTip("")
+                except Exception:
+                    pass
+        btn = getattr(self, "firmware_hub_copy_hash_btn", None)
+        if btn is not None:
+            btn.setEnabled(False)
+
+    def _firmware_hub_show_checksum(self, meta):
+        meta = dict(meta or {})
+        self._firmware_hub_checksum = meta
+        vals = getattr(self, "firmware_hub_detail_vals", None) or {}
+        md5 = meta.get("md5") or "—"
+        sha = meta.get("sha256") or "—"
+        for key, text in (("md5", md5), ("sha256", sha)):
+            lbl = vals.get(key)
+            if lbl is not None:
+                lbl.setText(text)
+                try:
+                    lbl.setToolTip("" if text == "—" else text)
+                except Exception:
+                    pass
+        btn = getattr(self, "firmware_hub_copy_hash_btn", None)
+        if btn is not None:
+            btn.setEnabled(bool(meta.get("sha256") or meta.get("md5")))
+
+    def _firmware_hub_copy_checksum(self):
+        meta = getattr(self, "_firmware_hub_checksum", None) or {}
+        text = meta.get("sha256") or meta.get("md5")
+        if not text:
+            self.show_toast(self.tr("No checksum available."), "warning")
+            return
+        try:
+            from PyQt6.QtWidgets import QApplication
+            QApplication.clipboard().setText(text)
+            self.show_toast(self.tr("Checksum copied"), "success")
+        except Exception as e:
+            self.show_toast(
+                self.tr("Copy failed: {err}").format(err=e), "error"
+            )
+
+    def _firmware_hub_set_details(self, details, provider="samsung"):
+        """Fill the SamFW-style firmware card. Runs on the GUI thread.
+
+        Samsung keeps the PDA/CSC/CP breakdown; the generic providers show
+        version/build and the direct URL row instead (their rows collapse)."""
         def _fmt_size(n):
             if not n:
                 return "—"
             if n >= 1024 ** 3:
                 return f"{n / (1024 ** 3):.2f} GB"
             return f"{n / (1024 ** 2):.1f} MB"
+        self._firmware_hub_clear_checksum()
+        version = details.get("version") or ""
+        if not version and details.get("build"):
+            version = str(details.get("build"))
+        build = str(details.get("build") or "").strip()
+        version_txt = f"{version} (build {build})" if (version and build and build != version) else (version or "—")
         vals = {
             "model": details.get("model") or "—",
             "region": details.get("region") or "—",
+            "version": version_txt,
             "pda": details.get("pda") or "—",
             "csc_ver": details.get("csc") or "—",
             "cp": details.get("cp") or "—",
             "size": _fmt_size(details.get("size_bytes")),
             "file": details.get("filename") or "—",
+            "signed": (
+                "Signed" if details.get("signed") is True
+                else "Unsigned" if details.get("signed") is False
+                else "—"
+            ),
         }
         for k, v in vals.items():
-            lbl = (self.fus_detail_vals or {}).get(k)
+            lbl = (self.firmware_hub_detail_vals or {}).get(k)
             if lbl is not None:
                 lbl.setText(v)
+        signed_lbl = (self.firmware_hub_detail_vals or {}).get("signed")
+        signed_key = (self.firmware_hub_detail_rows or {}).get("signed")
+        if signed_lbl is not None:
+            shown = provider == "apple"
+            signed_lbl.setVisible(shown)
+            if signed_key is not None:
+                signed_key.setVisible(shown)
+        # URL row: visible only when a provider returns a direct link.
+        url = str(details.get("url") or "").strip()
+        url_lbl = (self.firmware_hub_detail_vals or {}).get("url")
+        url_key = (self.firmware_hub_detail_rows or {}).get("url")
+        if url_lbl is not None:
+            url_lbl.setText(url or "—")
+            shown = bool(url)
+            url_lbl.setVisible(shown)
+            if url_key is not None:
+                url_key.setVisible(shown)
 
-    def _fus_check_version(self):
-        model = self.fus_model_input.text().strip()
-        region = self.fus_region_input.text().strip()
-        if not model or not region:
-            self.show_toast(self.tr("Enter device model and region first."), "error")
+    def _firmware_hub_check_version(self):
+        provider = self._firmware_hub_provider()
+        fields = self._firmware_hub_brand_fields()
+        missing = self._firmware_hub_missing_fields(fields)
+        if missing:
+            self.show_toast(self.tr("Enter {missing} first.").format(missing=missing), "error")
             return
-        self.fus_check_btn.setEnabled(False)
-        self.fus_status_lbl.setText(self.tr("Fetching firmware for {model} ({region})...")
-                                    .format(model=model, region=region))
+        # Samsung keeps its persisted model/region keys (older installs).
+        if provider == "samsung":
+            self._firmware_hub_remember("model", fields["model"])
+            self._firmware_hub_remember("region", fields["region"])
+        self.firmware_hub_check_btn.setEnabled(False)
+        if provider == "samsung":
+            self.firmware_hub_status_lbl.setText(
+                self.tr("Fetching firmware for {model} ({region})...")
+                .format(model=fields["model"], region=fields["region"]))
+        else:
+            self.firmware_hub_status_lbl.setText(
+                self.tr("Checking the latest official firmware..."))
 
         def work():
             try:
-                details = fus.get_firmware_details(model, region)
+                details = firmware_hub.fw_details(provider, **fields)
+                version = str((details or {}).get("version") or "")
                 def ok():
-                    self.fus_version_input.setText(details["version"])
-                    self._fus_set_details(details)
-                    size_txt = (
-                        f" ({details['size_bytes'] / (1024 ** 2):.0f} MB)"
-                        if details.get("size_bytes") else ""
-                    )
-                    self.fus_status_lbl.setText(
-                        f"Latest firmware for {model} ({region}): {details['version']}{size_txt}"
-                    )
-                    self.fus_check_btn.setEnabled(True)
-                    self.show_toast(self.tr("Latest firmware: {version}").format(version=details['version']), "success")
+                    self._firmware_hub_details = details or {}
+                    if provider == "samsung":
+                        self.firmware_hub_version_input.setText(version)
+                        self._firmware_hub_remember("version", version)
+                    self._firmware_hub_set_details(details or {}, provider=provider)
+                    if provider == "samsung":
+                        size_txt = (
+                            f" ({details['size_bytes'] / (1024 ** 2):.0f} MB)"
+                            if details.get("size_bytes") else ""
+                        )
+                        self.firmware_hub_status_lbl.setText(
+                            self.tr("Latest firmware for {model} ({region}): {version}{size}")
+                            .format(model=fields["model"], region=fields["region"],
+                                    version=version, size=size_txt)
+                        )
+                    elif version:
+                        self.firmware_hub_status_lbl.setText(
+                            self.tr("Latest firmware: {version}").format(version=version))
+                    else:
+                        self.firmware_hub_status_lbl.setText(
+                            self.tr("No official update found for this device right now."))
+                    self.firmware_hub_check_btn.setEnabled(True)
+                    if version:
+                        self.show_toast(
+                            self.tr("Latest firmware: {version}").format(version=version),
+                            "success")
+                    else:
+                        self.show_toast(
+                            self.tr("No official update found for this device right now."),
+                            "warning")
                 self._ui.ui.emit(ok)
             except Exception as e:
                 err = str(e)
                 def fail():
-                    self.fus_status_lbl.setText(self.tr("Check failed: {err}").format(err=err))
-                    self.fus_check_btn.setEnabled(True)
+                    self.firmware_hub_status_lbl.setText(self.tr("Check failed: {err}").format(err=err))
+                    self.firmware_hub_check_btn.setEnabled(True)
                     self.show_toast(self.tr("Check failed: {err}").format(err=err), "error")
                 self._ui.ui.emit(fail)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _fus_list_versions(self):
-        model = self.fus_model_input.text().strip()
-        region = self.fus_region_input.text().strip()
+    def _firmware_hub_list_versions(self):
+        # Version history is a Samsung FUS capability; the other providers
+        # resolve a single latest package (the button is hidden for them).
+        if self._firmware_hub_provider() != "samsung":
+            self.show_toast(
+                self.tr("Version history is available for Samsung firmware only."),
+                "warning")
+            return
+        model = self.firmware_hub_model_input.text().strip()
+        region = self.firmware_hub_region_input.text().strip()
         if not model or not region:
             self.show_toast(self.tr("Enter device model and region first."), "error")
             return
-        self.fus_list_btn.setEnabled(False)
-        self.fus_status_lbl.setText(self.tr("Fetching all versions for {model} ({region})")
+        self._firmware_hub_remember("model", model)
+        self._firmware_hub_remember("region", region)
+        self.firmware_hub_list_btn.setEnabled(False)
+        self.firmware_hub_status_lbl.setText(self.tr("Fetching all versions for {model} ({region})")
                                     .format(model=model, region=region))
 
         def work():
             try:
-                versions = fus.list_all_versions(model, region)
+                versions = firmware_hub.list_all_versions(model, region)
+                latest = None
+                try:
+                    latest = firmware_hub.check_latest_version(model, region)
+                except Exception:
+                    latest = None
                 def ok():
-                    self._show_version_dialog(versions)
-                    self.fus_list_btn.setEnabled(True)
-                    self.fus_status_lbl.setText(self.tr("Found {n} versions for {model} ({region})")
+                    self.firmware_hub_list_btn.setEnabled(True)
+                    if not versions:
+                        self.firmware_hub_status_lbl.setText(
+                            self.tr("No firmware versions found for {model} ({region})")
+                            .format(model=model, region=region))
+                        self.show_toast(self.tr("No firmware versions found"), "warning")
+                        return
+                    self._show_version_dialog(versions, latest=latest)
+                    self.firmware_hub_status_lbl.setText(self.tr("Found {n} versions for {model} ({region})")
                                                 .format(n=len(versions), model=model, region=region))
                     self.show_toast(self.tr("Found {n} firmware versions").format(n=len(versions)), "success")
                 self._ui.ui.emit(ok)
             except Exception as e:
                 err = str(e)
                 def fail():
-                    self.fus_status_lbl.setText(self.tr("List failed: {err}").format(err=err))
-                    self.fus_list_btn.setEnabled(True)
+                    self.firmware_hub_status_lbl.setText(self.tr("List failed: {err}").format(err=err))
+                    self.firmware_hub_list_btn.setEnabled(True)
                     self.show_toast(self.tr("List failed: {err}").format(err=err), "error")
                 self._ui.ui.emit(fail)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _show_version_dialog(self, versions: list):
-        from PyQt6.QtWidgets import QDialog, QVBoxLayout, QListWidget, QListWidgetItem, QPushButton, QHBoxLayout, QLabel
+    def _show_version_dialog(self, versions: list, latest: str | None = None):
+        from PyQt6.QtWidgets import (
+            QDialog, QVBoxLayout, QListWidget, QListWidgetItem, QPushButton,
+            QHBoxLayout, QLabel, QLineEdit,
+        )
+        old = getattr(self, "_firmware_hub_versions_dlg", None)
+        if old is not None:
+            try:
+                old.close()
+            except Exception:
+                pass
         dlg = QDialog(self)
         dlg.setWindowTitle(self.tr("Available Firmware Versions"))
         dlg.setMinimumSize(700, 500)
+        dlg.setModal(False)
+        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         dlg.setStyleSheet(f"background:{C['panel']}; color:{C['text']};")
         lay = QVBoxLayout(dlg)
-        
-        info = QLabel(self.tr("Found {n} firmware versions (newest first)").format(n=len(versions)))
+
+        total = len(versions)
+        info = QLabel(self.tr("Found {n} firmware versions (newest first)").format(n=total))
         info.setStyleSheet(f"color:{C['dim']}; font-size:12px; padding:5px;")
         lay.addWidget(info)
-        
+
+        filter_edit = QLineEdit()
+        filter_edit.setPlaceholderText(self.tr("Filter versions..."))
+        filter_edit.setStyleSheet(
+            f"background:{C['inset']}; color:{C['text']}; "
+            f"border:1px solid {C['border']}; border-radius:6px; padding:6px;"
+        )
+        lay.addWidget(filter_edit)
+
         list_w = QListWidget()
         list_w.setStyleSheet(f"QListWidget {{ background:{C['inset']}; border:1px solid {C['border']}; border-radius:8px; color:{C['text']}; }} QListWidget::item {{ padding:8px; border-bottom:1px solid {C['border']}; }} QListWidget::item:selected {{ background:{C['accent']}; }}")
+        hay_role = int(Qt.ItemDataRole.UserRole) + 1
+        latest_norm = firmware_hub.normalize_version(latest) if latest else None
         for v in versions:
-            size_mb = v['size'] / (1024 * 1024)
-            item = QListWidgetItem(f"{v['version']}  ({size_mb:.1f} MB, rcount={v['rcount']})")
+            ver = v.get("version") or ""
+            size_mb = (v.get("size") or 0) / (1024 * 1024)
+            label = f"{ver}  ({size_mb:.1f} MB, rcount={v.get('rcount', 0)})"
+            is_latest = bool(latest_norm and firmware_hub.normalize_version(ver) == latest_norm)
+            if is_latest:
+                label = self.tr("Latest") + " — " + label
+            item = QListWidgetItem(label)
             item.setData(Qt.ItemDataRole.UserRole, v)
+            item.setData(hay_role, ver.lower())
+            if is_latest:
+                font = item.font()
+                font.setBold(True)
+                item.setFont(font)
             list_w.addItem(item)
         lay.addWidget(list_w)
-        
+
+        def apply_filter(text):
+            needle = (text or "").strip().lower()
+            shown = 0
+            for i in range(list_w.count()):
+                item = list_w.item(i)
+                hay = str(item.data(hay_role) or "")
+                match = (not needle) or (needle in hay)
+                item.setHidden(not match)
+                if match:
+                    shown += 1
+            if needle:
+                info.setText(self.tr("Showing {shown} of {total} firmware versions")
+                             .format(shown=shown, total=total))
+            else:
+                info.setText(self.tr("Found {n} firmware versions (newest first)")
+                             .format(n=total))
+        filter_edit.textChanged.connect(apply_filter)
+        list_w.itemDoubleClicked.connect(
+            lambda _item: self._select_version_from_dialog(dlg, list_w))
+
         btn_row = QHBoxLayout()
         select_btn = QPushButton(self.tr("Select Version"))
         select_btn.setStyleSheet(_btn_primary())
@@ -4785,93 +5619,332 @@ class FlashPilotWindow(
         btn_row.addWidget(cancel_btn)
         btn_row.addWidget(select_btn)
         lay.addLayout(btn_row)
-        
-        dlg.exec()
+
+        self._firmware_hub_versions_dlg = dlg
+        try:
+            dlg.destroyed.connect(lambda *_: setattr(self, "_firmware_hub_versions_dlg", None))
+        except Exception:
+            pass
+        dlg.show()
 
     def _select_version_from_dialog(self, dlg, list_w):
         item = list_w.currentItem()
-        if item:
-            data = item.data(Qt.ItemDataRole.UserRole)
-            ver = data.get("version") if isinstance(data, dict) else data
-            self.fus_version_input.setText(ver)
-            if isinstance(data, dict):
-                parts = (ver or "").split("/")
-                self._fus_set_details({
-                    "model": self.fus_model_input.text().strip().upper(),
-                    "region": self.fus_region_input.text().strip().upper(),
-                    "pda": parts[0] if len(parts) > 0 else "",
-                    "csc": parts[1] if len(parts) > 1 else "",
-                    "cp": parts[2] if len(parts) > 2 else "",
-                    "size_bytes": data.get("size"),
-                    "filename": None,
-                })
-                self.fus_status_lbl.setText(self.tr("Selected firmware: {ver}").format(ver=ver))
+        if not item:
+            return
+        data = item.data(Qt.ItemDataRole.UserRole)
+        ver = data.get("version") if isinstance(data, dict) else data
+        if not ver:
+            return
+        self.firmware_hub_version_input.setText(ver)
+        self._firmware_hub_remember("version", ver)
+        model = self.firmware_hub_model_input.text().strip().upper()
+        region = self.firmware_hub_region_input.text().strip().upper()
+        if isinstance(data, dict):
+            parts = (ver or "").split("/")
+            self._firmware_hub_set_details({
+                "model": model,
+                "region": region,
+                "pda": parts[0] if len(parts) > 0 else "",
+                "csc": parts[1] if len(parts) > 1 else "",
+                "cp": parts[2] if len(parts) > 2 else "",
+                "size_bytes": data.get("size"),
+                "filename": None,
+            })
+            self.firmware_hub_status_lbl.setText(self.tr("Selected firmware: {ver}").format(ver=ver))
+        try:
             dlg.accept()
-            self.show_toast(self.tr("Selected version: {ver}").format(ver=ver), "info")
+        except Exception:
+            pass
+        self.show_toast(self.tr("Selected version: {ver}").format(ver=ver), "info")
+        if model and region:
+            self._firmware_hub_fetch_version_details(model, region, ver)
 
-    def _fus_download(self):
-        model = self.fus_model_input.text().strip()
-        region = self.fus_region_input.text().strip()
-        fw_ver = self.fus_version_input.text().strip()
-        out_dir = self.fus_out_input.text().strip()
-        if not model or not region or not fw_ver:
-            self.show_toast(self.tr("Model, Region, and Firmware Version are required."), "error")
+    def _firmware_hub_fetch_version_details(self, model, region, ver):
+        self.firmware_hub_status_lbl.setText(
+            self.tr("Fetching firmware details for {ver}...").format(ver=ver))
+        def work():
+            try:
+                details = firmware_hub.get_firmware_details(model, region, version=ver)
+                def ok():
+                    if (self.firmware_hub_model_input.text().strip().upper() == model.upper()
+                            and self.firmware_hub_region_input.text().strip().upper() == region.upper()
+                            and self.firmware_hub_version_input.text().strip() == ver):
+                        self._firmware_hub_set_details(details)
+                        self.firmware_hub_status_lbl.setText(
+                            self.tr("Selected firmware: {ver}").format(ver=ver))
+                self._ui.ui.emit(ok)
+            except Exception as e:
+                def fail():
+                    self._append_console(
+                        f"[firmware_hub] could not fetch details for {ver}: {e}")
+                self._ui.ui.emit(fail)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _firmware_hub_scope_key(self):
+        """Device scope for a download job: the displayed device or a local fallback."""
+        return getattr(self, "_display_key", None) or "firmware_hub:local"
+
+    def _firmware_hub_cancel(self):
+        job_id = getattr(self, "_firmware_hub_job_id", None)
+        if not job_id:
             return
-        if not _flow_start("Firmware Downloader", destructive=False):
-            self.show_toast(_flow_busy_msg(), "warning")
+        self.firmware_hub_cancel_btn.setEnabled(False)
+        self.firmware_hub_status_lbl.setText(self.tr("Cancelling download..."))
+        key = getattr(self, "_firmware_hub_job_key", None) or self._firmware_hub_scope_key()
+        try:
+            jobs.cancel_job(job_id)
+        except Exception:
+            pass
+        try:
+            core.request_cancel(key=key)
+            bridge.request_cancel(key=key)
+        except Exception:
+            pass
+        self._append_console("[firmware_hub] " + self.tr("Cancel requested."))
+
+    def _firmware_hub_download(self):
+        provider = self._firmware_hub_provider()
+        fields = self._firmware_hub_brand_fields()
+        model = fields.get("model") or fields.get("identifier") \
+            or fields.get("codename") or ""
+        region = fields.get("region") or ""
+        default_out = os.path.join(os.path.expanduser("~/Downloads"), "SamsungFirmware")
+        out_dir = os.path.expanduser(
+            self.firmware_hub_out_input.text().strip() or default_out)
+        if provider == "samsung":
+            if not model or not region:
+                self.show_toast(self.tr("Model and Region are required."), "error")
+                return
+        else:
+            missing = self._firmware_hub_missing_fields(fields)
+            if missing:
+                self.show_toast(
+                    self.tr("Enter {missing} first.").format(missing=missing), "error")
+                return
+        if not out_dir:
+            self.show_toast(self.tr("Enter an output directory."), "error")
+            return
+        device_key = self._firmware_hub_scope_key()
+        if not _flow_start("Firmware Downloader", destructive=False, key=device_key):
+            self.show_toast(_flow_busy_msg(key=device_key), "warning")
+            return
+        try:
+            core.clear_cancel(key=device_key)
+            bridge.clear_cancel(key=device_key)
+            flux = jobs.start_job(
+                device_key, "Firmware Downloader", "Firmware Hub", "fus_download", ())
+            flux.set_state("VALIDATED")
+        except Exception as e:
+            _flow_end(key=device_key)
+            self.show_toast(self.tr("Could not start download: {err}").format(err=e), "error")
             return
 
-        self.fus_download_btn.setEnabled(False)
-        self.fus_progress.setValue(0)
-        self.fus_status_lbl.setText(self.tr("Starting download and decryption..."))
-        self._append_console("[fus] " + self.tr("Starting download for {model} {fw_ver}...")
-                             .format(model=model, fw_ver=fw_ver))
+        self._firmware_hub_job_id = flux.job_id
+        self._firmware_hub_job_key = device_key
+        if provider == "samsung":
+            self._firmware_hub_remember("model", model)
+            self._firmware_hub_remember("region", region)
+        self._firmware_hub_remember("out_dir", out_dir)
+        self.firmware_hub_download_btn.setEnabled(False)
+        self.firmware_hub_cancel_btn.setEnabled(True)
+        self.firmware_hub_progress.setValue(0)
+        self._firmware_hub_clear_checksum()
+        self._last_decrypted_fw = None
+        if provider == "samsung":
+            self.firmware_hub_status_lbl.setText(self.tr("Starting download and decryption..."))
+            self._append_console(
+                "[firmware_hub] " + self.tr("Starting firmware download for {model} ({region})...")
+                .format(model=model, region=region))
+        else:
+            self.firmware_hub_status_lbl.setText(self.tr("Starting download..."))
+            self._append_console(
+                "[firmware_hub] " + self.tr("Starting {brand} firmware download...")
+                .format(brand=provider))
+
+        def is_cancelled():
+            try:
+                if flux.cancel_requested:
+                    return True
+            except Exception:
+                pass
+            try:
+                return bool(core.cancel_requested(key=device_key))
+            except Exception:
+                return False
 
         def progress_cb(downloaded, total):
-            if total > 0:
-                pct = int((downloaded * 100) / total)
-                def upd():
-                    self.fus_progress.setValue(pct)
-                    self.fus_status_lbl.setText(self.tr("Downloading... {done:.1f} MB / {total:.1f} MB ({pct}%)")
-                                                .format(done=downloaded / (1024 * 1024),
-                                                        total=total / (1024 * 1024),
-                                                        pct=pct))
-                self._ui.ui.emit(upd)
+            if total <= 0:
+                return
+            pct = min(100, int((downloaded * 100) / total))
+            def upd():
+                self.firmware_hub_progress.setValue(pct)
+                self.firmware_hub_status_lbl.setText(
+                    self.tr("Downloading... {done:.1f} MB / {total:.1f} MB ({pct}%)")
+                    .format(done=downloaded / (1024 * 1024),
+                            total=total / (1024 * 1024), pct=pct))
+            self._ui.ui.emit(upd)
+
+        def decrypt_cb(done, total):
+            if total <= 0:
+                return
+            pct = min(100, int((done * 100) / total))
+            def upd():
+                self.firmware_hub_progress.setValue(pct)
+                self.firmware_hub_status_lbl.setText(
+                    self.tr("Decrypting... {done:.1f} MB / {total:.1f} MB ({pct}%)")
+                    .format(done=done / (1024 * 1024),
+                            total=total / (1024 * 1024), pct=pct))
+            self._ui.ui.emit(upd)
 
         def log_cb(msg):
+            try:
+                flux.append_log(f"[firmware_hub] {msg}")
+            except Exception:
+                pass
             def l():
-                self._append_console(f"[fus] {msg}")
+                self._append_console(f"[firmware_hub] {msg}")
             self._ui.ui.emit(l)
+
+        def finish_job(state, error="", code=""):
+            try:
+                jobs.finish_job(flux.job_id, state, error, code)
+            except Exception:
+                pass
+            if getattr(self, "_firmware_hub_job_id", None) == flux.job_id:
+                self._firmware_hub_job_id = None
+            _flow_end(key=device_key)
+
+        def finish_ui_cancelled(err):
+            self.firmware_hub_download_btn.setEnabled(True)
+            self.firmware_hub_cancel_btn.setEnabled(False)
+            if provider == "samsung":
+                self.firmware_hub_status_lbl.setText(
+                    self.tr("Download cancelled. Partial data was kept for resume."))
+            else:
+                self.firmware_hub_status_lbl.setText(self.tr("Download cancelled."))
+            self._append_console("[firmware_hub] " + self.tr("Cancelled by user."))
+            self.show_toast(self.tr("Download cancelled"), "warning")
+            finish_job("CANCELLED", err or "cancelled by user", "CANCELLED")
 
         def work():
             try:
-                dec_file = fus.download_and_decrypt_firmware(
-                    model, region, fw_ver, out_dir,
-                    progress_callback=progress_cb,
-                    log_callback=log_cb
-                )
+                flux.set_state("RUNNING")
+                meta = {}
+                if provider == "samsung":
+                    ver = fields.get("version") or ""
+                    if not ver:
+                        def fetching():
+                            self.firmware_hub_status_lbl.setText(
+                                self.tr("Fetching latest version for {model} ({region})...")
+                                .format(model=model, region=region))
+                        self._ui.ui.emit(fetching)
+                        ver = firmware_hub.check_latest_version(model, region)
+                        def set_ver():
+                            self.firmware_hub_version_input.setText(ver)
+                            self._firmware_hub_remember("version", ver)
+                        self._ui.ui.emit(set_ver)
+                    fields["version"] = ver
+                    dec_file = firmware_hub.fw_download(
+                        provider, out_dir,
+                        progress_cb=progress_cb,
+                        log_callback=log_cb,
+                        cancel_event=is_cancelled,
+                        meta_out=meta,
+                        decrypt_progress_callback=decrypt_cb,
+                        **fields,
+                    )
+                else:
+                    target = self._firmware_hub_out_file(provider, fields)
+                    def stage():
+                        self.firmware_hub_status_lbl.setText(
+                            self.tr("Saving to {file}").format(
+                                file=os.path.basename(target)))
+                    self._ui.ui.emit(stage)
+                    dec_file = firmware_hub.fw_download(
+                        provider, target,
+                        progress_cb=progress_cb,
+                        log_callback=log_cb,
+                        cancel_event=is_cancelled,
+                        device_key=device_key,
+                        meta_out=meta,
+                        **fields,
+                    )
                 def done():
-                    self.fus_download_btn.setEnabled(True)
-                    self.fus_progress.setValue(100)
-                    self.fus_status_lbl.setText(self.tr("Success! Decrypted file: {file}").format(file=dec_file))
-                    self._append_console("[fus] " + self.tr("Complete! Saved to {file}").format(file=dec_file))
-                    self.show_toast(self.tr("Firmware downloaded & decrypted successfully!"), "success")
+                    self.firmware_hub_download_btn.setEnabled(True)
+                    self.firmware_hub_cancel_btn.setEnabled(False)
+                    self.firmware_hub_progress.setValue(100)
                     self._last_decrypted_fw = dec_file
-                    _flow_end()
+                    self._firmware_hub_show_checksum(meta)
+                    verified = bool(meta.get("md5_verified")
+                                    or meta.get("sha256_verified"))
+                    if verified:
+                        self.firmware_hub_status_lbl.setText(
+                            self.tr("Done (MD5 verified): {file}").format(file=dec_file)
+                            if provider == "samsung" else
+                            self.tr("Done (verified): {file}").format(file=dec_file))
+                    elif provider == "samsung":
+                        self.firmware_hub_status_lbl.setText(
+                            self.tr("Success! Decrypted file: {file}").format(file=dec_file))
+                    else:
+                        self.firmware_hub_status_lbl.setText(
+                            self.tr("Download complete: {file}").format(file=dec_file))
+                    self._append_console(
+                        "[firmware_hub] " + self.tr("Complete! Saved to {file}").format(file=dec_file))
+                    if meta.get("md5"):
+                        suffix = " (verified)" if verified else ""
+                        self._append_console(f"[firmware_hub] MD5: {meta['md5']}{suffix}")
+                    if meta.get("sha256"):
+                        self._append_console(f"[firmware_hub] SHA-256: {meta['sha256']}")
+                    if verified:
+                        self.show_toast(
+                            self.tr("Firmware verified: {file}")
+                            .format(file=os.path.basename(dec_file)), "success")
+                    elif provider == "samsung":
+                        self.show_toast(
+                            self.tr("Firmware downloaded & decrypted successfully!"),
+                            "success")
+                    else:
+                        self.show_toast(
+                            self.tr("Firmware downloaded successfully!"), "success")
+                    try:
+                        core.clear_cancel(key=device_key)
+                        bridge.clear_cancel(key=device_key)
+                    except Exception:
+                        pass
+                    finish_job("COMPLETED")
                 self._ui.ui.emit(done)
+            except firmware_hub.FusCancelled as e:
+                self._ui.ui.emit(lambda e=e: finish_ui_cancelled(str(e)))
             except Exception as e:
                 err = str(e)
+                try:
+                    state, code = jobs.classify_failure(e, device_key)
+                except Exception:
+                    state, code = "FAILED", "FAILED"
+                if state == "CANCELLED":
+                    self._ui.ui.emit(lambda e=e: finish_ui_cancelled(str(e)))
+                    return
                 def fail():
-                    self.fus_download_btn.setEnabled(True)
-                    self.fus_status_lbl.setText(self.tr("Download/Decrypt failed: {err}").format(err=err))
-                    self._append_console(f"[fus] ERROR: {err}")
-                    self.show_toast(self.tr("Download failed: {err}").format(err=err), "error")
-                    _flow_end()
+                    self.firmware_hub_download_btn.setEnabled(True)
+                    self.firmware_hub_cancel_btn.setEnabled(False)
+                    self.firmware_hub_status_lbl.setText(
+                        self.tr("Download/Decrypt failed: {err}").format(err=err))
+                    self._append_console(f"[firmware_hub] ERROR: {err}")
+                    self.show_toast(
+                        self.tr("Download failed: {err}").format(err=err), "error")
+                    finish_job(state, err, code)
                 self._ui.ui.emit(fail)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _fus_load_into_ap(self):
+    def _firmware_hub_load_into_ap(self):
+        # The Odin AP slot only exists for Samsung firmware (the button is
+        # disabled for the other providers; this guard covers stale state).
+        if self._firmware_hub_provider() != "samsung":
+            self.show_toast(
+                self.tr("Load into AP Slot applies to Samsung firmware only."),
+                "warning")
+            return
         fw = getattr(self, "_last_decrypted_fw", None)
         if not fw or not os.path.exists(fw):
             self.show_toast(self.tr("No downloaded firmware found to load."), "warning")
@@ -4913,6 +5986,26 @@ class FlashPilotWindow(
             try:
                 if f"{d['bus']}:{d['address']}" == tgt:
                     return _devices.device_key(d) or None
+            except (KeyError, TypeError):
+                continue
+        return None
+
+    def _bus_addr_for_key(self, key):
+        """`bus:addr` of the device identified by ``key`` via a fresh scan, or
+        None. Used by MTK BROM commands that take an explicit bus:addr target
+        (e.g. the BROM-level reset) while still honouring the selected device."""
+        if not key or not isinstance(key, str):
+            return None
+        try:
+            devs = bridge.detect_all() or []
+        except Exception:
+            return None
+        for d in devs:
+            if not isinstance(d, dict):
+                continue
+            try:
+                if _devices.device_key(d) == key:
+                    return f"{d['bus']}:{d['address']}"
             except (KeyError, TypeError):
                 continue
         return None
@@ -5315,7 +6408,18 @@ class FlashPilotWindow(
 
         def work():
             try:
-                devs = bridge.detect_mtk()
+                # MediaTek BROM-mode phones can take a while to enumerate
+                # after a Vol-key + USB power-cycle — poll briefly (mode-aware
+                # budget) before declaring "no device".
+                devs = []
+                deadline = _time.monotonic() + _device_pick_wait_seconds(
+                    {"MTK", "MTK BROM"})
+                while not devs and _time.monotonic() < deadline:
+                    _time.sleep(2.0)
+                    try:
+                        devs = bridge.detect_mtk()
+                    except bridge.BridgeError:
+                        devs = []
                 if not devs:
                     self._ui.ui.emit(lambda: self.mtk_status.setText(
                         self.tr("No MediaTek device detected")))
@@ -5680,10 +6784,10 @@ class FlashPilotWindow(
         try:
             import glob as _g
             fw_name = next((os.path.basename(p) for p in sorted(_g.glob(os.path.join(fw, "*.tar.md5")) + _g.glob(os.path.join(fw, "*.tar")) + _g.glob(os.path.join(fw, "*.img")))), "")
-            fw_model = core._model_from_firmware_name(fw_name) if fw_name else ""
+            fw_model = bridge.firmware_model(fw_name) if fw_name else ""
             dev_model = (self._cached_model or "").strip()
             if fw_model and dev_model:
-                match = core._models_match(dev_model, fw_model)
+                match = bridge.model_match(dev_model, fw_model)
                 if match is False and os.environ.get("MTK_FORCE_MODEL", "0") != "1":
                     self._toasts.show_error(
                         self.tr("Firmware model mismatch"),
@@ -5702,7 +6806,9 @@ class FlashPilotWindow(
             if auth_bypass:
                 self._ui.line.emit("[step] " + self.tr("Running auth bypass (da_auth_bypass)..."))
                 try:
-                    self._mtk_run(["mtk-bypass", "auto", da, "da_auth_bypass", scatter, "1"], timeout=300)
+                    # carbonara patches DA2, so it needs the bundled V5/V6
+                    # container rather than the selected single .bin DA.
+                    self._mtk_run(["mtk-bypass", "auto", "auto", "da_auth_bypass", scatter, "1"], timeout=300)
                 except Exception as e:
                     self._toasts.show_error(self.tr("Auth bypass failed"), str(e))
                     return
@@ -5743,7 +6849,9 @@ class FlashPilotWindow(
             if auth_bypass:
                 self._ui.line.emit("[step] Running auth bypass (da_auth_bypass)...")
                 try:
-                    self._mtk_run(["mtk-bypass", "auto", da, "da_auth_bypass", scatter, "1"], timeout=300)
+                    # carbonara patches DA2, so it needs the bundled V5/V6
+                    # container rather than the selected single .bin DA.
+                    self._mtk_run(["mtk-bypass", "auto", "auto", "da_auth_bypass", scatter, "1"], timeout=300)
                 except Exception as e:
                     self._toasts.show_error("Auth bypass failed", str(e))
                     return
@@ -5770,12 +6878,14 @@ class FlashPilotWindow(
             if auth_bypass:
                 self._ui.line.emit("[step] Running auth bypass (da_auth_bypass)...")
                 try:
-                    self._mtk_run(["mtk-bypass", "auto", da, "da_auth_bypass", scatter, "1"], timeout=300)
+                    # carbonara patches DA2, so it needs the bundled V5/V6
+                    # container rather than the selected single .bin DA.
+                    self._mtk_run(["mtk-bypass", "auto", "auto", "da_auth_bypass", scatter, "1"], timeout=300)
                 except Exception as e:
                     self._toasts.show_error("Auth bypass failed", str(e))
                     return
             self._ui.line.emit("[step] Clearing frp/nvdata...")
-            self._mtk_run(["mtk-frp", "auto", da, scatter], timeout=1800)
+            self._mtk_run(["mtk-frp", "auto", da, scatter, "--i-understand"], timeout=1800)
         
         self._confirm_overlay(
             "FRP Bypass (MTK)",
@@ -5813,7 +6923,7 @@ class FlashPilotWindow(
                 "User data may be erased. Continue?",
                 confirm_label="Clear FRP",
                 on_confirm=lambda: self._mtk_run(
-                    ["mtk-frp-brom", "auto", da_dir], timeout=1800),
+                    ["mtk-frp-brom", "auto", da_dir, "--i-understand"], timeout=1800),
             )
             return
         self._ui.line.emit("[step] MTK FRP bypass (GPT mode, no scatter): da={}".format(da))
@@ -5825,7 +6935,7 @@ class FlashPilotWindow(
             "protect1/2, and keystore partitions where present.\n"
             "User data may be erased. Continue?",
             confirm_label="Clear FRP",
-            on_confirm=lambda: self._mtk_run(["mtk-frp-gpt", "auto", da], timeout=1800),
+            on_confirm=lambda: self._mtk_run(["mtk-frp-gpt", "auto", da, "--i-understand"], timeout=1800),
         )
 
     def _mtk_adb(self):
@@ -5834,7 +6944,28 @@ class FlashPilotWindow(
             return
         scatter, da = files
         self._ui.line.emit(f"[step] MTK ADB enable: scatter={scatter} da={da}")
-        self._mtk_run(["mtk-adb-enable", "auto", da, scatter], timeout=1800)
+        self._confirm_experimental_overlay(
+            "mtk_adb_enable",
+            "Enable ADB by patching the boot image",
+            "Reads the boot partition, enables ADB inside the ramdisk\n"
+            "(ro.debuggable=1, ro.adb.secure=0, persist.sys.usb.config=mtp,adb),\n"
+            "and writes it back.\n\n"
+            "Before writing it saves the untouched partition as <part>.original.img\n"
+            "in flashpilot-mtk-adb/ under the current directory (an earlier dump is\n"
+            "never overwritten), reads the write back to verify it byte-for-byte,\n"
+            "and records a checkpoint so a re-run resumes instead of rewriting.\n\n"
+            "The patched image no longer matches its AVB signature, so the vbmeta\n"
+            "AVB flags are cleared too (also backed up and verified). A locked\n"
+            "bootloader will still refuse a modified image.\n\n"
+            "This path is EXPERIMENTAL and has not been verified on hardware.",
+            "mtk_adb_enable",
+            "Enable ADB",
+            lambda: self._mtk_run(
+                ["mtk-adb-enable", "auto", da, scatter, "--patch-vbmeta"],
+                timeout=1800,
+            ),
+            chip="mtk",
+        )
 
     def _mtk_list_parts(self):
         da = self.mtk_da_edit.text().strip()
@@ -6128,7 +7259,7 @@ class FlashPilotWindow(
             self.log_line(f"[info] {label}: FRP (EDL) cancelled")
             return
         wipe = choice == "wipe"
-        argv = ["qcom-frp-reset", "auto"]
+        argv = ["qcom-frp-reset", "auto", "--i-understand"]
         if wipe:
             argv.append("--wipe-data")
         key = self._qc_board_key()
@@ -6334,12 +7465,94 @@ class FlashPilotWindow(
             "This wipes Factory Reset Protection so the phone can be "
             "re-flashed / set up as new. The device must be in EDL mode.",
             confirm_label="Erase FRP",
-            on_confirm=lambda: self._qc_run(["qcom-frp-reset", "auto"], timeout=300),
+            on_confirm=lambda: self._qc_run(["qcom-frp-reset", "auto", "--i-understand"], timeout=300),
         )
 
     def _confirm_flash_action(self, label, method, extra):
         """Confirm any device-writing operation before it runs, then dispatch
-        through the Odin advanced-flow runner."""
+        through the Odin advanced-flow runner.
+
+        PIT repartitioning is irreversible without the old table, so it gets a
+        stronger gate: the user must type REPARTITION, and the confirmation is
+        passed to the Rust flow as --i-understand (which also saves the
+        device's current PIT before writing)."""
+        if method == "odin_send_pit":
+            self._confirm_overlay(
+                "Re-partition (PIT)",
+                "This REPLACES the device's partition table with the selected PIT "
+                "file.\n\nA PIT that does not match this exact model BRICKS the "
+                "device. FlashPilot saves the current PIT before writing, but "
+                "recovery still needs the right firmware.\n\nOnly continue if the "
+                "PIT came from THIS model's firmware.",
+                confirm_label="Re-partition",
+                on_confirm=lambda: self._run_ops_flow(
+                    "Flash Firmware", "Download mode", method, label,
+                    extra_ctx={"i_understand": True},
+                ),
+                chip="odin",
+                require_phrase="REPARTITION",
+            )
+            return
+        if method == "odin_erase_userdata":
+            title, body = _DESTRUCTIVE_CONFIRM["odin_erase_userdata"]
+            self._confirm_overlay(
+                title,
+                body,
+                confirm_label="Erase Userdata",
+                on_confirm=lambda: self._run_ops_flow(
+                    "Flash Firmware", "Download mode", method, label,
+                    extra_ctx={"i_understand": True},
+                ),
+                chip="wipe",
+                require_phrase="ERASE",
+            )
+            return
+        if method == "odin_set_sales_code":
+            title, body = _DESTRUCTIVE_CONFIRM["odin_set_sales_code"]
+            code = ""
+            edit = getattr(self, "sales_code_edit", None)
+            if edit is not None:
+                try:
+                    code = edit.text().strip().upper()
+                except Exception:
+                    code = ""
+            if code:
+                body = f"{body}\n\nSales code: {code}"
+            if not (len(code) == 3 and code.isascii() and code.isalnum()):
+                self._ui.line.emit(
+                    "[warn] sales code must be exactly 3 ASCII letters or digits "
+                    f"(got {code!r}) - not starting the Odin write.")
+                try:
+                    self._ui.toast.emit(
+                        "warn", "Invalid sales code",
+                        "Enter exactly 3 ASCII letters or digits (e.g. XAA).")
+                except Exception:
+                    pass
+                return
+            ctx = {"i_understand": True, "code": code}
+            self._confirm_overlay(
+                title,
+                body,
+                confirm_label="Set Sales Code",
+                on_confirm=lambda: self._run_ops_flow(
+                    "Flash Firmware", "Download mode", method, label,
+                    extra_ctx=ctx,
+                ),
+                chip="odin",
+            )
+            return
+        if method in ("odin_t_flash", "odin_reboot_download"):
+            title, body = _DESTRUCTIVE_CONFIRM[method]
+            self._confirm_overlay(
+                title,
+                body,
+                confirm_label="Continue",
+                on_confirm=lambda: self._run_ops_flow(
+                    "Flash Firmware", "Download mode", method, label
+                ),
+                chip="odin",
+            )
+            return
         self._confirm_overlay(
             label,
             f"{extra}\n\n"
@@ -6351,10 +7564,14 @@ class FlashPilotWindow(
             ),
         )
 
-    def _confirm_overlay(self, title, text, confirm_label, on_confirm, chip=None):
+    def _confirm_overlay(self, title, text, confirm_label, on_confirm, chip=None,
+                         require_phrase=None):
         """Big centered confirmation — same UX as beta/update dialogs (620px,
         draggable, high-contrast, X to close). Color is chip-based so flashing
-        vs high-risk operations are instantly distinguishable."""
+        vs high-risk operations are instantly distinguishable.
+
+        ``require_phrase`` asks the user to type that exact phrase before the
+        confirm button enables — used for irreversible repartitioning."""
         # Chip → pill + gradient (base on chip)
         chip_map = {
             "mtk": ("MTK", ("#f59e0b", "#ea580c")),
@@ -6471,6 +7688,17 @@ class FlashPilotWindow(
         m.setTextFormat(Qt.TextFormat.PlainText)
         v.addWidget(m)
 
+        type_edit = None
+        if require_phrase:
+            te = QLineEdit()
+            te.setPlaceholderText(self.tr("Type “{0}” to enable").format(require_phrase))
+            te.setStyleSheet(
+                f"QLineEdit {{ background:{C['inset']}; border:1px solid {C['border']}; "
+                "border-radius:8px; padding:6px 10px; color:#f8fafc; }}"
+            )
+            v.addWidget(te)
+            type_edit = te
+
         btns = QHBoxLayout()
         btns.setSpacing(12)
 
@@ -6485,10 +7713,21 @@ class FlashPilotWindow(
             f"QPushButton {{ color: #ffffff; background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 {grad[0]}, stop:1 {grad[1]});"
             " border: none; border-radius: 9px; padding: 10px 18px; font-weight: 900; font-size: 13px; }"
             f"QPushButton:hover {{ background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 {grad[1]}, stop:1 {grad[0]}); }}"
+            "QPushButton:disabled { background: #334155; color: #94a3b8; }"
         )
         ok.setCursor(Qt.CursorShape.PointingHandCursor)
         ok.setMinimumWidth(180)
         ok.setFocus()
+
+        if type_edit is not None:
+            ok.setEnabled(False)
+
+            def _recheck_phrase(*_):
+                ok.setEnabled(
+                    type_edit.text().strip().upper() == require_phrase.upper())
+
+            type_edit.textChanged.connect(_recheck_phrase)
+            type_edit.setFocus()
 
         def close():
             overlay.hide()
@@ -7214,6 +8453,8 @@ class FlashPilotWindow(
         `_spd_run` once the bridge call returns cleanly.
         """
         argv = ["spd-flash-pac", "auto", pac, "--mode", mode]
+        if mode in ("frp", "erase"):
+            argv.append("--i-understand")
         if out_dir:
             argv += ["--out", out_dir]
         self.log_line(f"[spd] {label}: {mode} from PAC {pac}")
@@ -7400,8 +8641,20 @@ class FlashPilotWindow(
 
         def work():
             try:
-                devs = bridge._run(["spd-detect"])
+                # Same BROM/download-mode patience as the MTK picker: an SPD
+                # phone mid power-cycle into download mode (Vol- + USB plug)
+                # can take a while to enumerate before spd-detect sees it.
                 import json as _json
+                import time as _time
+
+                devs = ""
+                deadline = _time.monotonic() + _device_pick_wait_seconds({"SPD"})
+                while not devs and _time.monotonic() < deadline:
+                    _time.sleep(2.0)
+                    try:
+                        devs = bridge._run(["spd-detect"], timeout=5) or ""
+                    except Exception:  # noqa: BLE001
+                        devs = ""
                 parsed = _json.loads(devs or "[]")
                 if not parsed:
                     self._ui.ui.emit(lambda: self.spd_status.setText(
@@ -7932,7 +9185,8 @@ class FlashPilotWindow(
             confirm_label="Erase FRP",
             on_confirm=lambda: self._spd_run(
                 ["spd-frp", tgt, fdl1, f"0x{a1:x}"]
-                + ([fdl2, "0x%x" % self._spd_addr(self.spd_fdl2_addr)] if fdl2 else []),
+                + ([fdl2, "0x%x" % self._spd_addr(self.spd_fdl2_addr)] if fdl2 else [])
+                + ["--i-understand"],
                 timeout=900,
             ),
         )
@@ -8227,6 +9481,38 @@ class FlashPilotWindow(
         self.settings.setValue("beta_warning_mode", mode)
         self._ui.line.emit(f"[settings] beta warning mode -> {mode}")
 
+    def _apply_animation_prefs(self):
+        """Apply persisted animation preferences to the current widgets.
+
+        This is intentionally read-only: callers that change a setting can
+        persist it first and then use this method to refresh the widgets.
+        The granular status-orb and shimmer toggles are independent of the
+        master animation switch and must survive a UI rebuild.
+        """
+        master = self.settings.value("animations", "true", type=bool)
+        self._anim_enabled = bool(master)
+
+        scene = getattr(self, "scene", None)
+        if scene is not None:
+            scene.set_animations(bool(master))
+
+        orb = getattr(self, "orb", None)
+        if orb is not None:
+            orb_animations = bool(master) and bool(
+                self.settings.value("anim_orb", "true", type=bool)
+            )
+            orb.set_animations(orb_animations)
+
+        shimmer = getattr(self, "shimmer", None)
+        if shimmer is not None:
+            shimmer_animations = bool(master) and bool(
+                self.settings.value("anim_shimmer", "true", type=bool)
+            )
+            if not shimmer_animations:
+                shimmer.setVisible(False)
+            # When the preference is on, leave the visibility to the flow
+            # runner — the shimmer must stay hidden while no flash runs.
+
     def _apply_built_widget_settings(self, section="samsung"):
         """Post-build wiring that depends on freshly built widgets."""
         # Global fix: action buttons should not retain focus rect (was
@@ -8240,9 +9526,7 @@ class FlashPilotWindow(
             self.oem_bar.select(section)
 
         # Apply persisted effect settings to the freshly-built widgets.
-        if not self.settings.value("animations", "true", type=bool):
-            self.scene.set_animations(False)
-            self.orb.set_animations(False)
+        self._apply_animation_prefs()
         if not self.settings.value("blur", "true", type=bool):
             self._root_shadow.setEnabled(False)
 
@@ -8278,6 +9562,28 @@ class FlashPilotWindow(
             regex_enabled = bool(getattr(self, "_console_regex", False))
             timestamps_enabled = bool(getattr(self, "_show_timestamps", True))
             old_central = self.centralWidget()
+
+            # The rebuild creates fresh splitter and animation widgets. Keep
+            # the live geometry and motion state so a language change does
+            # not reset the user's layout or replay the connection intro.
+            old_splitter = getattr(self, "_splitter", None)
+            old_body_splitter = getattr(self, "_body_splitter", None)
+            dock_sizes = list(old_splitter.sizes()) if old_splitter is not None else []
+            body_sizes = (
+                list(old_body_splitter.sizes())
+                if old_body_splitter is not None else []
+            )
+            dock_moved = bool(getattr(self, "_dock_user_moved", False))
+            body_moved = bool(getattr(self, "_body_user_moved", False))
+
+            old_scene = getattr(self, "scene", None)
+            old_orb = getattr(self, "orb", None)
+            scene_connected = bool(getattr(old_scene, "_connected", False))
+            scene_plug_t = getattr(old_scene, "_plug_t", 0.0)
+            scene_phase = getattr(old_scene, "_phase", 0.0)
+            scene_bubbles = list(getattr(old_scene, "_bubbles", []) or [])
+            orb_connected = bool(getattr(old_orb, "_connected", False))
+            orb_phase = getattr(old_orb, "_phase", 0.0)
 
             # _build_console() restores these values from QSettings. Persist
             # the live geometry first so collapsing/maximising/dock width are
@@ -8325,69 +9631,118 @@ class FlashPilotWindow(
             if not active:
                 raise RuntimeError(f"could not activate UI language {code!r}")
 
-            self._build_ui()
-            if old_central is not None and old_central is not self.centralWidget():
+            # Suppress painting while the old tree is replaced. The deferred
+            # splitter restore below runs after the first layout pass, so no
+            # intermediate distribution is shown to the user.
+            self.setUpdatesEnabled(False)
+            try:
+                self._build_ui()
+
+                # Restore the motion state before the post-build refresh can
+                # call set_connected() on the fresh widgets. In particular,
+                # this makes an already-connected scene a no-op transition,
+                # rather than replaying the plug/bubble intro.
+                new_scene = getattr(self, "scene", None)
+                if new_scene is not None:
+                    new_scene._connected = scene_connected
+                    new_scene._plug_t = scene_plug_t
+                    new_scene._phase = scene_phase
+                    new_scene._bubbles = list(scene_bubbles)
+                new_orb = getattr(self, "orb", None)
+                if new_orb is not None:
+                    new_orb._connected = orb_connected
+                    new_orb._phase = orb_phase
+
+                if old_central is not None and old_central is not self.centralWidget():
+                    try:
+                        old_central.hide()
+                        old_central.setParent(None)
+                        old_central.deleteLater()
+                    except Exception:
+                        pass
+
+                # _build_ui() resets these flags while constructing the new
+                # splitters. Put the user's choices back before applying the
+                # captured geometry and the normal defaults.
+                self._dock_user_moved = dock_moved
+                self._body_user_moved = body_moved
+                self._apply_splitter_sizes(dock_sizes, body_sizes)
+                # The rebuilt splitters have no width until the first layout
+                # pass. Re-apply the same geometry one event-loop turn later.
+                QTimer.singleShot(
+                    0,
+                    lambda: self._apply_splitter_sizes(dock_sizes, body_sizes),
+                )
+
+                self._apply_built_widget_settings(section)
+
+                # The refresh may have touched the motion phase or bubble
+                # list; restore those details without changing the
+                # connection state that the refresh established.
+                new_scene = getattr(self, "scene", None)
+                if new_scene is not None:
+                    new_scene._phase = scene_phase
+                    new_scene._bubbles = list(scene_bubbles)
+                new_orb = getattr(self, "orb", None)
+                if new_orb is not None:
+                    new_orb._phase = orb_phase
+
+                # Restore the current section; this materialises its deferred
+                # page in the new language and refreshes gates/device state.
+                self._on_section(section)
+
+                # Restore the console's live filter/search/timestamp state on
+                # the newly-created controls.
+                self._filter = filter_state
+                for level, btn in (getattr(self, "_filter_btns", {}) or {}).items():
+                    try:
+                        btn.blockSignals(True)
+                        btn.setChecked(bool(self._filter.get(level, True)))
+                    finally:
+                        btn.blockSignals(False)
+                self._show_timestamps = timestamps_enabled
+                self._console_regex = regex_enabled
+                self._console_regex_obj = None
+                self._sync_console_chip("time_btn", timestamps_enabled)
+                self._sync_console_chip("regex_btn", regex_enabled)
                 try:
-                    old_central.hide()
-                    old_central.setParent(None)
-                    old_central.deleteLater()
+                    self.find_edit.blockSignals(True)
+                    self.find_edit.setText(search_text)
+                finally:
+                    self.find_edit.blockSignals(False)
+                self._console_search_text = search_text
+                self._refresh_search_regex()
+                self._rebuild_console()
+                if not self._log_buffer:
+                    self.log.setPlainText(self.tr("Ready. Connect a device to begin."))
+                self._apply_find()
+
+                # Refresh the device list, then reuse _on_device_picked() so
+                # the selected row, tiles, scene, badge, and gates follow one
+                # path.
+                try:
+                    self._refresh_device_list()
                 except Exception:
                     pass
+                self._display_key = device_key
+                if device_key is not None:
+                    for row in range(self.device_list.count()):
+                        item = self.device_list.item(row)
+                        if item.data(Qt.ItemDataRole.UserRole) == device_key:
+                            self._on_device_picked(item)
+                            break
 
-            self._apply_built_widget_settings(section)
-
-            # Restore the current section; this materialises its deferred
-            # page in the new language and refreshes gates/device state.
-            self._on_section(section)
-
-            # Restore the console's live filter/search/timestamp state on
-            # the newly-created controls.
-            self._filter = filter_state
-            for level, btn in (getattr(self, "_filter_btns", {}) or {}).items():
+                self.setWindowTitle(self.tr("FlashPilot"))
+                self._pending_ui_language = None
                 try:
-                    btn.blockSignals(True)
-                    btn.setChecked(bool(self._filter.get(level, True)))
-                finally:
-                    btn.blockSignals(False)
-            self._show_timestamps = timestamps_enabled
-            self._console_regex = regex_enabled
-            self._console_regex_obj = None
-            self._sync_console_chip("time_btn", timestamps_enabled)
-            self._sync_console_chip("regex_btn", regex_enabled)
-            try:
-                self.find_edit.blockSignals(True)
-                self.find_edit.setText(search_text)
+                    self._nudge_toasts()
+                except Exception:
+                    pass
+                self._toasts.show_ok(self.tr("Language changed."))
+                return True
             finally:
-                self.find_edit.blockSignals(False)
-            self._console_search_text = search_text
-            self._refresh_search_regex()
-            self._rebuild_console()
-            if not self._log_buffer:
-                self.log.setPlainText(self.tr("Ready. Connect a device to begin."))
-            self._apply_find()
-
-            # Refresh the device list, then reuse _on_device_picked() so the
-            # selected row, tiles, scene, badge, and gates follow one path.
-            try:
-                self._refresh_device_list()
-            except Exception:
-                pass
-            self._display_key = device_key
-            if device_key is not None:
-                for row in range(self.device_list.count()):
-                    item = self.device_list.item(row)
-                    if item.data(Qt.ItemDataRole.UserRole) == device_key:
-                        self._on_device_picked(item)
-                        break
-
-            self.setWindowTitle(self.tr("FlashPilot"))
-            self._pending_ui_language = None
-            try:
-                self._nudge_toasts()
-            except Exception:
-                pass
-            self._toasts.show_ok(self.tr("Language changed."))
-            return True
+                # Always restore painting, including when the rebuild raises.
+                self.setUpdatesEnabled(True)
         except Exception as exc:  # noqa: BLE001
             # A language switch must never take down the main window.
             try:
@@ -8451,6 +9806,40 @@ class FlashPilotWindow(
                     self._style_combo(combo)
                 except Exception:
                     pass
+        # Rebuild the floating AI panel so it picks up the new theme colors.
+        if hasattr(self, "_ai_panel") and self._ai_panel is not None:
+            try:
+                # Re-apply the panel's stylesheet with current C values.
+                self._ai_panel.setStyleSheet(
+                    f"QFrame#aifloat {{ background: qlineargradient(x1:0,y1:0,x2:0,y2:1,"
+                    f" stop:0 {C['card']}, stop:1 {C['inset']});"
+                    f" border: 1px solid {C['border_hi']}; border-radius: 12px; }}"
+                )
+                # Re-style the close/page/minimize buttons.
+                for child in self._ai_panel.findChildren(QPushButton):
+                    if child.text() == "✕":
+                        child.setStyleSheet(
+                            f"QPushButton {{ background:{C['inset']}; border:1px solid {C['border']};"
+                            f" border-radius:4px; color:{C['text']}; font-size:14px; font-weight:700; }}"
+                            f"QPushButton:hover {{ background:{C['err_dim']}; border-color:{C['err']};"
+                            f" color:{C['err_hi']}; }}"
+                        )
+                    elif child.text() == "⤢":
+                        child.setStyleSheet(
+                            f"QPushButton {{ background:{C['inset']}; border:1px solid {C['border']};"
+                            f" border-radius:4px; color:{C['text']}; font-size:14px; font-weight:700; }}"
+                            f"QPushButton:hover {{ background:{C['card_hover']}; border-color:{C['border_hi']};"
+                            f" color:{C['accent']}; }}"
+                        )
+                    elif child.text() == "—":
+                        child.setStyleSheet(
+                            f"QPushButton {{ background:{C['inset']}; border:1px solid {C['border']};"
+                            f" border-radius:4px; color:{C['text']}; font-size:14px; font-weight:700; }}"
+                            f"QPushButton:hover {{ background:{C['card_hover']}; border-color:{C['border_hi']};"
+                            f" color:{C['accent']}; }}"
+                        )
+            except Exception:
+                pass
         # Force full repaint so cards/buttons pick up new gradients
         try:
             self.update()
@@ -8536,7 +9925,13 @@ class FlashPilotWindow(
                             self._ui.line.emit(f"[check] Downloaded {tag} to {dest}")
                         except Exception:
                             pass
-                        self._ui.ui.emit(lambda t=tag, fp=dest: self._prompt_install_update(t, fp))
+                    if self.settings.value("auto_install_update", True, type=bool):
+                        self._ui.ui.emit(lambda t=tag, fp=dest: self._execute_sudo_install(fp, tag=t))
+                    else:
+                        if self.settings.value("auto_install_update", True, type=bool):
+                            self._ui.ui.emit(lambda t=tag, fp=dest: self._execute_sudo_install(fp, tag=t))
+                        else:
+                            self._ui.ui.emit(lambda t=tag, fp=dest: self._prompt_install_update(t, fp))
                 else:
                     self._ui.ui.emit(lambda: self.show_toast(self.tr("Download failed"), self.tr("File missing after download."), "error"))
             except Exception as e:
@@ -8559,10 +9954,10 @@ class FlashPilotWindow(
             pill_grad=("#10b981", "#06b6d4"),
             ok_label="Later",
             secondary_label="Install Now",
-            secondary_callback=lambda fp=fpath: self._execute_sudo_install(fp)
+            secondary_callback=lambda fp=fpath, t=stable_tag: self._execute_sudo_install(fp, tag=t)
         )
 
-    def _execute_sudo_install(self, fpath):
+    def _execute_sudo_install(self, fpath, tag=""):
         import threading
 
         if not fpath or not os.path.exists(fpath) or not fpath.endswith(".deb"):
@@ -8606,6 +10001,11 @@ class FlashPilotWindow(
                         self._ui.line.emit("[check] Update installed - restarting into the new version ...")
                     except Exception:
                         pass
+                # Remember the freshly installed version so the first window
+                # after the restart can show a "what was added or changed"
+                # notice (_maybe_show_new_version_window).
+                if tag:
+                    self.settings.setValue("pending_new_version", tag)
                 self._ui.ui.emit(lambda: self.show_toast(self.tr("Update Installed"), self.tr("Restarting FlashPilot..."), "success"))
                 QTimer.singleShot(1500, self._restart_application)
             else:
@@ -8619,6 +10019,99 @@ class FlashPilotWindow(
                         pass
 
         threading.Thread(target=_worker, daemon=True).start()
+
+    # --- New version: post-install changelog window ------------------------------
+
+    def _changelog_path(self):
+        """Locate CHANGELOG.md — repo root in dev, /usr/share/flashpilot when installed."""
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        for cand in (os.path.join(root, "CHANGELOG.md"),
+                     "/usr/share/flashpilot/CHANGELOG.md"):
+            if os.path.isfile(cand):
+                return cand
+        return ""
+
+    def _changelog_section_for(self, version, path=None):
+        """The ``(title, bullets)`` of the CHANGELOG section for *version*.
+
+        Sections start with ``## <version>`` lines and run to the next one.
+        Returns ``None`` when the file is missing or no section matches the
+        version. ``path`` defaults to ``self._changelog_path()``.
+        """
+        path = self._changelog_path() if path is None else path
+        if not path or not os.path.isfile(path):
+            return None
+        try:
+            with open(path, encoding="utf-8") as fh:
+                lines = fh.read().splitlines()
+        except OSError:
+            return None
+        sections = []
+        for line in lines:
+            if line.startswith("## "):
+                sections.append((line[3:].strip(), []))
+            elif sections and line.startswith("- "):
+                sections[-1][1].append(line[2:].strip())
+        for title, bullets in sections:
+            if title.split("(")[0].strip() == version:
+                return title, bullets[:30]
+        return sections[0] if sections else None
+
+    def _show_new_version_window(self, version):
+        """One-shot "what was added or changed" window after a version install."""
+        section = self._changelog_section_for(version) if version else None
+        bullets = section[1] if section else []
+        body = "\n".join(f"  • {b}" for b in bullets) if bullets else self.tr("No detailed change list was found.")
+        self._show_centered_notice(
+            self.tr("FlashPilot {version} — what was added or changed").format(version=version or "installed"),
+            body,
+            pill=self.tr("WHAT'S NEW"),
+            pill_grad=("#f59e0b", "#f97316"),
+        )
+
+    def _maybe_show_new_version_window(self):
+        """On startup, show the changelog window once per new version.
+
+        Two triggers share this one-shot window: an in-app update that
+        installed since the last run (``pending_new_version``), and the first
+        launch of a version this profile has not seen yet — which covers the
+        very first run after downloading the .deb, where no auto-update ran.
+        """
+        import os as _os
+        from python.core import APP_VERSION
+
+        version = self.settings.value("pending_new_version", "", type=str)
+        if version:
+            self.settings.remove("pending_new_version")
+        else:
+            seen = self.settings.value("whats_new_seen_version", "", type=str)
+            if seen == APP_VERSION:
+                return
+            version = APP_VERSION
+        # Tests redirect QSettings to a throwaway dir, so every session would
+        # look like a first run; the overlay would then leak into golden
+        # inventory captures. The flag is still consumed above so the state
+        # stays consistent; only the show is skipped. Tests that exercise the
+        # real show path clear the guard themselves (monkeypatch.delenv).
+        if _os.environ.get("FLASHPILOT_SUPPRESS_WHATS_NEW"):
+            return
+        # Stamp the *installed* version, never the pending tag: this marker
+        # only feeds the first-run check above, so a stale pending tag (e.g.
+        # from an aborted install) can never re-show the dialog on every
+        # later launch. Stamp before showing: a crash mid-show must not loop.
+        self.settings.setValue("whats_new_seen_version", APP_VERSION)
+        if getattr(self, "_new_version_window_open", False):
+            return
+        self._new_version_window_open = True
+
+        def _show():
+            self._new_version_window_open = False
+            try:
+                self._show_new_version_window(version)
+            except Exception:
+                pass
+
+        QTimer.singleShot(500, _show)
 
     def _restart_application(self):
         import os
@@ -8686,7 +10179,10 @@ class FlashPilotWindow(
                             self._ui.line.emit(f"[check] Downloaded {tag} to {dest}")
                         except Exception:
                             pass
-                        self._ui.ui.emit(lambda t=tag, fp=dest: self._prompt_install_update(t, fp))
+                        if self.settings.value("auto_install_update", True, type=bool):
+                            self._ui.ui.emit(lambda t=tag, fp=dest: self._execute_sudo_install(fp, tag=t))
+                        else:
+                            self._ui.ui.emit(lambda t=tag, fp=dest: self._prompt_install_update(t, fp))
                 else:
                     self._ui.ui.emit(lambda: self.show_toast(self.tr("Download failed"), self.tr("File missing after download."), "error"))
             except Exception as e:
@@ -8709,10 +10205,10 @@ class FlashPilotWindow(
             pill_grad=("#10b981", "#06b6d4"),
             ok_label="Later",
             secondary_label="Install Now",
-            secondary_callback=lambda fp=fpath: self._execute_sudo_install(fp)
+            secondary_callback=lambda fp=fpath, t=stable_tag: self._execute_sudo_install(fp, tag=t)
         )
 
-    def _execute_sudo_install(self, fpath):
+    def _execute_sudo_install(self, fpath, tag=""):
         import threading
 
         if not fpath or not os.path.exists(fpath) or not fpath.endswith(".deb"):
@@ -8756,6 +10252,11 @@ class FlashPilotWindow(
                         self._ui.line.emit("[check] Update installed - restarting into the new version ...")
                     except Exception:
                         pass
+                # Remember the freshly installed version so the first window
+                # after the restart can show a "what was added or changed"
+                # notice (_maybe_show_new_version_window).
+                if tag:
+                    self.settings.setValue("pending_new_version", tag)
                 self._ui.ui.emit(lambda: self.show_toast(self.tr("Update Installed"), self.tr("Restarting FlashPilot..."), "success"))
                 QTimer.singleShot(1500, self._restart_application)
             else:
@@ -8931,7 +10432,7 @@ class FlashPilotWindow(
             )
             ahead_of_stable = bool(stable_tag) and stable_tuple < current_tuple and not promote_to_stable
             # Beta upgrade only when numerically higher than what we run
-            # (1.2.1-beta does not beat running 1.2.1; it beats 1.2.0).
+            # (1.2.2-beta does not beat running 1.2.2; it beats 1.2.1).
             # Also treat same numeric but beta alpha newer (beta.1 -> beta.2) as update.
             newer_beta = False
             if beta_tag:
@@ -8943,7 +10444,7 @@ class FlashPilotWindow(
                     newer_beta = beta_tag != current
 
             # Check if user is running a beta version – always warn and show
-            # the real latest stable (1.2.0) vs beta (1.2.1-beta.1) distinction.
+            # the real latest stable (1.2.2) vs beta (1.2.2-beta.1) distinction.
             if current_alpha:
                 # User is on beta - warn them and show stable version
                 if hasattr(self, "_ui") and self._ui:
@@ -8976,7 +10477,10 @@ class FlashPilotWindow(
                             if os.path.exists(fpath) and hasattr(self, "_ui") and self._ui:
                                 try:
                                     self._ui.line.emit(f"[check] Automatically downloaded {stable_tag} to {fpath}")
-                                    self._ui.ui.emit(lambda tag=stable_tag, fp=fpath: self._prompt_install_update(tag, fp))
+                                    if self.settings.value("auto_install_update", True, type=bool):
+                                        self._ui.ui.emit(lambda t=stable_tag, fp=fpath: self._execute_sudo_install(fp, tag=t))
+                                    else:
+                                        self._ui.ui.emit(lambda tag=stable_tag, fp=fpath: self._prompt_install_update(tag, fp))
                                 except Exception:
                                     pass
                         except Exception as dl_err:
@@ -10049,11 +11553,6 @@ class FlashPilotWindow(
                     pass
             elif play_url:
                 env["FRP_DPC_APK_URL"] = play_url
-            if choice == "ours":
-                mail = _os.environ.get("FP_ACCESS_EMAIL", "flashpilot@local")
-                env["FRP_DPC_EXTRAS_JSON"] = (
-                    '{"android.app.extra.PROVISIONING_ADMIN_EXTRAS_BUNDLE":'
-                    f'{{"fp_email":"{mail}"}}}}')
             out = _bridge._run(["flow-run", "mdm_qr"], timeout=60, env=env)
             if have_apk:
                 self._serve_qr_dir("mdm_qr/serve")
@@ -10150,20 +11649,32 @@ class FlashPilotWindow(
             return "127.0.0.1"
 
     def _apk_cert_hash(self, apk):
-        """SHA-256 (base64url) of the APK's v1 signing cert — the same
-        chain build.sh and the Rust flow use (openssl needs -out for DER)."""
-        import base64, hashlib, subprocess, tempfile, os as _os
+        """SHA-256 (base64url) of the APK's v1 signing cert DER.
+
+        Matches the Rust flow (`dpc_cert_checksum_b64url`) and
+        PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM: the checksum is over the
+        certificate DER itself. `openssl pkcs7 -print_certs` renders text/PEM,
+        never DER, so the PEM block is extracted and decoded here — hashing
+        openssl's text output silently produced a checksum the setup wizard
+        rejects.
+        """
+        import base64, hashlib, re, subprocess
         rsa = subprocess.run(["unzip", "-p", apk, "META-INF/*.RSA"],
                              capture_output=True).stdout
         if not rsa:
             return ""
-        tmp = tempfile.NamedTemporaryFile(suffix=".der", delete=False)
-        tmp.close()
-        subprocess.run(["openssl", "pkcs7", "-inform", "DER", "-in", "/dev/stdin",
-                        "-print_certs", "-outform", "DER", "-out", tmp.name],
-                       input=rsa, capture_output=True)
-        cert = open(tmp.name, "rb").read()
-        _os.unlink(tmp.name)
+        p = subprocess.run(["openssl", "pkcs7", "-inform", "DER",
+                            "-print_certs", "-outform", "PEM"],
+                           input=rsa, capture_output=True)
+        m = re.search(
+            b"-----BEGIN CERTIFICATE-----\\n(.*?)\\n-----END CERTIFICATE-----",
+            p.stdout, re.DOTALL)
+        if not m:
+            return ""
+        try:
+            cert = base64.b64decode(b"".join(m.group(1).split()))
+        except Exception:
+            return ""
         if not cert:
             return ""
         h = hashlib.sha256(cert).digest()
@@ -10412,6 +11923,10 @@ class FlashPilotWindow(
         other_android = state.get("other_android", [])
         adb_devs = state.get("adb", [])
         mode = state["mode"]
+        # If ADB is available, never badge as plain MTP — promote to ADB.
+        if adb_devs:
+            if "ADB" not in str(mode).upper():
+                mode = "ADB ENABLED (debug composite) - normal boot"
         self.badge.set_state(mode)
         self._last_spd_target = (
             f"{spd_devs[0]['bus']}:{spd_devs[0]['address']}" if spd_devs else None
@@ -10555,10 +12070,11 @@ class FlashPilotWindow(
         elif mtk_devs:
             d = mtk_devs[0]
             pid = d.get("pid")
-            stage = {0x0003: "MediaTek BROM", 0x2000: "MediaTek Preloader",
-                     0x0004: "MediaTek Download Agent",
-                     0x1004: "MediaTek Download Agent"}.get(
-                pid, "MediaTek device (normal boot)")
+            vid = d.get("vid", mtk.MTK_VID)
+            _stage_key = mtk.pid_stage(pid)
+            stage = (mtk.stage_label(_stage_key)[0]
+                     if _stage_key != "other"
+                     else "MediaTek device (normal boot)")
             self.orb.set_connected(True)
             self.scene.set_connected(True)
             mfr = d.get("manufacturer") or ""
@@ -10586,7 +12102,7 @@ class FlashPilotWindow(
             
             self._set_conn_glow(C["warn"])
             self.conn_state.setText(
-                f"0e8d:{pid:04x} · {stage}\n{vendor_display}\nbus {d['bus']} · addr {d['address']}"
+                f"{vid:04x}:{pid:04x} · {stage}\n{vendor_display}\nbus {d['bus']} · addr {d['address']}"
             )
             self.conn_state.setStyleSheet(
                 f"color:{C['warn']}; font-size:12px; font-weight:600; background:transparent;"
@@ -10898,7 +12414,27 @@ class FlashPilotWindow(
         try:
             self.orb.set_connected(True)
             self.scene.set_connected(True)
-            transports = row.get("transports", []) or ["USB"]
+            transports = list(row.get("transports", []) or ["USB"])
+            # Prefer ADB when present OR when ADB is actually working for this
+            # device: a device exposing only MTP on USB but with a live ADB
+            # session should badge as ADB, not MTP.
+            adb_live = False
+            try:
+                # Check cached adb_devs for a serial match first.
+                serial = (row.get("usb", {}) or {}).get("serial") or (row.get("adb", {}) or {}).get("serial")
+                adb_devs = getattr(self, "_last_adb_devs", None) or []
+                if serial and any(str(d.get("serial", "")).strip() == str(serial).strip() for d in adb_devs):
+                    adb_live = True
+                # Only promote if this device is the sole connected device
+                # with live ADB (avoid false positives on multi-device setups).
+                if not adb_live and adb_devs and len(adb_devs) == 1:
+                    adb_live = True
+            except Exception:
+                pass
+            if adb_live and "ADB" not in (t.upper() for t in transports):
+                transports = ["ADB"] + transports
+            if "ADB" in (t.upper() for t in transports):
+                transports = ["ADB"] + [t for t in transports if t.upper() != "ADB"]
             self.scene.set_vendor(transports[0].upper(), C["ok"])
             self._set_conn_glow(C["ok"])
             self.conn_state.setText(row.get("label", key))
@@ -10909,18 +12445,22 @@ class FlashPilotWindow(
             # device: it previously showed the whole-bus mode, so a
             # Qualcomm-normal setup kept reading MTP even after switching
             # to a phone in ADB mode.
-            badge_mode = {
-                "ADB": "ADB ENABLED (debug composite) - normal boot",
-                "FASTBOOT": "FASTBOOT MODE (bootloader unlocked / fastboot)",
-                "Download mode": "DOWNLOAD MODE (Samsung Odin / Download)",
-                "Samsung BROM": "SAMSUNG BROM",
-                "MTK BROM": "MTK BROM (bootrom)",
-                "MTK": "MTK (download agent)",
-                "EDL": "EDL MODE (Qualcomm Emergency Download)",
-                "SPD": "SPD DOWNLOAD (Unisoc download mode)",
-                "MTP": "MTP (media transfer)",
-                "USB": "USB DEVICE (vendor-specific / diag)",
-            }.get(transports[0], transports[0])
+            # ADB wins over MTP only when ADB is actually live for this
+            # device (serial match or single-device with adb_devs).
+            if adb_live:
+                badge_mode = "ADB ENABLED (debug composite) - normal boot"
+            else:
+                badge_mode = {
+                    "ADB": "ADB ENABLED (debug composite) - normal boot",
+                    "FASTBOOT": "FASTBOOT MODE (bootloader unlocked / fastboot)",
+                    "Download mode": "DOWNLOAD MODE (Samsung Odin / Download)",
+                    "MTK BROM": "MTK BROM (bootrom)",
+                    "MTK": "MTK (download agent)",
+                    "EDL": "EDL MODE (Qualcomm Emergency Download)",
+                    "SPD": "SPD DOWNLOAD (Unisoc download mode)",
+                    "MTP": "MTP (media transfer)",
+                    "USB": "USB DEVICE (vendor-specific / diag)",
+                }.get(transports[0], transports[0])
             try:
                 self.badge.set_state(badge_mode)
             except Exception:
@@ -10954,9 +12494,52 @@ class FlashPilotWindow(
         except Exception:
             pass
 
+    def _publish_model(self, model, serial=None, suffix=""):
+        """Cache the RAW model and log it once per (serial, model).
+
+        The display name may be decorated later ("Brand · Model"); caching that
+        decorated string here made the raw getprop value look "new" on the next
+        3 s poll, so the console re-logged the same device forever.
+        """
+        if not model:
+            return
+        self._cached_model = model
+        key = (serial or "", model)
+        if key != getattr(self, "_last_logged_model", None):
+            self._last_logged_model = key
+            self._ui.line.emit(f"Device Model: {model}{suffix}")
+
+    def _mtp_refusal_hint(self, dev, info=None, exc=None):
+        """Console copy for a refused/unavailable MTP probe on a Samsung
+        normal-boot MTP device: the phone is likely on a locked/FRP screen.
+
+        Runs at the bridge.mtp_info consumption points inside the poll and
+        deep-dump workers; accepts either core contract (old: BridgeError /
+        None, new: refusal-bearing result — see _mtp_probe_refused). Throttled
+        to once per device port until a probe succeeds or the device goes
+        away, so the 3 s poll cannot spam the console.
+        """
+        try:
+            if not _is_samsung_normal_boot_mtp(dev):
+                return
+            if not _mtp_probe_refused(info, exc):
+                # A working MTP session re-arms the hint for a later refusal.
+                self._mtp_refusal_hint_key = None
+                return
+            key = (f"{dev.get('vid'):04x}:{dev.get('pid'):04x}"
+                   f"@{dev.get('bus')}:{dev.get('address')}")
+            if getattr(self, "_mtp_refusal_hint_key", None) == key:
+                return  # already surfaced for this port — no console spam
+            self._mtp_refusal_hint_key = key
+            self._ui.line.emit(self.tr(
+                "MTP session refused — the phone may be on a locked/FRP screen; unlock the screen and retry."))
+        except Exception:
+            pass
+
     def _update_device_info(self, connected, pid, mode, fallback_model=None):
         if not connected:
             self._cached_model = None
+            self._cached_model_display = None
             self._cached_adb_status = None
             self._cached_build = None
             self._cached_android = None
@@ -10969,6 +12552,8 @@ class FlashPilotWindow(
             self._device_connected = False
             self._last_has_adb = False
             self._last_usb_product = None
+            # Re-arm the MTP-refusal hint for the next connection.
+            self._mtp_refusal_hint_key = None
             try:
                 self._detailed_logged = False
                 self._usb_dumped = False
@@ -10985,7 +12570,9 @@ class FlashPilotWindow(
             self._last_usb_product = fallback_model
         # Show known model immediately from USB/MTP without waiting for
         # background ADB/AT probe - avoids "--" flash and hard-coded "adb".
-        immediate = self._cached_model or fallback_model
+        # Prefer the decorated "Brand · Model" when we already resolved it.
+        immediate = (getattr(self, "_cached_model_display", None)
+                     or self._cached_model or fallback_model)
         if immediate is None:
             immediate = f"0x{pid:04x}" if pid is not None else "--"
         # Guard: never show literal "adb" as model
@@ -11194,9 +12781,7 @@ class FlashPilotWindow(
                                     serial_prop = _ser
                         except Exception:
                             pass
-                    if model and model != self._cached_model:
-                        self._cached_model = model
-                        self._ui.line.emit(f"Device Model: {model}")
+                    self._publish_model(model, serial)
                     # Update vendor badge with model name (e.g., "TECNO KG6")
                     display_name = model or (mfr or brand)
                     if display_name and display_name.lower() != "samsung":
@@ -11267,6 +12852,9 @@ class FlashPilotWindow(
                                 target_u = f"{_sam_mtp_u['vid']:04x}:{_sam_mtp_u['pid']:04x}@{_sam_mtp_u['bus']}:{_sam_mtp_u['address']}"
                                 try:
                                     info_u = bridge.mtp_info(target_u, timeout_ms=5000)
+                                    # Consumption point: refused/unavailable MTP
+                                    # probe on a normal-boot Samsung -> hint.
+                                    self._mtp_refusal_hint(_sam_mtp_u, info=info_u)
                                     if isinstance(info_u, dict):
                                         if info_u.get("model"):
                                             cand_u = info_u["model"].strip()
@@ -11276,12 +12864,12 @@ class FlashPilotWindow(
                                             build_id = info_u["device_version"].strip()
                                         if info_u.get("serial_number") and not serial_prop:
                                             serial_prop = info_u["serial_number"].strip()
-                                except Exception:
-                                    pass
+                                except Exception as _mtp_exc:
+                                    self._mtp_refusal_hint(_sam_mtp_u, exc=_mtp_exc)
                             if not model:
                                 # Try AT model (diag port)
                                 _sam_at = mtp.find_samsung() or {}
-                                _is_dl_u = _sam_at.get("pid") in (0x685d, 0x685c, 0x685e) or _sam_at.get("mode") == "samsung-odin"
+                                _is_dl_u = _sam_at.get("pid") in (0x685d, 0x685e) or _sam_at.get("mode") == "samsung-odin"
                                 if not _is_dl_u and mtp.is_diag_config(_sam_at):
                                     cand_at = mtp.read_model_via_at(timeout_ms=5000)
                                     if cand_at and cand_at.lower() != "adb":
@@ -11302,12 +12890,13 @@ class FlashPilotWindow(
                                         model = self._last_usb_product
                                 except Exception:
                                     pass
-                            if model and model != self._cached_model:
-                                self._cached_model = model
-                                self._ui.line.emit(f"Device Model: {model} (via USB/MTP while ADB unauthorized)")
-                                # Keep phone image vendor in sync with Device Model
-                                if hasattr(self, "scene") and self.scene and model.lower() != "samsung":
-                                    self.scene.set_vendor(model.upper(), C["ok"])
+                            self._publish_model(
+                                model, serial_prop or _unauth_serial,
+                                suffix=" (via USB/MTP while ADB unauthorized)",
+                            )
+                            # Keep phone image vendor in sync with Device Model
+                            if hasattr(self, "scene") and self.scene and model.lower() != "samsung":
+                                self.scene.set_vendor(model.upper(), C["ok"])
                         except Exception:
                             pass
                 elif any(d["state"] == "offline" for d in adb_devs):
@@ -11323,10 +12912,9 @@ class FlashPilotWindow(
                                 _ser_off = (_sam_off.get("serial") or "").strip()
                                 if _cand_off and _cand_off.lower() != "adb" and not model:
                                     model = _cand_off
-                                    if model and model != self._cached_model:
-                                        self._cached_model = model
-                                        if hasattr(self, "scene") and self.scene:
-                                            self.scene.set_vendor(model.upper(), C["warn"])
+                                    self._publish_model(model, serial_prop)
+                                    if hasattr(self, "scene") and self.scene:
+                                        self.scene.set_vendor(model.upper(), C["warn"])
                                 if _ser_off and not serial_prop:
                                     serial_prop = _ser_off
                         except Exception:
@@ -11341,24 +12929,25 @@ class FlashPilotWindow(
                                 target = f"{_sam_mtp['vid']:04x}:{_sam_mtp['pid']:04x}@{_sam_mtp['bus']}:{_sam_mtp['address']}"
                                 try:
                                     info = bridge.mtp_info(target, timeout_ms=5000)
+                                    # Consumption point: refused/unavailable MTP
+                                    # probe on a normal-boot Samsung -> hint.
+                                    self._mtp_refusal_hint(_sam_mtp, info=info)
                                     if isinstance(info, dict):
                                         if info.get("model") and not model:
                                             cand = info["model"].strip()
                                             if cand and cand.lower() != "adb":
                                                 model = cand
-                                                if model and model != self._cached_model:
-                                                    self._cached_model = model
-                                                    self._ui.line.emit(f"Device Model: {model} (via MTP)")
+                                                self._publish_model(
+                                                    model, serial_prop,
+                                                    suffix=" (via MTP)")
                                         if info.get("device_version") and not build_id:
                                             build_id = info["device_version"].strip()
                                         if info.get("serial_number") and not serial_prop:
                                             serial_prop = info["serial_number"].strip()
                                         if info.get("manufacturer") and not mfr:
                                             mfr = info["manufacturer"].strip()
-                                except bridge.BridgeError:
-                                    pass
-                                except Exception:
-                                    pass
+                                except Exception as _mtp_exc:
+                                    self._mtp_refusal_hint(_sam_mtp, exc=_mtp_exc)
                         except Exception:  # noqa: BLE001
                             pass
                     if not model:
@@ -11369,21 +12958,19 @@ class FlashPilotWindow(
                             # there is NO AT channel there, only a bulk session.
                             # Attempting AT on it spams 'bulk read: timed out'
                             # every poll. Only probe AT when not in download mode.
-                            _is_dl = _sam.get("pid") in (0x6601, 0x685d, 0x685c, 0x685e, 0x68c3, 0x68ef, 0x4eee, 0x4eef) \
+                            _is_dl = _sam.get("pid") in (0x6601, 0x685d, 0x685e, 0x68c3, 0x68ef, 0x4eee, 0x4eef) \
                                 or _sam.get("mode") == "samsung-odin"
                             if not _is_dl and mtp.is_diag_config(_sam):
                                 model = mtp.read_model_via_at(timeout_ms=5000)
-                                if model and model != self._cached_model:
-                                    self._cached_model = model
-                                    self._ui.line.emit(
-                                        f"Device Model: {model} (via AT channel)"
-                                    )
+                                self._publish_model(
+                                    model, serial_prop,
+                                    suffix=" (via AT channel)")
                         except Exception:  # noqa: BLE001
                             pass
                     # No automatic Odin model probe here - by design. Probing
                     # opens a USB session on the download-mode port, and an
                     # unsolicited background probe contends with (and breaks)
-                    # explicit user actions (FUS Detect, flashing). The model
+                    # explicit user actions (Firmware Hub Detect, flashing). The model
                     # for download-mode phones is resolved on demand by those
                     # actions, which publish it to _cached_model.
                     # Last fallback for non-ADB: use USB product/serial strings directly (target phone)
@@ -11408,18 +12995,18 @@ class FlashPilotWindow(
                     if not adb_devs:
                         adb_status = "Not connected"
                 self._cached_adb_status = adb_status
-                # --- Live resolver override: real serial / android / build (no fake 01234...) ---
+                # --- Live resolver override: real serial / android / build (no placeholder 01234...) ---
                 try:
                     # Pass the display-fixed serial: the live resolver must
                     # probe the device the user is inspecting, or its cached
                     # first-device identity overrides the selection (the
                     # "click modem, details fall back to kg6" bug).
                     live = device_info.get_live_identity(serial or None)
-                    # live serial is already filtered fake; prefer it over cached/usb placeholder
-                    if live.get("serial") and not device_info._is_fake_serial(live["serial"]):
+                    # live serial is already filtered stub; prefer it over cached/usb placeholder
+                    if live.get("serial") and not device_info._is_stub_serial(live["serial"]):
                         # Only override if we don't have a trusted ADB serial, or live is more complete
                         # For Apple, live serial is UDID/SerialNumber — always prefer
-                        if not serial_prop or device_info._is_fake_serial(serial_prop) or live["serial"] != serial_prop:
+                        if not serial_prop or device_info._is_stub_serial(serial_prop) or live["serial"] != serial_prop:
                             serial_prop = live["serial"]
                     if live.get("android_ver"):
                         android_ver = live["android_ver"]
@@ -11461,14 +13048,14 @@ class FlashPilotWindow(
                     emit_model = f"{live_brand} · {emit_model}"
                 self._ui.metric.emit("Device Model", emit_model)
                 self._ui.metric.emit("ADB Status", adb_status)
-                # Extended info: build, android, serial (cached) — filtered fake serial
+                # Extended info: build, android, serial (cached) — filtered stub serial
                 if build_id and build_id != self._cached_build and build_id.strip().lower() not in ("adb",):
                     self._cached_build = build_id
                 if android_ver and android_ver != self._cached_android and android_ver.strip().lower() not in ("adb",):
                     self._cached_android = android_ver
-                # Filter fake serial before caching/emitting
+                # Filter stub serial before caching/emitting
                 try:
-                    if serial_prop and device_info._is_fake_serial(serial_prop):
+                    if serial_prop and device_info._is_stub_serial(serial_prop):
                         serial_prop = ""
                 except Exception:
                     pass
@@ -11478,9 +13065,9 @@ class FlashPilotWindow(
                 build_out = build_id or self._cached_build or "--"
                 android_out = android_ver or self._cached_android or "--"
                 serial_out = serial_prop or self._cached_serial or "--"
-                # Final fake filter on emit
+                # Final stub filter on emit
                 try:
-                    if serial_out != "--" and device_info._is_fake_serial(serial_out):
+                    if serial_out != "--" and device_info._is_stub_serial(serial_out):
                         serial_out = "--"
                 except Exception:
                     pass
@@ -11490,11 +13077,14 @@ class FlashPilotWindow(
                 # Log detailed info once per connection (throttled)
                 try:
                     if emit_model not in ("--",) and not emit_model.startswith("0x"):
-                        should_log = not getattr(self, "_detailed_logged", False) or emit_model != getattr(self, "_last_logged_model", None)
+                        # Compare against the DISPLAY name, not _last_logged_model:
+                        # that attribute holds _publish_model's (serial, raw-model)
+                        # key, and mixing the two made every 3 s poll re-log.
+                        should_log = not getattr(self, "_detailed_logged", False) or emit_model != getattr(self, "_cached_model_display", None)
                         if should_log and (build_id or android_ver or serial_prop):
                             self._ui.line.emit(f"Device Info: Model {emit_model} | Build {build_id or self._cached_build or 'unknown'} | Android {android_ver or self._cached_android or 'unknown'} | Serial {serial_prop or self._cached_serial or 'unknown'}")
                             self._detailed_logged = True
-                            self._last_logged_model = emit_model
+                            self._cached_model_display = emit_model
                 except Exception:
                     pass
                 # Deep USB/MTP dump when Build/Android still unknown (dig deeper — no hardcoded text)
@@ -11516,8 +13106,12 @@ class FlashPilotWindow(
                                     try:
                                         info_raw = bridge.mtp_info(tgt, timeout_ms=4000)
                                         self._ui.line.emit(f"MTP raw {tgt}: {info_raw}")
+                                        # Consumption point: refused/unavailable
+                                        # MTP probe on a normal-boot Samsung -> hint.
+                                        self._mtp_refusal_hint(d, info=info_raw)
                                     except Exception as e:
                                         self._ui.line.emit(f"MTP {tgt} failed: {e}")
+                                        self._mtp_refusal_hint(d, exc=e)
                             # Also dump ADB raw for correlation
                             try:
                                 adb_raw = bridge._run(["adb-devices"], timeout=8)
@@ -11556,9 +13150,11 @@ class FlashPilotWindow(
                     if emit_model not in ("--",) and not emit_model.startswith("0x"):
                         lower_em = emit_model.strip().lower()
                         if lower_em not in ("samsung", "mediatek", "qualcomm", "adb", "samsung_android"):
-                            # Update cached model for immediate vendor display next time
-                            if emit_model != self._cached_model:
-                                self._cached_model = emit_model
+                            # Remember the decorated name for immediate display
+                            # next tick; _cached_model stays the RAW getprop
+                            # model or the raw value looks "new" every poll.
+                            if emit_model != self._cached_model_display:
+                                self._cached_model_display = emit_model
                             # Use ui signal to touch widgets on main thread
                             self._ui.ui.emit(lambda em=emit_model: self.scene.set_vendor(em.upper(), C["ok"]) if hasattr(self, "scene") and self.scene else None)
                 except Exception:
@@ -11645,7 +13241,7 @@ class FlashPilotWindow(
         """Top of the window's content area, in window coordinates.
 
         A 340 px toast occupies the top-right corner, which is exactly where
-        the OEM tool chips (FUS / MTK / Qualcomm / SPD) and the console's
+        the OEM tool chips (Firmware Hub / MTK / Qualcomm / SPD) and the console's
         header / toolbar chips (Copy, Save, Clear, Wrap, Find…) sit. Clearing
         only the title bar still laid the toast over them, so the anchor goes
         below all of that chrome — at the console transcript's top edge, which
@@ -11721,8 +13317,31 @@ class FlashPilotWindow(
             self._apply_default_dock_split()
         if hasattr(self, "_body_splitter"):
             self._apply_default_body_split()
+        if hasattr(self, "_ai_panel"):
+            self._ai_panel_keep_on_screen()
 
     # ----------------------------- device scan ----------------------------
+    def _phone_retry_candidate(self):
+        """Freshest recently-seen phone port eligible for a detect-retry.
+
+        Returns ``(port, label)`` or ``(None, "")``. Eligibility: the port
+        held a normal-boot phone in the last 10 minutes, and no retry ran on
+        it in the last 30 seconds — the cooldown is what stops a stuck device
+        from being reset over and over by repeated F5 presses.
+        """
+        seen = getattr(self, "_phone_ports_seen", None) or {}
+        cooldown = getattr(self, "_phone_retry_cooldown", None) or {}
+        now = _time.monotonic()
+        best_port, best_label, best_ts = None, "", 0.0
+        for port, (ts, label) in seen.items():
+            if now - ts > 600:  # seen too long ago: the phone probably left
+                continue
+            if now - cooldown.get(port, 0.0) < 30:  # retried recently
+                continue
+            if ts > best_ts:
+                best_port, best_label, best_ts = port, label, ts
+        return best_port, best_label
+
     def refresh_device(self):
         def work():
             lines = []
@@ -11732,6 +13351,23 @@ class FlashPilotWindow(
             except bridge.BridgeError as e:
                 self._ui.status.emit(f"bridge error: {e}")
                 return
+
+            # Remember which stable port paths held normal-boot phones, so a
+            # later scan that comes up empty can offer the bounded
+            # reset-and-re-scan fallback (detect-retry) instead of a bare
+            # "no phone" report. Flashing-stage rows are not remembered: a
+            # BROM/EDL/Odin device must never be port-reset.
+            now = _time.monotonic()
+            seen = getattr(self, "_phone_ports_seen", None) or {}
+            for d in usb:
+                if not isinstance(d, dict):
+                    continue
+                port = d.get("port_numbers")
+                if port and d.get("mode") in (
+                    "mediatek", "android-adb", "android-mtp", "google", "motorola",
+                ):
+                    seen[port] = (now, d.get("product") or d.get("manufacturer") or "")
+            self._phone_ports_seen = seen
 
             # Buckets come from the Rust-classified merged rows (no VID
             # tables down here); the raw detect_usb dicts, matched by
@@ -11807,6 +13443,47 @@ class FlashPilotWindow(
                     )
             else:
                 lines.append("No phone detected over USB (plug it in, check cable/port)")
+                # The phone was on the bus moments ago: before telling the
+                # user to replug, try the bounded reset fallback — one port
+                # reset max, only for a normal-boot device we remember, never
+                # while an operation is running, and never twice in a row
+                # (cooldown) so a stuck device cannot be reset in a loop.
+                retry_port, retry_label = self._phone_retry_candidate()
+                if retry_port and _flows_running() == 0:
+                    lines.append(
+                        f"  [retry] {retry_label or 'phone'} was on port {retry_port} — "
+                        "re-scanning it (port reset if wedged) ..."
+                    )
+                    try:
+                        report = bridge.detect_retry(retry_port, timeout=8)
+                    except bridge.BridgeError as e:
+                        report = {"reset": False, "recovered": False, "reason": str(e)}
+                    reason = report.get("reason", "")
+                    if report.get("recovered"):
+                        lines.append(
+                            f"  [retry] recovered on port {retry_port}"
+                            + (" (port reset sent)" if report.get("reset") else "")
+                        )
+                        for d in report.get("devices", []):
+                            lines.extend(_fmt_usb_full(d))
+                        self._phone_ports_seen[retry_port] = (
+                            _time.monotonic(), retry_label or "")
+                        # Rebuild the whole view now that the phone is back.
+                        self.refresh_device()
+                        return
+                    # Any failed attempt (reset sent and lost, or still absent)
+                    # arms the cooldown so the same port is not retried in a
+                    # loop on the next F5.
+                    cooldown = getattr(self, "_phone_retry_cooldown", None) or {}
+                    cooldown[retry_port] = _time.monotonic()
+                    self._phone_retry_cooldown = cooldown
+                    if report.get("reset"):
+                        lines.append(
+                            f"  [retry] port reset sent but the device did not come "
+                            f"back: {reason}. Replug the cable."
+                        )
+                    else:
+                        lines.append(f"  [retry] {reason}")
 
             if hid:
                 lines.append("HID targets (download mode):")
@@ -11845,34 +13522,16 @@ class FlashPilotWindow(
 
     # ----------------------------- battery repair --------------------------
     def _battery_report(self, device_key=None):
-        """ADB battery diagnostics with accurate health estimation: reads the
-        fuel-gauge sysfs (charge_full / charge_full_design -> health %), plus
-        dumpsys battery / batteryproperties and top consumers."""
+        """ADB battery diagnostics: runs the Rust `battery_health` flow which
+        reads the fuel-gauge sysfs + BatteryService, performs an automatic
+        load test (runs over USB; trusted only when the stress measurably
+        changes the battery current) and prints a plain
+        verdict: GOOD, AGING, WEAK/REPLACE or NOT ENOUGH DATA with the exact
+        next step."""
         prep = self._adb_begin("Battery report", "battery_report", device_key)
         if prep[0] is None:
             return
         serial, device_key, flux = prep
-
-        def _sysfs(path):
-            try:
-                return bridge.adb_shell(f"cat {path}", timeout=8, serial=serial, rescue=False).strip()
-            except bridge.BridgeError:
-                return None
-            except Exception:  # noqa: BLE001
-                return None
-
-        def _health_desc(pct):
-            if pct is None:
-                return None
-            if pct >= 90:
-                return "Excellent"
-            if pct >= 80:
-                return "Good"
-            if pct >= 70:
-                return "Fair - degrading, may need replacement soon"
-            if pct >= 50:
-                return "Poor - significant capacity loss"
-            return "Critical - replace the battery"
 
         def work():
             if flux:
@@ -11887,168 +13546,31 @@ class FlashPilotWindow(
                 self._ui.line.emit(line)
 
             try:
-                emit(f"[step] Battery report on {serial}")
-                lines = ["=== Battery Report ==="]
-
-                # -- fuel gauge (accurate health) --
-                charge_full = _sysfs("/sys/class/power_supply/battery/charge_full")
-                charge_design = _sysfs(
-                    "/sys/class/power_supply/battery/charge_full_design"
-                )
-                lines.append("--- Fuel gauge (sysfs) ---")
-                health = None
-                cf_mah = None
-                cd_mah = None
-                try:
-                    if charge_full and charge_design:
-                        cf = int(charge_full)
-                        cd = int(charge_design)
-                        # Device units vary: charge_full is normally µAh but
-                        # some kernels report charge_full_design scaled (mAh,
-                        # x10µAh, etc.). Try plausible interpretations and pick
-                        # the one that yields a sane health % (30..120).
-                        best = None
-                        for cf_u in (cf, cf * 1000):
-                            for cd_u in (cd, cd * 10, cd * 100, cd * 1000, cd / 10):
-                                if cd_u <= 0:
-                                    continue
-                                pct = cf_u / cd_u * 100.0
-                                if 30.0 <= pct <= 120.0:
-                                    if best is None or abs(pct - 100) < abs(best - 100):
-                                        best = pct
-                                        cf_mah = cf_u / 1000
-                                        cd_mah = cd_u / 1000
-                        if best is not None:
-                            health = best
-                            lines.append(
-                                f"   Battery health : {health:.1f}%  "
-                                f"({_health_desc(health)})"
-                            )
-                            lines.append(
-                                f"   Full capacity  : {cf_mah:.0f} mAh  "
-                                f"(design {cd_mah:.0f} mAh)"
-                            )
-                except ValueError:
-                    pass
-                for key, path in (
-                    ("Current level", "/sys/class/power_supply/battery/capacity"),
-                    ("Current draw", "/sys/class/power_supply/battery/current_now"),
-                    ("Voltage", "/sys/class/power_supply/battery/voltage_now"),
-                    ("Temp (raw)", "/sys/class/power_supply/battery/temp"),
-                    ("Status", "/sys/class/power_supply/battery/status"),
-                    ("Technology", "/sys/class/power_supply/battery/technology"),
-                    ("Cycle count", "/sys/class/power_supply/battery/cycle_count"),
-                ):
-                    v = _sysfs(path)
-                    if v:
-                        try:
-                            if "Current draw" in key:
-                                v = f"{int(v)/1000:.0f} mA"
-                            elif "Voltage" in key:
-                                v = f"{int(v)/1000:.0f} mV"
-                            elif "Temp" in key:
-                                v = f"{int(v)/10:.1f} C"
-                        except ValueError:
-                            pass
-                        lines.append(f"   {key:15}: {v}")
-                if health is None:
-                    lines.append(
-                        "   (charge_full/design not readable - health estimate "
-                        "unavailable without fuel-gauge access)"
-                    )
-                lines.append("")
-
-                # -- dumpsys battery --
-                try:
-                    raw = bridge.adb_shell("dumpsys battery", timeout=15, serial=serial, rescue=False)
-                    lines.append("--- dumpsys battery ---")
-                    for line in raw.splitlines():
-                        s = line.strip()
-                        if ":" in s:
-                            k, _, v = s.partition(":")
-                            kk = k.strip()
-                            if kk in ("AC powered", "USB powered",
-                                      "Wireless powered", "status",
-                                      "health", "present", "level",
-                                      "scale", "voltage", "temperature",
-                                      "technology", "Charge counter",
-                                      "Max charging current",
-                                      "Max charging voltage"):
-                                if kk == "temperature":
-                                    try:
-                                        v = f"{int(v.strip())/10:.1f} C"
-                                    except ValueError:
-                                        pass
-                                elif kk == "health":
-                                    v = {
-                                        "1": "unknown", "2": "good",
-                                        "3": "overheat", "4": "dead",
-                                        "5": "over voltage",
-                                        "6": "unspecified failure",
-                                        "7": "cold",
-                                    }.get(v.strip(), v.strip())
-                                elif kk == "status":
-                                    v = {
-                                        "1": "unknown", "2": "charging",
-                                        "3": "discharging", "4": "not charging",
-                                        "5": "full",
-                                    }.get(v.strip(), v.strip())
-                                lines.append(f"   {kk}: {v.strip()}")
-                except bridge.BridgeError as e:
-                    lines.append(f"   (dumpsys battery failed: {e})")
-
-                # -- dumpsys batteryproperties --
-                try:
-                    raw = bridge.adb_shell(
-                        "dumpsys batteryproperties", timeout=15, serial=serial, rescue=False
-                    )
-                    lines.append("--- dumpsys batteryproperties ---")
-                    for line in raw.splitlines():
-                        s = line.strip()
-                        if s and ":" in s:
-                            k, _, v = s.partition(":")
-                            kk, vv = k.strip(), v.strip()
-                            if kk == "batteryHealth":
-                                vv = {
-                                    "1": "unknown", "2": "good",
-                                    "3": "overheat", "4": "dead",
-                                    "5": "over voltage",
-                                    "6": "unspecified failure", "7": "cold",
-                                }.get(vv, vv)
-                            elif kk == "batteryStatus":
-                                vv = {
-                                    "1": "unknown", "2": "charging",
-                                    "3": "discharging", "4": "not charging",
-                                    "5": "full",
-                                }.get(vv, vv)
-                            lines.append(f"   {kk}: {vv}")
-                except bridge.BridgeError as e:
-                    lines.append(f"   (batteryproperties failed: {e})")
-
-                # -- top consumers --
-                try:
-                    raw = bridge.adb_shell(
-                        "dumpsys batterystats | grep -A2 'Estimated power use\\|Power use by\\|Uid u0a'",
-                        timeout=30, serial=serial, rescue=False
-                    )
-                    if raw.strip():
-                        lines.append("--- top consumers ---")
-                        for line in raw.splitlines()[:30]:
-                            lines.append(f"   {line}")
-                except bridge.BridgeError:
-                    pass
-                lines.append("")
-                lines.append("Health below 80% means noticeable runtime loss; below 60%")
-                lines.append("the battery should be replaced.")
-                emit("\n".join(lines))
+                emit(f"[step] Battery health on {serial}")
+                self._ui.status.emit("Battery health: running (Rust)...")
+                # The flow itself lives in Rust (`flow-run battery_health`);
+                # it reads sysfs, runs the auto load test and prints the
+                # verdict. Streaming via _RustFlow keeps STOP working and
+                # surfaces progress while the 15 s load test runs.
+                flow = core._RustFlow("battery_health", "battery health + load test")
+                flow.run({"serial": serial, "device_key": device_key}, emit)
+                self._ui.status.emit("Battery health complete")
                 if flux:
                     jobs.finish_job(flux.job_id, "COMPLETED")
             except bridge.BridgeCancelled as e:
-                emit(f"[cancelled] battery report stopped by user ({e})")
+                emit(f"[cancelled] battery health stopped by user ({e})")
                 if flux:
                     jobs.finish_job(flux.job_id, "CANCELLED", str(e), "CANCELLED")
+            except core.FlowCancelled as e:
+                emit(f"[cancelled] battery health stopped by user ({e})")
+                if flux:
+                    jobs.finish_job(flux.job_id, "CANCELLED", str(e), "CANCELLED")
+            except core.FlowFailed as e:
+                emit(f"[error] battery health: {e}")
+                if flux:
+                    jobs.finish_job(flux.job_id, "FAILED", str(e), "FLOW_ERROR")
             except Exception as e:  # noqa: BLE001
-                emit(f"[error] battery report: {e}")
+                emit(f"[error] battery health: {e}")
                 if flux:
                     state, code = jobs.classify_failure(e, device_key)
                     jobs.finish_job(flux.job_id, state, str(e), code)
@@ -12179,17 +13701,21 @@ class FlashPilotWindow(
         threading.Thread(target=work, daemon=True).start()
 
     def _battery_load_test(self):
-        """Low-voltage load test: puts the phone under heavy load (screen on
-        full brightness + Wi-Fi/data radios on + CPU burn) while reading the
-        battery voltage. A big sag = high internal resistance = dying cell."""
+        """Battery load test: stresses CPU + screen for ~12 s and measures
+        voltage sag / internal resistance in the Rust `battery_load_test`
+        flow. A weak battery may shut the phone off mid-test."""
         self._confirm_overlay(
-            "Low-Voltage Load Test",
-            "Stress the battery to measure internal resistance?\n\n"
-            "The phone will be put under heavy load (max brightness, radios "
-            "on, CPU burn) for ~15s while voltage is sampled.\n\n"
-            "If the battery is weak, the phone may SHUT OFF mid-test - that "
-            "itself is the diagnosis.\n\n"
-            "Keep the USB cable plugged in during the test.",
+            "Battery Load Test",
+            "Stress the battery to measure voltage sag and internal resistance?\n\n"
+            "The phone will run CPU + screen at full brightness for ~12 s while "
+            "idle and loaded voltage/current are sampled. Display settings are "
+            "restored afterwards.\n\n"
+            "Runs over USB. ADB always powers the phone, so the test measures how "
+            "much the battery current CHANGES under stress; if USB power holds the "
+            "rail perfectly steady the report says so instead of guessing a fake "
+            "sag. A weak battery may SHUT OFF mid-test - that itself is the "
+            "diagnosis.\n\n"
+            "Continue?",
             "Start Load Test",
             self._battery_load_test_run,
         )
@@ -12212,139 +13738,38 @@ class FlashPilotWindow(
                     pass
                 self._ui.line.emit(line)
 
-            restored = False
             try:
-                emit("[step] Battery load test started")
-                self._ui.status.emit("Battery load test: stressing...")
-
-                def read():
-                    try:
-                        v = bridge.adb_shell(
-                            "cat /sys/class/power_supply/battery/voltage_now",
-                            timeout=8, serial=serial, rescue=False
-                        ).strip()
-                        return int(v) / 1000.0 if v else None
-                    except (bridge.BridgeError, ValueError):
-                        return None
-
-                def read_temp():
-                    try:
-                        t = bridge.adb_shell(
-                            "cat /sys/class/power_supply/battery/temp",
-                            timeout=8, serial=serial, rescue=False
-                        ).strip()
-                        return int(t) / 10.0 if t else None
-                    except (bridge.BridgeError, ValueError):
-                        return None
-
-                idle_v = read()
-                idle_t = read_temp()
-                emit(
-                    f"   idle voltage : {idle_v:.3f} V  "
-                    f"temp {idle_t:.1f} C" if idle_v else "   idle voltage : n/a"
-                )
-
-                # enable radios + full brightness + screen on
-                for cmd in (
-                    "svc wifi enable",
-                    "svc data enable",
-                    "settings put system screen_brightness_mode 0",
-                    "settings put system screen_brightness 255",
-                    "input keyevent KEYCODE_WAKEUP",
-                ):
-                    try:
-                        bridge.adb_shell(cmd, timeout=10, serial=serial, rescue=False)
-                    except bridge.BridgeError:
-                        pass
-                restored = False  # phone is now maxed - must restore below
-
-                # CPU burn in background
-                bridge.adb_shell(
-                    "nohup sh -c 'i=0; while [ $i -lt 10000000 ]; do i=$((i+1)); done' >/dev/null 2>&1 &",
-                    timeout=8, serial=serial, rescue=False
-                )
-
-                import time as _time
-                samples = []
-                t0 = _time.time()
-                while _time.time() - t0 < 14:
-                    # Per-device cancel: this phone's scope, not the
-                    # broadcast bus, so stopping another phone's job does
-                    # not abort this sampling loop.
-                    if core.cancel_requested(key=device_key):
-                        emit("[cancelled] load test stopped by user")
-                        if flux:
-                            jobs.finish_job(flux.job_id, "CANCELLED",
-                                            "cancelled by user", "CANCELLED")
-                        return
-                    v = read()
-                    if v:
-                        samples.append(v)
-                    _time.sleep(0.8)
-                # loop done (not cancelled) - the full stress window ran
-                restored = True  # handled by finally below
-
-                if not samples:
-                    emit("[error] load test: no voltage samples read")
-                    if flux:
-                        jobs.finish_job(flux.job_id, "FAILED", "no voltage samples", "NO_SAMPLES")
-                    return
-                load_v = min(samples)
-                load_t = read_temp()
-                sag = (idle_v - load_v) if idle_v else None
-                emit("   --- load test result ---")
-                emit(
-                    f"   idle voltage : {idle_v:.3f} V" if idle_v else "   idle voltage : n/a"
-                )
-                emit(
-                    f"   min voltage under load: {load_v:.3f} V  "
-                    f"temp {load_t:.1f} C" if load_t else
-                    f"   min voltage under load: {load_v:.3f} V"
-                )
-                if sag is not None:
-                    emit(f"   voltage sag   : {sag*1000:.0f} mV")
-                    if sag * 1000 > 250:
-                        emit(
-                            "   >>> HIGH sag (>250mV): high internal resistance - "
-                            "cell is weak, replace the battery"
-                        )
-                    elif sag * 1000 > 150:
-                        emit(
-                            "   >>> Moderate sag (150-250mV): degraded cell, "
-                            "watch for shutdowns under load"
-                        )
-                    else:
-                        emit(
-                            "   Sag within normal range (<150mV): cell looks healthy"
-                        )
-                emit(
-                    "   If the phone shut off during the test, that confirms a "
-                    "weak cell (voltage dropped below cutoff)."
-                )
+                emit(f"[step] Battery load test on {serial}")
+                self._ui.status.emit("Battery load test: running (Rust)...")
+                # All measurement/verdict logic lives in Rust
+                # (`flow-run battery_load_test`); this is display only.
+                flow = core._RustFlow("battery_load_test", "battery load test")
+                flow.run({"serial": serial, "device_key": device_key}, emit)
                 self._ui.status.emit("Battery load test complete")
-                self._ui.toast.emit("ok", self.tr("Load test"), self.tr("Result printed to console"))
+                self._ui.toast.emit(
+                    "ok", self.tr("Load test"),
+                    self.tr("Result printed to console"),
+                )
                 if flux:
                     jobs.finish_job(flux.job_id, "COMPLETED")
             except bridge.BridgeCancelled as e:
                 emit(f"[cancelled] battery load test stopped by user ({e})")
                 if flux:
                     jobs.finish_job(flux.job_id, "CANCELLED", str(e), "CANCELLED")
+            except core.FlowCancelled as e:
+                emit(f"[cancelled] battery load test stopped by user ({e})")
+                if flux:
+                    jobs.finish_job(flux.job_id, "CANCELLED", str(e), "CANCELLED")
+            except core.FlowFailed as e:
+                emit(f"[error] battery load test: {e}")
+                if flux:
+                    jobs.finish_job(flux.job_id, "FAILED", str(e), "FLOW_ERROR")
             except Exception as e:  # noqa: BLE001
                 emit(f"[error] battery load test: {e}")
                 if flux:
                     state, code = jobs.classify_failure(e, device_key)
                     jobs.finish_job(flux.job_id, state, str(e), code)
             finally:
-                # Restore brightness even if the burn/read path raised or was
-                # cancelled - otherwise the phone is left at 100% brightness.
-                if not restored:
-                    try:
-                        bridge.adb_shell(
-                            "settings put system screen_brightness_mode 1", timeout=8,
-                            serial=serial, rescue=False
-                        )
-                    except bridge.BridgeError:
-                        pass
                 _flow_end(key=device_key)
 
         threading.Thread(target=work, daemon=True).start()
@@ -12482,46 +13907,143 @@ class FlashPilotWindow(
                     pass
                 self._ui.line.emit(line)
 
-            try:
-                lines = [f"=== Network Report ({serial}) ==="]
-                probes = [
-                    ("SIM state", "getprop gsm.sim.state"),
-                    ("Network type", "getprop gsm.network.type"),
-                    ("Preferred mode", "settings get global preferred_network_mode"),
-                    ("Mobile data", "settings get global mobile_data"),
-                    ("Wi-Fi on", "settings get global wifi_on"),
-                    ("Wi-Fi scan always", "settings get global wifi_scan_always_enabled"),
-                    ("Private DNS", "settings get global private_dns_mode"),
-                    ("Airplane mode", "settings get global airplane_mode_on"),
-                    ("WLAN IP", "ip addr show wlan0 2>/dev/null | grep 'inet '"),
-                    ("Radio version", "getprop gsm.version.baseband"),
-                ]
-                for label, cmd in probes:
+            def probe(cmd, timeout=12):
+                """One read-only shell probe — empty string on any failure."""
+                try:
+                    return bridge.adb_shell(
+                        cmd, timeout=timeout, serial=serial, rescue=False).strip()
+                except (bridge.BridgeError, ValueError):
+                    return ""
+
+            def operator():
+                alpha = probe("getprop gsm.operator.alpha")
+                numeric = probe("getprop gsm.operator.numeric")
+                if alpha and numeric:
+                    return f"{alpha} ({numeric})"
+                return alpha or numeric
+
+            def network_type():
+                net = probe("getprop gsm.network.type")
+                if net and net.lower() not in ("unknown", "---"):
+                    return net
+                # gsm.network.type is empty/"Unknown" for a few seconds after a
+                # modem reset — derive the RAT from the RIL registry instead.
+                raw = probe("dumpsys telephony.registry 2>/dev/null | grep -m1 "
+                            "'mRilDataRadioTechnology'")
+                m = re.search(r"mRilDataRadioTechnology=\d+\(([^)]+)\)", raw)
+                return m.group(1) if m else net
+
+            def registration():
+                voice = _reg_state(
+                    probe("dumpsys telephony.registry 2>/dev/null | grep -m1 'mVoiceRegState'"),
+                    "voice")
+                data = _reg_state(
+                    probe("dumpsys telephony.registry 2>/dev/null | grep -m1 'mDataRegState'"),
+                    "data")
+                if not (voice or data):
+                    return ""
+                return f"voice {voice or 'unknown'}, data {data or 'unknown'}"
+
+            def signal():
+                return _format_signal(
+                    probe("dumpsys telephony.registry 2>/dev/null | grep -m1 'mSignalStrength'"))
+
+            def data_state():
+                return _data_state_name(
+                    probe("dumpsys telephony.registry 2>/dev/null | grep -m1 "
+                          "'mDataConnectionState' | cut -d= -f2"))
+
+            def data_ip():
+                for line in probe("ip -4 addr show").splitlines():
+                    m = re.search(r"inet (\d+\.\d+\.\d+\.\d+)", line)
+                    if m and not m.group(1).startswith("127."):
+                        return m.group(1)
+                return ""
+
+            def active_net():
+                head = probe("dumpsys connectivity 2>/dev/null | grep -i "
+                             "'Active default network' | head -1", timeout=15)
+                if not head:
+                    return ""
+                m = re.search(r":\s*(\d+)", head)
+                net_id = m.group(1) if m else head.split(":")[-1].strip()
+                transports = probe("dumpsys connectivity 2>/dev/null | grep -m1 'Transports:'",
+                                   timeout=15)
+                tm = re.search(r"Transports:\s*([A-Z_,]+)", transports)
+                bits = []
+                if tm:
+                    bits.append(tm.group(1).strip())
+                if probe("dumpsys connectivity 2>/dev/null | grep -m1 'VALIDATED'",
+                         timeout=15):
+                    bits.append("validated")
+                return f"{net_id} ({', '.join(bits)})" if bits else net_id
+
+            # Static settings — legitimately empty sometimes, never retried.
+            static = [
+                ("Preferred mode", "settings get global preferred_network_mode"),
+                ("Mobile data", "settings get global mobile_data"),
+                ("Wi-Fi on", "settings get global wifi_on"),
+                ("Wi-Fi scan always", "settings get global wifi_scan_always_enabled"),
+                ("Private DNS", "settings get global private_dns_mode"),
+                ("Airplane mode", "settings get global airplane_mode_on"),
+                ("WLAN IP", "ip addr show wlan0 2>/dev/null | grep 'inet '"),
+                ("Radio version", "getprop gsm.version.baseband"),
+            ]
+            # Volatile radio state — a modem reset leaves these blank for a few
+            # seconds, so they get ONE delayed re-probe instead of printing
+            # "Unknown" in the report.
+            volatile = {
+                "SIM state": lambda: probe("getprop gsm.sim.state"),
+                "Operator": operator,
+                "Network type": network_type,
+                "Registration": registration,
+                "Signal": signal,
+                "Data state": data_state,
+                "Data IP": data_ip,
+                "Active net": active_net,
+            }
+            order = (
+                "SIM state", "Operator", "Registration", "Network type",
+                "Signal", "Data state", "Data IP",
+                "Preferred mode", "Mobile data", "Wi-Fi on",
+                "Wi-Fi scan always", "Private DNS", "Airplane mode",
+                "WLAN IP", "Radio version", "Wi-Fi status", "Active net",
+            )
+
+            def sweep(labels):
+                out = {}
+                for label in labels:
                     try:
-                        v = bridge.adb_shell(cmd, timeout=12, serial=serial, rescue=False).strip()
-                        if v:
-                            lines.append(f"   {label:16}: {v}")
-                    except (bridge.BridgeError, ValueError):
-                        pass
-                try:
-                    w = bridge.adb_shell(
-                        "dumpsys wifi 2>/dev/null | grep -i 'Wi-Fi is' | head -1",
-                        timeout=15, serial=serial, rescue=False
-                    ).strip()
-                    if w:
-                        lines.append(f"   {'Wi-Fi status':16}: {w}")
-                except bridge.BridgeError:
-                    pass
-                try:
-                    c = bridge.adb_shell(
-                        "dumpsys connectivity 2>/dev/null | grep -i "
-                        "'Active default network' | head -1",
-                        timeout=15, serial=serial, rescue=False
-                    ).strip()
-                    if c:
-                        lines.append(f"   {'Active net':16}: {c}")
-                except bridge.BridgeError:
-                    pass
+                        v = volatile[label]()
+                    except Exception:  # noqa: BLE001
+                        v = ""
+                    if v:
+                        out[label] = v
+                return out
+
+            try:
+                vals = {}
+                for label, cmd in static:
+                    v = probe(cmd, timeout=15 if cmd.startswith("dumpsys") else 12)
+                    if v:
+                        vals[label] = v
+                w = probe("dumpsys wifi 2>/dev/null | grep -i 'Wi-Fi is' | head -1",
+                          timeout=15)
+                if w:
+                    vals["Wi-Fi status"] = w
+                vals.update(sweep(list(volatile)))
+                missing = [label for label in volatile if not vals.get(label)]
+                if missing:
+                    # One sweep after a short settle, and ONLY the empty ones:
+                    # the static settings above are legitimately empty.
+                    _time.sleep(2.0)
+                    vals.update(sweep(missing))
+
+                lines = [f"=== Network Report ({serial}) ==="]
+                for label in order:
+                    v = vals.get(label)
+                    if v:
+                        lines.append(f"   {label:16}: {v}")
                 emit("\n".join(lines))
                 self._ui.ui.emit(lambda: self.net_status.setText(
                     self.tr("Report printed to console")))
@@ -12800,6 +14322,15 @@ class FlashPilotWindow(
 
     _last_stop = [0.0]
     def on_stop(self):
+        try:
+            from .pages.ai import cancel_active_ai
+            if cancel_active_ai():
+                self._ui.toast.emit(
+                    "warn", self.tr("Stopping"),
+                    self.tr("Advisor request cancelled"),
+                )
+        except Exception:
+            pass
         now = __import__("time").monotonic()
         if now - self._last_stop[0] < 0.5:
             return
@@ -12967,26 +14498,90 @@ class FlashPilotWindow(
         return checked.property("device_key") or "__cancelled__"
 
     def _pick_device(self, label, modes):
-        """Pick a device key, with one settle-retry on transient emptiness.
+        """Pick a device key, waiting out transient emptiness.
 
-        Returns the key, None (nothing detected twice), or "__cancelled__"
+        Returns the key, None (nothing detected), or "__cancelled__"
         (user dismissed the chooser — never retried, the dismissal stands).
         A re-enumerating device is invisible to a scan for 1-3 s while the
-        daemon still reports it connected; without the retry, tools refuse
+        daemon still reports it connected; without the wait, tools refuse
         with "no device" mid-flap while the GUI shows it connected.
+
+        Multi-phone resilience: when both scans come up empty, fall back to
+        the DeviceMonitor's cached rows for the requested transports before
+        giving up — a held daemon row must not be lost to a single bad scan.
+
+        MTK / BROM-mode runs (phone mid power-cycle into BROM) poll for the
+        device up to the mode-aware budget before giving up — BROM entry
+        after a Vol-key + USB plug can take 10-30 s to enumerate.
         """
         picked = self._choose_device(label, modes)
         if picked is None:
-            import time as _t
-            try:
-                self._ui.line.emit(
-                    f"[info] {label}: no matching device this scan "
-                    "(re-enumerating?) — settling 2.5s and retrying ...")
-            except Exception:
-                pass
-            _t.sleep(2.5)
-            picked = self._choose_device(label, modes)
+            budget = _device_pick_wait_seconds(modes)
+            if budget > 0:
+                # Timer-driven wait (NOT `_time.sleep` on the caller thread):
+                # a nested QEventLoop keeps the Qt event loop alive so the UI
+                # does not freeze while the device settles (BROM entry can take
+                # 10-30 s to enumerate before the scan finally sees it).
+                from PyQt6.QtCore import QEventLoop, QTimer
+
+                loop = QEventLoop()
+                state = {"picked": None}
+                deadline = _time.monotonic() + budget
+
+                def _tick():
+                    remaining = deadline - _time.monotonic()
+                    if remaining > 0:
+                        # QTimer coarse timers may fire early. Only scan once
+                        # the wait budget is actually spent (and re-arm for the
+                        # remainder) so one retry means one extra scan.
+                        timer.start(
+                            max(1, int(min(remaining + 0.05, 2.5) * 1000))
+                        )
+                        return
+                    state["picked"] = self._choose_device(label, modes)
+                    loop.quit()
+
+                timer = QTimer()
+                timer.setSingleShot(True)
+                timer.timeout.connect(_tick)
+                timer.start(int(min(budget, 2.5) * 1000))
+                try:
+                    self._ui.line.emit(
+                        f"[info] {label}: no matching device this scan "
+                        "(re-enumerating?) — waiting ...")
+                except Exception:
+                    pass
+                loop.exec()
+                picked = state["picked"]
+        if not picked:
+            picked = self._monitor_fallback(modes)
         return picked
+
+    def _monitor_fallback(self, modes):
+        """Cached DeviceMonitor rows for ``modes`` (multi-phone safety net)."""
+        try:
+            mon = getattr(self, "_monitor", None)
+            state = getattr(mon, "_last_state", None)
+            if not isinstance(state, dict):
+                return None
+            raw_modes = modes or []
+            wanted = (
+                {str(modes).upper()}
+                if isinstance(modes, str)
+                else {str(m).upper() for m in raw_modes}
+            )
+            for transport, rows in sorted(state.items()):
+                if not isinstance(rows, list):
+                    continue
+                for row in rows:
+                    if not isinstance(row, dict) or not row.get("key"):
+                        continue
+                    if wanted and str(transport).upper() not in wanted:
+                        continue
+                    return row["key"]
+            return None
+        except Exception:
+            return None
 
     def _gate_job_action(self, job, mode, device_key):
         """Ask the backend whether this job may run on this device now.
@@ -13143,14 +14738,27 @@ class FlashPilotWindow(
         return False
 
     def _run_ops_flow(self, job, mode, method, label, device_key=None,
-                      feature=None):
+                      feature=None, extra_ctx=None):
         """Run a Samsung Operations flow directly from its button - no
         job/mode/method dropdowns, each operation is its own button.
         ``device_key`` pins the run to one phone (None = ambient/legacy);
         other phones may run operations in parallel.
         ``feature`` is the experimental feature id when the caller came
         through the ownership overlay; only a matching per-run token sets
-           ctx['experimental_ack'] (no cross-feature bleed, no stale auth)."""
+           ctx['experimental_ack'] (no cross-feature bleed, no stale auth).
+        ``extra_ctx`` adds per-run keys (e.g. the typed PIT confirmation)."""
+        if method == "odin_send_pit" and not (extra_ctx or {}).get("i_understand"):
+            # Any entry path (generic flow browser, chip pages) must go through
+            # the same typed-phrase gate as the Samsung page button; the Rust
+            # flow would refuse anyway, but the user gets a clear prompt.
+            self._confirm_flash_action(label, method, "")
+            return
+        if method in ("odin_erase_userdata", "odin_set_sales_code") and not (
+                (extra_ctx or {}).get("i_understand")):
+            # Unconfirmed destructive Odin protocol writes must hit the same
+            # confirmation gate as the dedicated Samsung buttons.
+            self._confirm_flash_action(label, method, "")
+            return
         if device_key is None:
             picked = self._pick_device(job, mode)
             if picked == "__cancelled__":
@@ -13265,7 +14873,7 @@ class FlashPilotWindow(
         self._ui.line.emit(f"\n>>> started: {label}")
 
         def work():
-            ctx = {}
+            ctx = dict(extra_ctx or {})
             dev_tag = f"[{device_key}] " if device_key else ""
             job_tag = f"[{flux.job_id}] " if flux else ""
             if device_key:
@@ -13418,6 +15026,27 @@ class FlashPilotWindow(
         self._ui.line.emit(
             "  If it is already in the right mode, press F5 to re-scan USB."
         )
+        # A phone can be on the bus yet invisible to operations: a missing
+        # udev rule or a stale plugdev membership makes every open fail. The
+        # Rust setup-check diagnoses exactly that; surface it here so the fix
+        # lands in the same transcript as the "no device" report.
+        try:
+            report = bridge.setup_check()
+        except Exception as e:  # noqa: BLE001 - diagnostic only, never fatal
+            self._ui.line.emit(f"  [setup] access preflight skipped: {e}")
+            report = None
+        problems = (report or {}).get("problems") or []
+        access = [
+            p for p in problems
+            if str(p.get("issue", "")).startswith(("udev-", "group-membership"))
+        ]
+        if access:
+            self._ui.line.emit(
+                "  [setup] a device may be connected but not accessible to this user:"
+            )
+            for p in access:
+                self._ui.line.emit(f"    - {p.get('detail', '')}")
+                self._ui.line.emit(f"      fix: {p.get('fix', '')}")
 
     def _emit_flow_error(self, label, e, mode=None):
         """Render a failed flow so the real error is unmissable: a FAILED status,

@@ -8,7 +8,10 @@ use std::time::Duration;
 /// Qualcomm USB VID
 pub const QCOM_VID: u16 = 0x05c6;
 
-/// Common Qualcomm EDL PIDs (broad, not only 9008)
+/// Common Qualcomm EDL PIDs (broad, not only 9008).
+/// Table convention: every PID comment names the device it was observed on;
+/// a pair without a device name has not been observed by this project yet
+/// (do not guess names from forum posts).
 pub const QCOM_EDL_PIDS: &[u16] = &[
     0x9008, // Generic EDL
     0x900E, // EDL with Sahara

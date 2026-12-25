@@ -235,6 +235,24 @@ def test_extractor_flags_dynamic_tr_arguments(tmp_path):
     assert any("dynamic tr()" in warning for warning in warnings)
 
 
+def test_extractor_reads_declared_core_constants_without_importing(tmp_path):
+    source = tmp_path / "assistant.py"
+    source.write_text(
+        "from . import relative_import_must_not_run\n"
+        "_ANSWER = ('Implicitly '\n"
+        "           'concatenated')\n"
+        "_LABELS = {'why': 'Why: ', 'fix': 'Fix: '}\n"
+        "_INTERNAL = 'Not user-visible'\n"
+        "TRANSLATABLE_CONSTANTS: tuple[str, ...] = ('_ANSWER', '_LABELS')\n",
+        encoding="utf-8",
+    )
+
+    keys, warnings = extract.scan_sources(tmp_path)
+
+    assert keys == {"Implicitly concatenated", "Why: ", "Fix: "}
+    assert not warnings
+
+
 # --------------------------------------------------------------------------
 # Placeholders
 # --------------------------------------------------------------------------
@@ -606,3 +624,17 @@ def test_set_language_applies_rtl_for_arabic(monkeypatch):
     finally:
         i18n.reset_for_tests()
         app.setLayoutDirection(i18n.layout_direction("en"))
+
+
+def test_translate_for_reads_another_catalog_without_switching_ui(monkeypatch):
+    source = "Closing FlashPilot now. Goodbye."
+    monkeypatch.setattr(
+        i18n,
+        "_catalog_dirs",
+        lambda: [ROOT / "i18n" / "json"],
+    )
+    assert i18n.translate_for("en", source) == source
+    assert i18n.translate_for("de", source) != source
+    assert i18n.translate_for("de", "a key that does not exist") == "a key that does not exist"
+    i18n.reset_for_tests()
+    assert i18n.current_language() == "en"

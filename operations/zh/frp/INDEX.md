@@ -40,7 +40,7 @@ GUI 的 FRP 操作可调用的每个流程。键是 Rust 注册表行
 | `frp_browser` | 通用 ADB | 通过 intent 在设备上打开 `chrome://settings/` |
 | `frp_emergency` | 通用 ADB | 通过紧急呼叫拨号器打开设置（设备端） |
 | `frp_settings` | 通用 ADB | 通过通知栏路径打开设置（设备端） |
-| `frp_fake_login`（+`_testdpc`、`+_adp`） | 通用 ADB | 使用设备所有者 DPC 进行 QR 配置，随后清除 FRP |
+| `frp_easy_login`（+`_testdpc`、`+_adp`） | 通用 ADB | 使用设备所有者 DPC 进行 QR 配置，随后清除 FRP |
 | `at_info` | Samsung MTP/AT | 通过 AT 通道读取模式 + devconinfo（Samsung pre-Android 8） |
 | `at_method` | Samsung MTP/AT | AT+DEBUGLVC，经 diag 端口启用 ADB |
 | `download_frp` | Samsung 下载模式 | 使用 CSC/Combination 固件移除 FRP（PIT 安全契约） |

@@ -62,6 +62,7 @@ No coding? No problem:
 - **Translations & themes** — the GUI is themable; new accent packs are easy wins.
 - **UI/UX** — mockups, accessibility passes, keyboard-shortcut design.
 - **Bug reports** — use the [bug report template](https://github.com/Legendary-Brilliantforous/flashpilot/issues/new?labels=bug&template=bug_report.yml): steps, logs, `flashpilot-bridge detect` output, device model + firmware version.
+- **AI training / knowledge** — add operation notes, failure causes, flow docs the local assistant grounds on; see [AI training](docs/ai/training.md).
 - **Code** — see below.
 
 > 💡 **New here?** Look for the **`good first issue`** label on the issue tracker —
@@ -314,7 +315,7 @@ Test suite layout:
 - `tests/test_carrier_lock.py` — SIM-lock verdict + MTK patch gating + DA discovery.
 - `tests/test_odin_safety.py` — tar.md5 verification, BL gates, odin4 flag negotiation.
 - `tests/test_pit.py` — Samsung PIT parsing.
-- `tests/test_bridge_io.py`, `tests/test_fus.py` — bridge I/O + Samsung firmware downloader.
+- `tests/test_bridge_io.py`, `tests/test_firmware_hub.py` — bridge I/O + Samsung firmware downloader.
 
 If you add Rust logic, add `#[test]` modules in the same file. If you add flows,
 add a pytest that runs the flow with a fake/offline context where possible.

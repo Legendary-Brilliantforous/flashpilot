@@ -3,12 +3,13 @@
 """
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QWidget
 
+from .i18n import tr
 from .theme import C
 
 
 def _mode_chip(mode):
     if not mode:
-        return "NOT CONNECTED", C["card"], C["mute"], C["mute"]
+        return tr("NOT CONNECTED"), C["card"], C["mute"], C["mute"]
     m = mode.upper()
     if "RECOVERY" in m:
         return "RECOVERY", C["warn_dim"], C["warn"], C["warn"]
@@ -130,6 +131,28 @@ _DESTRUCTIVE_CONFIRM = {
         "FRP Bypass (Settings)",
         "Clears the Factory Reset Protection flag via the settings workaround.\n\n"
         "Continue?",
+    ),
+    "odin_erase_userdata": (
+        "Erase userdata (Odin)",
+        "Hardware-erases the userdata partition over the native Odin protocol.\n\n"
+        "This WIPES ALL DATA on the device: apps, accounts, photos, messages, "
+        "files. There is NO undo.\n\n"
+        "You must type ERASE to confirm.",
+    ),
+    "odin_t_flash": (
+        "Enable T-Flash redirection",
+        "Enables T-Flash redirection in the bootloader for the current session. "
+        "T-Flash can relax partition size checks.\n\nContinue?",
+    ),
+    "odin_set_sales_code": (
+        "Set sales code (Odin)",
+        "Changes the device CSC / sales code over the native Odin protocol. "
+        "The code must be exactly 3 ASCII letters or digits.\n\nContinue?",
+    ),
+    "odin_reboot_download": (
+        "Reboot to download mode (Odin)",
+        "Ends the current Odin session and reboots the device back into "
+        "download mode.\n\nContinue?",
     ),
 }
 

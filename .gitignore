@@ -33,6 +33,9 @@ __pycache__/
 
 # Bundled MediaTek BROM bypass payloads (GPLv3, see payloads/mtk/README.md).
 # Re-include them despite the blanket *.bin rule above.
+# Bundled Rockchip mask-ROM download payloads (Rockchip EULA, see
+# payloads/rockchip/README.md). Re-included despite the blanket *.bin rule.
+!payloads/rockchip/*/*.bin
 !/payloads/mtk/*.bin
 
 # Proprietary tools fetched at setup time (see scripts/fetch-odin4.sh)
@@ -46,6 +49,10 @@ __pycache__/
 
 # Built packages (local `packaging/build-deb.sh` output)
 /dist/
+
+# Website (Vite/React static site)
+/website/node_modules/
+/website/dist/
 
 # OpenCode local configuration (do not commit — contains API keys)
 .opencode/
@@ -62,3 +69,8 @@ opencode.json
 .agents/
 .opencode/
 skills-lock.json
+
+# Android DPC build output / auto-generated debug keystore / apksigner sidecars
+/android/FlashPilotDPC/build/
+/android/FlashPilotDPC/debug.keystore
+*.idsig

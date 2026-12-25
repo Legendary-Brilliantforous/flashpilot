@@ -385,6 +385,51 @@ pub(crate) fn screen_lock_partitions(wipe_userdata: bool) -> Vec<&'static str> {
     parts
 }
 
+/// Vendor-reserve partitions: factory/identity data that a bulk erase must
+/// never touch. Oppo/Realme keep device identity, Widevine/attestation and
+/// sensor-calibration state in `opporeserve1/2/3` / `oplusreserve1/2/3`
+/// (plus the small `oppo_custom` / `oplus_custom` slots); wiping them on a
+/// working device is unrecoverable and is never needed for an FRP or lock
+/// wipe. Distilled from the analysed Oppo/Realme scatter layouts (see
+/// `operations/device_research/device_coverage.md` §4.3).
+pub(crate) fn is_vendor_reserve_partition(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.starts_with("opporeserve")
+        || n.starts_with("oplusreserve")
+        || n == "oppo_custom"
+        || n == "oplus_custom"
+}
+
+/// Erase list for `mtk-frp-*`: everything that holds the Factory Reset
+/// Protection state plus the data stores behind a lock screen. Vendor-reserve
+/// partitions are deliberately absent — they are factory data, not lock
+/// state (see [`is_vendor_reserve_partition`]).
+pub(crate) fn frp_lock_partitions() -> Vec<&'static str> {
+    vec![
+        "frp",
+        "frp_a",
+        "frp_b",
+        "nvdata",
+        "persistent",
+        "metadata",
+        "protect1",
+        "protect2",
+        "protect_s",
+        "keystore",
+        "oemkeystore",
+    ]
+}
+
+/// Refuse FRP wipes unless the caller explicitly acknowledged the destructive operation.
+fn require_frp_confirmation(i_understand: bool) -> Result<()> {
+    if !i_understand {
+        return Err(BridgeError::InvalidArgument(
+            "refusing to erase FRP/lock partitions without --i-understand".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// Filter a device partition table for backup. Refuses an empty table and
 /// skips zero-size entries (they cannot be dumped meaningfully).
 pub(crate) fn plan_backup(parts: &[(String, u64, u64)]) -> Result<Vec<(String, u64, u64)>> {
@@ -434,7 +479,7 @@ pub(crate) fn flash_skip_reason(entry: &ScatterEntry) -> Option<String> {
 }
 
 /// Options for the MTK firmware flasher.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct FlashOptions {
     /// Write EMMC_BOOT_1/2 scatter entries to the DA's boot-area partitions.
     pub include_boot_regions: bool,
@@ -442,6 +487,201 @@ pub struct FlashOptions {
     pub format_all: bool,
     /// With `format_all`, also erase userdata/cache.
     pub erase_userdata: bool,
+    /// Preflight only: resolve, normalize and validate every image (existence,
+    /// partition fit, boot-region rules) but write nothing to flash. The
+    /// commercial-tool equivalent of a checksum/dry-run pass.
+    pub dry_run: bool,
+    /// When set, read the current content of every region that is about to be
+    /// overwritten into this directory (`<partition>.preflash.img`) before
+    /// writing it. Turns a wrong-folder flash into something restorable.
+    pub backup_dir: Option<String>,
+    /// Path to a JSON checkpoint recording which partitions have been
+    /// successfully written. Used by `resume` to skip them on a re-run.
+    pub checkpoint_path: Option<String>,
+    /// Resume a previously interrupted flash: skip partitions whose checkpoint
+    /// entry matches the current image hash, and persist progress as it goes.
+    pub resume: bool,
+    /// Skip the post-write read-back verification. Verification is ON by
+    /// default (the commercial-tool behavior): every written region is read
+    /// back and compared byte-for-byte with the source image, and a mismatch
+    /// is a hard failure instead of a silent bad flash.
+    pub no_verify: bool,
+}
+
+/// Options for the boot-image ADB enable flow (`mtk-adb-enable`).
+#[derive(Debug, Clone)]
+pub struct AdbEnableOptions {
+    /// Prepare and validate the patched images but never write flash and
+    /// never reboot.
+    pub dry_run: bool,
+    /// Skip the read-back verification of every written region. Verification
+    /// is ON by default: a write that did not stick must never look like a
+    /// successful ADB enable.
+    pub no_verify: bool,
+    /// Where the exact pre-write image is copied before flashing. Defaults to
+    /// `out_dir` (the `.original.img` written by the prepare step).
+    pub backup_dir: Option<String>,
+    /// JSON checkpoint recording the partition hashes already written, so a
+    /// re-run after an interruption resumes instead of reflashing them.
+    pub checkpoint_path: Option<String>,
+    /// Directory holding the dumped originals and the patched images.
+    pub out_dir: String,
+    /// Optional `prop.default` text used when the ramdisk's `default.prop`
+    /// is a symlink into `/system`.
+    pub prop_file: Option<String>,
+    /// Also patch the vbmeta AVB flags (0x03: disable verification and
+    /// hashtree), which a modified boot image needs on verified-boot devices.
+    pub patch_vbmeta: bool,
+    /// Reboot to normal mode after a successful run.
+    pub reboot: bool,
+}
+
+impl Default for AdbEnableOptions {
+    fn default() -> Self {
+        Self {
+            dry_run: false,
+            no_verify: false,
+            backup_dir: None,
+            checkpoint_path: None,
+            out_dir: "flashpilot-mtk-adb".to_string(),
+            prop_file: None,
+            patch_vbmeta: false,
+            reboot: true,
+        }
+    }
+}
+
+/// Largest partition the emergency console will copy into memory as an undo
+/// image. The copy is held in RAM so it can be written back even when the
+/// partition is the one being erased; 512 MiB keeps that bounded, and anything
+/// larger needs an explicit `--no-backup --i-understand` decision.
+pub const EMERGENCY_BACKUP_CAP: u64 = 512 * 1024 * 1024;
+
+/// Default directory for the emergency console's pre-write undo images.
+pub(crate) const EMERGENCY_BACKUP_DIR: &str = "flashpilot-mtk-emergency";
+
+/// Options for the MTK emergency console (`mtk-emergency-mode`).
+///
+/// There is no vendor "emergency" DA command; the console is a thin, verified
+/// front-end over the existing DA primitives (GPT/F1/F2/F3), read-only unless
+/// an explicit `--write`/`--erase` is paired with `--i-understand`.
+#[derive(Debug, Clone, Default)]
+pub struct EmergencyOptions {
+    /// List the device partitions and stop (no operation).
+    pub list: bool,
+    /// Read one partition to a file: (partition, output file).
+    pub read: Option<(String, String)>,
+    /// Write one image to a partition: (partition, input file).
+    pub write: Option<(String, String)>,
+    /// Erase one partition.
+    pub erase: Option<String>,
+    /// Where the pre-write undo image goes (default `flashpilot-mtk-emergency`).
+    pub backup_dir: Option<String>,
+    /// Do not take an undo image. Only honoured together with `--i-understand`
+    /// for writes, and required when the partition exceeds the in-memory cap.
+    pub no_backup: bool,
+    /// Skip the post-write read-back check. Verification is ON by default so a
+    /// write that did not stick cannot look like a success.
+    pub no_verify: bool,
+    /// Report the planned operation without touching flash or rebooting.
+    pub dry_run: bool,
+    /// JSON checkpoint so a re-run after an interruption skips an image that is
+    /// already on flash (same partition + same SHA-256).
+    pub checkpoint_path: Option<String>,
+    /// Explicit confirmation for write/erase: there is no undo for a
+    /// wrong-victim write, so the destructive operations are opt-in.
+    pub i_understand: bool,
+    /// Reboot to normal mode after a successful, non-dry-run operation.
+    pub reboot: bool,
+}
+
+/// Parse a `part=file` operand. Pure so the CLI/flag errors are unit-testable
+/// and a malformed operand never reaches the DA (or a write path).
+pub(crate) fn parse_part_op(
+    spec: &str,
+    flag: &str,
+) -> std::result::Result<(String, String), String> {
+    let Some((part, file)) = spec.split_once('=') else {
+        return Err(format!(
+            "{flag} expects part=file, got '{spec}' (missing '=')"
+        ));
+    };
+    let part = part.trim();
+    let file = file.trim();
+    if part.is_empty() {
+        return Err(format!(
+            "{flag} expects part=file, got '{spec}' (empty partition)"
+        ));
+    }
+    if file.is_empty() {
+        return Err(format!(
+            "{flag} expects part=file, got '{spec}' (empty file)"
+        ));
+    }
+    Ok((part.to_string(), file.to_string()))
+}
+
+/// Exact GPT lookup by partition name. No fuzzy/A-B fallback: the emergency
+/// console must operate on the partition the user named, and the caller's
+/// error lists the available names instead of guessing a victim.
+pub(crate) fn resolve_gpt_partition<'a>(
+    parts: &'a [(String, u64, u64)],
+    name: &str,
+) -> Option<&'a (String, u64, u64)> {
+    parts.iter().find(|(n, _, _)| n == name)
+}
+
+/// True when an undo image of `size` bytes may be held in memory.
+pub(crate) fn emergency_backup_fits(size: u64) -> bool {
+    size <= EMERGENCY_BACKUP_CAP
+}
+
+/// True when this run leaves flash untouched: listing, `--read` and every
+/// `--dry-run` are read-only; only a real `--write`/`--erase` is not. Pure so
+/// the report cannot claim `read_only: false` for a read or vice versa.
+pub(crate) fn emergency_is_read_only(opts: &EmergencyOptions) -> bool {
+    !((opts.write.is_some() || opts.erase.is_some()) && !opts.dry_run)
+}
+
+/// Reject contradictory/missing-confirmation options BEFORE any USB is opened,
+/// so an unconfirmed write/erase can never touch the device.
+pub(crate) fn validate_emergency_options(
+    opts: &EmergencyOptions,
+) -> std::result::Result<(), String> {
+    let ops = usize::from(opts.read.is_some())
+        + usize::from(opts.write.is_some())
+        + usize::from(opts.erase.is_some());
+    if ops > 1 {
+        return Err("choose only one of --read/--write/--erase".to_string());
+    }
+    if opts.list && ops > 0 {
+        return Err(
+            "--list cannot be combined with --read/--write/--erase; drop --list".to_string(),
+        );
+    }
+    if (opts.write.is_some() || opts.erase.is_some()) && !opts.i_understand {
+        return Err(
+            "refusing to write/erase without --i-understand (no undo for a wrong-victim \
+                    write); re-run with --i-understand"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// A partition image that was patched on disk and is ready to be written by
+/// the ADB enable flow.
+struct PendingAdbPatch {
+    partition: String,
+    start: u64,
+    /// Content read from the device before patching (the restore image).
+    original: Vec<u8>,
+    /// Where that restore image was saved.
+    original_path: String,
+    /// Patched image bytes to write.
+    data: Vec<u8>,
+    patched_path: String,
+    summary: serde_json::Value,
 }
 
 /// Partition names a `--format-all` run erases before downloading: every
@@ -457,6 +697,9 @@ pub(crate) fn format_all_targets(
     for e in entries {
         if scatter_region_is_boot(e.region) {
             continue; // boot areas are firmware containers, not data
+        }
+        if is_vendor_reserve_partition(&e.partition_name) {
+            continue; // factory/identity data: never a bulk-erase target
         }
         if let Some(name) = resolve_partition_name(&e.partition_name, gpt) {
             if !out.contains(&name) {
@@ -487,6 +730,480 @@ pub(crate) fn resolve_partition_name(name: &str, available: &[String]) -> Option
         }
     }
     None
+}
+
+/// Refuse a write that does not fit inside the target partition.
+///
+/// `start` is the scatter's write address and `part_start`/`part_size` come
+/// from the device GPT. Writing past the partition extent silently corrupts
+/// the next partition (often `boot` or `nvdata`), which is exactly the kind of
+/// damage that turns a flash into a brick. Commercial tools refuse the image
+/// up front; so do we. `part_size == 0` means the GPT gave us nothing usable,
+/// so the check is skipped rather than guessed.
+pub(crate) fn check_write_fits(
+    name: &str,
+    start: u64,
+    image_len: u64,
+    part_start: u64,
+    part_size: u64,
+) -> std::result::Result<(), String> {
+    if part_size == 0 {
+        return Ok(());
+    }
+    let part_end = part_start.saturating_add(part_size);
+    if start < part_start {
+        return Err(format!(
+            "{name}: write start 0x{start:x} is before the partition start 0x{part_start:x} \
+             (refusing to write outside the partition)"
+        ));
+    }
+    let end = match start.checked_add(image_len) {
+        Some(end) => end,
+        None => {
+            return Err(format!(
+                "{name}: image size {image_len} at 0x{start:x} overflows the address space"
+            ))
+        }
+    };
+    if end > part_end {
+        return Err(format!(
+            "{name}: image does not fit - 0x{start:x}..0x{end:x} ({} bytes) exceeds the \
+             partition 0x{part_start:x}..0x{part_end:x} ({} bytes) by {} bytes",
+            image_len,
+            part_size,
+            end - part_end
+        ));
+    }
+    Ok(())
+}
+
+/// Parse an offset/length argument for the raw-region commands: `0x` hex,
+/// plain decimal, or a human size such as `64MB`.
+pub(crate) fn parse_offset_arg(arg: &str) -> Result<u64> {
+    let trimmed = arg.trim();
+    if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
+        return u64::from_str_radix(hex, 16).map_err(|_| {
+            BridgeError::InvalidArgument(format!("invalid hex offset: {arg:?}"))
+        });
+    }
+    parse_size(trimmed)
+}
+
+/// Parser for the legacy MTK PMT (Partition Management Table) used by pre-GPT
+/// chips. Format per mtkclient/Library/Partitions/pmt.py:
+///   - magic "1vTP" (PMTv1) or "3vTP" (PMTv3)
+///   - v1: 40 entries at offset 0x8, each 0x58 bytes:
+///       name[64], size u64, part_id u64, offset u64, mask_flags u64
+///       (reported offset adjusted by -0x88 to get the LBA)
+///   - v3: entries stride 0x58 from offset 0x8 until a zero name
+/// The table is usually found in a partition named "pmt". Returns an error
+/// when no valid PMT is present; callers fall back to GPT parsing.
+pub(crate) fn parse_pmt_table(data: &[u8]) -> std::result::Result<Vec<(String, u64, u64)>, String> {
+    if data.len() < 0x10 {
+        return Err("PMT data too short".to_string());
+    }
+    let magic = &data[0..4];
+    if magic == b"1vTP" {
+        let mut out = Vec::new();
+        for i in 0..40 {
+            let off = 0x8 + i * 0x58;
+            if off + 0x58 > data.len() {
+                break;
+            }
+            let entry = &data[off..off + 0x58];
+            let name_end = entry[..64].iter().position(|&b| b == 0).unwrap_or(64);
+            let name = String::from_utf8_lossy(&entry[..name_end]).to_string();
+            if name.is_empty() {
+                break;
+            }
+            if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+                break;
+            }
+            let size = u64::from_le_bytes(entry[64..72].try_into().unwrap());
+            let offset = u64::from_le_bytes(entry[80..88].try_into().unwrap());
+            if size == 0 {
+                continue;
+            }
+            let lba = offset.saturating_sub(0x88);
+            if name != "BMTPOOL" {
+                out.push((name, lba, size));
+            }
+        }
+        if out.is_empty() {
+            return Err("PMTv1 had no usable entries".to_string());
+        }
+        return Ok(out);
+    }
+    if magic == b"3vTP" {
+        let mut out = Vec::new();
+        let mut pos = 0x8usize;
+        while pos + 0x58 <= data.len() {
+            let entry = &data[pos..pos + 0x58];
+            let name_end = entry[..64].iter().position(|&b| b == 0).unwrap_or(64);
+            let name = String::from_utf8_lossy(&entry[..name_end]).to_string();
+            if name.is_empty() {
+                break;
+            }
+            if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+                break;
+            }
+            let size = u64::from_le_bytes(entry[64..72].try_into().unwrap());
+            let offset = u64::from_le_bytes(entry[72..80].try_into().unwrap());
+            if size > 0 {
+                out.push((name, offset, size));
+            }
+            pos += 0x58;
+        }
+        if out.is_empty() {
+            return Err("PMTv3 had no usable entries".to_string());
+        }
+        return Ok(out);
+    }
+    Err(format!("unknown PMT magic: {:?}", magic))
+}
+
+
+/// Split an absolute byte range into the device partitions that cover it.
+///
+/// The DA's read/write commands take a partition name plus an absolute start
+/// address, so an arbitrary offset range is expressible as one piece per
+/// covering partition. Planning is done up front: a range that falls in a gap
+/// or outside the GPT fails before anything is read or written, which is what
+/// makes this safe enough to expose as an unbrick path.
+pub(crate) fn plan_raw_region(
+    parts: &[(String, u64, u64)],
+    offset: u64,
+    length: u64,
+) -> std::result::Result<Vec<(String, u64, u64)>, String> {
+    if length == 0 {
+        return Err("raw region length is 0 (nothing to do)".to_string());
+    }
+    let end = offset
+        .checked_add(length)
+        .ok_or_else(|| format!("raw region 0x{offset:x}+{length} overflows the address space"))?;
+    let mut cursor = offset;
+    let mut out: Vec<(String, u64, u64)> = Vec::new();
+    while cursor < end {
+        let hit = parts.iter().find(|(_, start, size)| {
+            *size > 0 && *start <= cursor && cursor < start.saturating_add(*size)
+        });
+        let Some((name, start, size)) = hit else {
+            return Err(format!(
+                "offset 0x{cursor:x} is not inside any GPT partition - refusing to touch \
+                 unknown flash"
+            ));
+        };
+        let piece_end = start.saturating_add(*size).min(end);
+        out.push((name.clone(), cursor, piece_end - cursor));
+        cursor = piece_end;
+    }
+    Ok(out)
+}
+
+/// Where a pre-flash backup of `name` goes. Path separators and `..` are
+/// rejected so a hostile GPT name cannot escape the backup directory.
+pub(crate) fn preflash_backup_path(
+    dir: &std::path::Path,
+    name: &str,
+) -> std::result::Result<std::path::PathBuf, String> {
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
+        return Err(format!("unsafe partition name for backup: {name:?}"));
+    }
+    Ok(dir.join(format!("{name}.preflash.img")))
+}
+
+/// Reject a backup file name that could escape the backup directory.
+fn validate_backup_file_name(file: &str) -> std::result::Result<(), String> {
+    if file.is_empty() || file.contains('/') || file.contains('\\') || file.contains("..") {
+        return Err(format!("unsafe backup file name: {file:?}"));
+    }
+    Ok(())
+}
+
+/// Where a backup would go if nothing is overwritten: `<dir>/<file>`, or
+/// `<dir>/<stem>-2.<ext>` when that name is taken. Undo images are never
+/// clobbered — a second write/erase to the same partition must not destroy the
+/// pristine copy the first one saved, which may be the only way back.
+pub(crate) fn fresh_image_path(
+    dir: &Path,
+    file: &str,
+) -> std::result::Result<std::path::PathBuf, String> {
+    validate_backup_file_name(file)?;
+    let base = dir.join(file);
+    if !base.exists() {
+        return Ok(base);
+    }
+    let (stem, ext) = match file.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem, Some(ext)),
+        _ => (file, None),
+    };
+    for n in 2..=999u32 {
+        let candidate = match ext {
+            Some(ext) => dir.join(format!("{stem}-{n}.{ext}")),
+            None => dir.join(format!("{stem}-{n}")),
+        };
+        if !candidate.exists() {
+            return Ok(candidate);
+        }
+    }
+    Err(format!(
+        "too many existing backups named {file} in {}; move them out of the way",
+        dir.display()
+    ))
+}
+
+/// Save an undo image without ever overwriting an existing one. An identical
+/// existing file is reused (a re-run does not pile up copies); a different one
+/// is kept and the new image goes to the next free `-N` name, so the pristine
+/// backup always survives. Returns the path actually holding `data`.
+pub(crate) fn save_unique_image(
+    dir: &Path,
+    file: &str,
+    data: &[u8],
+) -> std::result::Result<String, String> {
+    validate_backup_file_name(file)?;
+    ensure_dir(dir).map_err(|e| format!("create backup dir {}: {e}", dir.display()))?;
+    let base = dir.join(file);
+    if base.is_file() {
+        match fs::read(&base) {
+            Ok(existing) if existing == data => {
+                return Ok(base.to_string_lossy().into_owned());
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("[mtk] warning: cannot read existing backup {base:?}: {e}"),
+        }
+    }
+    let dest = fresh_image_path(dir, file)?;
+    if dest != base {
+        eprintln!(
+            "[mtk] warning: {base:?} already holds a different image; keeping it and writing \
+             {dest:?} instead (no backup is ever overwritten)"
+        );
+    }
+    fs::write(&dest, data)
+        .map_err(|e| format!("write backup {}: {e}", dest.display()))?;
+    Ok(dest.to_string_lossy().into_owned())
+}
+
+/// Resolve the first matching partition from `names`, preferring a scatter
+/// entry and falling back to the device GPT. Returns
+/// (partition_name, start_addr, length_bytes).
+pub(crate) fn resolve_named_target(
+    names: &[&str],
+    scatter: Option<&ScatterFile>,
+    gpt: &[(String, u64, u64)],
+) -> Option<(String, u64, u64)> {
+    if let Some(scatter) = scatter {
+        for name in names {
+            if let Some(entry) = scatter.get_partition(name) {
+                return Some((entry.partition_name.clone(), entry.start_addr, entry.length));
+            }
+        }
+    }
+    for name in names {
+        if let Some((found, start, len)) = gpt.iter().find(|(n, _, _)| n == name) {
+            return Some((found.clone(), *start, *len));
+        }
+    }
+    None
+}
+
+/// boot > boot_a > boot_b, preferring the scatter then falling back to the
+/// device GPT.
+pub(crate) fn resolve_boot_target(
+    scatter: Option<&ScatterFile>,
+    gpt: &[(String, u64, u64)],
+) -> Option<(String, u64, u64)> {
+    resolve_named_target(&["boot", "boot_a", "boot_b"], scatter, gpt)
+}
+
+/// Byte extent of the boot image inside a partition dump (v0-v2 headers).
+/// The vendor leaves zero padding after the image; the patcher appends the
+/// tail it is given, so passing partition padding would push a grown ramdisk
+/// past the partition. v3+/GKI is out of scope for `imgtools` (its header
+/// parser rejects page_size 0), so refuse it with an explicit message.
+pub(crate) fn boot_image_extent(img: &[u8]) -> std::result::Result<usize, String> {
+    // ANDROID! magic + page_size@36 + header_version@40.
+    const HEADER_MIN: usize = 44;
+    if img.len() < HEADER_MIN || !img.starts_with(b"ANDROID!") {
+        return Err(format!(
+            "not a boot image (missing ANDROID! magic or a truncated {HEADER_MIN}-byte header)"
+        ));
+    }
+    let read_u32 = |off: usize| -> std::result::Result<u32, String> {
+        let bytes = img.get(off..off + 4).ok_or_else(|| {
+            format!(
+                "truncated boot image header: need bytes {off}..{}",
+                off + 4
+            )
+        })?;
+        Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    };
+
+    let page = u64::from(read_u32(36)?);
+    if page == 0 {
+        return Err("invalid boot image page size 0".to_string());
+    }
+    let header_version = read_u32(40)?;
+    if header_version >= 3 {
+        return Err(format!(
+            "boot image v{header_version} (GKI) is not supported by the ramdisk patcher; \
+             only v0-v2"
+        ));
+    }
+    let aligned = |n: u32| -> u64 { u64::from(n).div_ceil(page) * page };
+
+    let kernel = aligned(read_u32(8)?);
+    let ramdisk = aligned(read_u32(16)?);
+    let second = aligned(read_u32(24)?);
+    let mut size = page
+        .checked_add(kernel)
+        .and_then(|s| s.checked_add(ramdisk))
+        .and_then(|s| s.checked_add(second))
+        .ok_or_else(|| "boot image header sizes overflow".to_string())?;
+    if header_version >= 1 {
+        // v1 boot images carry a recovery_dtbo section after the ramdisk.
+        size = size
+            .checked_add(aligned(read_u32(1632)?))
+            .ok_or_else(|| "boot image v1 recovery_dtbo size overflows".to_string())?;
+    }
+    if header_version >= 2 {
+        // v2 adds a dtb section after recovery_dtbo.
+        size = size
+            .checked_add(aligned(read_u32(1648)?))
+            .ok_or_else(|| "boot image v2 dtb size overflows".to_string())?;
+    }
+    if size == 0 || size > img.len() as u64 {
+        return Err(format!(
+            "boot image extent {size} exceeds the {}-byte partition dump",
+            img.len()
+        ));
+    }
+    Ok(size as usize)
+}
+
+/// (patched_len, partition_len) -> Err when the patched image does not fit.
+/// An image that outgrew its partition would be truncated by the flash, so
+/// the fit is checked (and unit-testable) before any write.
+pub(crate) fn ensure_image_fits(
+    name: &str,
+    patched_len: u64,
+    partition_len: u64,
+) -> std::result::Result<(), String> {
+    if patched_len > partition_len {
+        return Err(format!(
+            "patched {name} image is {patched_len} bytes but the partition is only {partition_len} bytes; \
+             refusing to write a truncated image"
+        ));
+    }
+    Ok(())
+}
+
+/// Where the pre-flash copy of `part` will go: a non-clobbering
+/// `<backup_dir>/<part>.preflash.img` when a separate backup dir is configured,
+/// otherwise the byte-exact `.original.img` already saved into `out_dir`.
+fn preflash_backup_dest(
+    out_dir: &str,
+    backup_dir: Option<&str>,
+    part: &str,
+    original_path: &str,
+) -> std::result::Result<String, String> {
+    match backup_dir {
+        Some(dir) if dir != out_dir => Ok(fresh_image_path(
+            Path::new(dir),
+            &format!("{part}.preflash.img"),
+        )?
+        .to_string_lossy()
+        .into_owned()),
+        _ => Ok(original_path.to_string()),
+    }
+}
+
+/// Write the pre-flash copy (a byte-exact undo image) before the flash write,
+/// so a wrong or oversized patch is always restorable. A previously saved
+/// undo image is never overwritten (see `save_unique_image`).
+fn save_preflash_backup(
+    out_dir: &str,
+    backup_dir: Option<&str>,
+    part: &str,
+    original: &[u8],
+    original_path: &str,
+) -> std::result::Result<String, String> {
+    match backup_dir {
+        Some(dir) if dir != out_dir => {
+            let dest = save_unique_image(
+                Path::new(dir),
+                &format!("{part}.preflash.img"),
+                original,
+            )?;
+            println!("[ADB Enable] Pre-flash backup of {part} -> {dest}");
+            Ok(dest)
+        }
+        // The prepare step already wrote exactly this image and it is not
+        // overwritten, so it is still the pristine undo copy.
+        _ => Ok(original_path.to_string()),
+    }
+}
+
+/// One entry in a flash checkpoint.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FlashCheckpointEntry {
+    pub partition: String,
+    pub image_sha256: String,
+    pub ok: bool,
+}
+
+/// Persisted record of which partitions a flash run has completed, so an
+/// interrupted run can be resumed with `--resume` instead of reflashing
+/// everything.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FlashCheckpoint {
+    pub version: u32,
+    pub entries: Vec<FlashCheckpointEntry>,
+}
+
+/// Load a checkpoint (missing or corrupt file -> None, i.e. start fresh).
+pub fn load_checkpoint(path: &str) -> Option<FlashCheckpoint> {
+    let data = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&data).ok()
+}
+
+/// Persist a checkpoint (best-effort; callers log but don't abort on failure).
+pub fn save_checkpoint(path: &str, cp: &FlashCheckpoint) -> std::result::Result<(), String> {
+    let json = serde_json::to_string_pretty(cp)
+        .map_err(|e| format!("serialize checkpoint: {e}"))?;
+    fs::write(path, json).map_err(|e| format!("write checkpoint: {e}"))
+}
+
+/// True when a partition was already written with this exact image.
+pub fn checkpoint_already_done(
+    cp: &FlashCheckpoint,
+    partition: &str,
+    image_sha: &str,
+) -> bool {
+    cp.entries
+        .iter()
+        .any(|e| e.partition == partition && e.image_sha256 == image_sha && e.ok)
+}
+
+/// Adjacent (sorted) GPT entries whose byte ranges overlap. A corrupt or
+/// aliased table means a write into one partition can land inside another,
+/// so the flasher warns before touching anything.
+pub(crate) fn gpt_overlaps(parts: &[(String, u64, u64)]) -> Vec<(String, String)> {
+    let mut sorted: Vec<&(String, u64, u64)> = parts.iter().filter(|(_, _, size)| *size > 0).collect();
+    sorted.sort_by_key(|(_, start, _)| *start);
+    let mut out: Vec<(String, String)> = Vec::new();
+    for pair in sorted.windows(2) {
+        let (a, a_start, a_size) = pair[0];
+        let (b, b_start, _) = pair[1];
+        if a_start.saturating_add(*a_size) > *b_start {
+            out.push((a.clone(), b.clone()));
+        }
+    }
+    out
 }
 
 /// File names to try for a scatter image: the exact name, then its `.lz4`
@@ -664,10 +1381,26 @@ struct DaPayload {
     description: String,
 }
 
+/// Both DA stages resolved from a spec. `da2` is `None` for a plain `.bin`
+/// (single-stage) or a preloader-corpus fallback.
+struct DaStages {
+    da1: DaPayload,
+    da2: Option<Vec<u8>>,
+    da2_addr: u32,
+    da2_sig_len: usize,
+    da1_sig_len: usize,
+    v6: bool,
+}
+
 /// Resolve the DA to upload for `hw_code` from a spec: a plain `.bin`, or the
 /// per-chip entry of the V5/V6 containers (V5 first — this engine speaks the
-/// legacy protocol).
+/// legacy protocol). When no container entry exists, a per-model preloader
+/// from the corpus is used as the DA (see `mtk_preloader_corpus`).
 fn resolve_da_payload(source: &DaSource, hw_code: u32) -> Result<DaPayload> {
+    Ok(resolve_da_stages(source, hw_code)?.da1)
+}
+
+fn resolve_da_stages(source: &DaSource, hw_code: u32) -> Result<DaStages> {
     if let DaSource::Bin(path) = source {
         let bytes = fs::read(path)
             .map_err(|e| BridgeError::Io(format!("read DA {}: {e}", path.display())))?;
@@ -678,15 +1411,22 @@ fn resolve_da_payload(source: &DaSource, hw_code: u32) -> Result<DaPayload> {
             )));
         }
         let (addr, _) = crate::mtk_exploit::parse_preloader(&bytes);
-        return Ok(DaPayload {
-            description: format!(
-                "DA binary {} — {} bytes @ 0x{addr:x}",
-                path.display(),
-                bytes.len()
-            ),
-            bytes,
-            addr,
-            sig_len: 0,
+        return Ok(DaStages {
+            da1: DaPayload {
+                description: format!(
+                    "DA binary {} — {} bytes @ 0x{addr:x}",
+                    path.display(),
+                    bytes.len()
+                ),
+                bytes,
+                addr,
+                sig_len: 0,
+            },
+            da2: None,
+            da2_addr: 0,
+            da2_sig_len: 0,
+            da1_sig_len: 0,
+            v6: false,
         });
     }
 
@@ -730,26 +1470,66 @@ fn resolve_da_payload(source: &DaSource, hw_code: u32) -> Result<DaPayload> {
         (Some(e), _, Some(d), _) => (e, v5c.as_ref().unwrap(), d),
         (None, Some(e), _, Some(d)) => (e, v6c.as_ref().unwrap(), d),
         _ => {
+            // No container entry: fall back to a per-model preloader dump if
+            // the user supplied a corpus. This keeps a device whose SoC is
+            // newer than the bundled containers usable without hand-rolling
+            // a DA.
+            if let Some(blob) = crate::mtk_preloader_corpus::lookup(hw_code) {
+                let (addr, data) = crate::mtk_exploit::parse_preloader(&blob.bytes);
+                if !data.is_empty() {
+                    return Ok(DaStages {
+                        da1: DaPayload {
+                            description: blob.description(),
+                            bytes: data,
+                            addr,
+                            sig_len: 0,
+                        },
+                        da2: None,
+                        da2_addr: 0,
+                        da2_sig_len: 0,
+                        da1_sig_len: 0,
+                        v6: false,
+                    });
+                }
+            }
             let marketing = crate::mtk_daloader::marketing_dacode(hw_code)
                 .map(|m| format!(" (dacode {m:#06x})"))
                 .unwrap_or_default();
+            let corpus = crate::mtk_preloader_corpus::corpus_dirs()
+                .iter()
+                .map(|d| d.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
             return Err(BridgeError::InvalidArgument(format!(
-                "no DA entry for hw {hw_code:#06x}{marketing} in the bundled containers"
+                "no DA entry for hw {hw_code:#06x}{marketing} in the bundled containers, and no \
+                 per-model preloader in the corpus ({corpus}); set FLASHPILOT_MTK_PRELOADER_DIR"
             )));
         }
     };
     let (da1, addr, sig_len) = container.stage1(entry, container_data)?;
-    Ok(DaPayload {
-        description: format!(
-            "Bundled DA ({} container): entry hw 0x{:04x} — stage1 {} bytes @ 0x{:x}",
-            if entry.v6 { "V6/XML" } else { "V5/legacy" },
-            entry.hw_code,
-            da1.len(),
-            addr
-        ),
-        bytes: da1.to_vec(),
-        addr,
-        sig_len,
+    // A single-stage entry is still a valid DA; only carbonara needs DA2.
+    let (da2, da2_addr, da2_sig_len) = match container.stage2(entry, container_data) {
+        Ok((d, a, s)) => (Some(d.to_vec()), a, s),
+        Err(_) => (None, 0, 0),
+    };
+    Ok(DaStages {
+        da1: DaPayload {
+            description: format!(
+                "Bundled DA ({} container): entry hw 0x{:04x} — stage1 {} bytes @ 0x{:x}",
+                if entry.v6 { "V6/XML" } else { "V5/legacy" },
+                entry.hw_code,
+                da1.len(),
+                addr
+            ),
+            bytes: da1.to_vec(),
+            addr,
+            sig_len,
+        },
+        da2,
+        da2_addr,
+        da2_sig_len,
+        da1_sig_len: sig_len,
+        v6: entry.v6,
     })
 }
 /// DA (Download Agent) session for partition operations
@@ -767,6 +1547,23 @@ pub(crate) fn clamp_packet_size(size: usize) -> usize {
     } else {
         size
     }
+}
+
+/// True when a DA write failure looks like a bus-level glitch (worth one
+/// retry) rather than a protocol disagreement (not worth retrying).
+pub(crate) fn transient_usb_error(msg: &str) -> bool {
+    ["bulk write", "bulk read", "short read", "stalled"]
+        .iter()
+        .any(|needle| msg.contains(needle))
+}
+
+/// How long to wait for the DA's write ack after a data chunk: 10 s base plus
+/// 1 s per MiB of chunk, capped at 60 s. Slow eMMC/UFS parts need longer than
+/// the old fixed 10 s to program and acknowledge a large chunk; timing out
+/// mid-flash is worse than waiting.
+pub(crate) fn ack_timeout(chunk_len: usize) -> std::time::Duration {
+    let extra = (chunk_len as u64) / (1024 * 1024);
+    std::time::Duration::from_secs((10 + extra).min(60))
 }
 
 pub struct DaSession {
@@ -815,6 +1612,12 @@ impl DaSession {
 
     pub fn set_hw_code(&mut self, hw_code: u32) {
         self.hw_code = hw_code;
+    }
+
+    /// Consume the session and hand the raw BROM/DA transport to a different
+    /// protocol layer (e.g. `XFlashSession` for the `carbonara` DA2 boot).
+    pub fn into_brom_session(self) -> BromSession {
+        self.session
     }
 
     /// Send DA command with echo protocol
@@ -937,7 +1740,29 @@ impl DaSession {
 
     /// Write partition data already held in memory (after sparse expansion /
     /// lz4 decompression, so compressed bytes are never sent to flash).
+    ///
+    /// A transient USB failure restarts the partition write once: the data is
+    /// idempotent (same bytes at the same offset), and a single cable glitch
+    /// should not force the user to reflash the whole folder. Protocol-level
+    /// failures (ack mismatch) are not retried - they mean the DA disagreed,
+    /// not that the bus hiccuped.
     pub fn write_partition_bytes(
+        &self,
+        name: &str,
+        start: u64,
+        file_data: &[u8],
+    ) -> std::result::Result<(), String> {
+        match self.write_partition_bytes_once(name, start, file_data) {
+            Ok(()) => Ok(()),
+            Err(e) if transient_usb_error(&e) => {
+                eprintln!("[mtk] {name}: transient USB error ({e}); retrying this partition once");
+                self.write_partition_bytes_once(name, start, file_data)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn write_partition_bytes_once(
         &self,
         name: &str,
         start: u64,
@@ -961,7 +1786,7 @@ impl DaSession {
         // Send data in configured chunks (see set_packet_size).
         for chunk in file_data.chunks(self.packet_size) {
             self.session.write(chunk)?;
-            let ack = self.session.read_exact(2, Duration::from_secs(10))?;
+            let ack = self.session.read_exact(2, ack_timeout(chunk.len()))?;
             if ack != [0xF2, 0x00] && ack != [0x00, 0x00] {
                 return Err(format!("write ack mismatch: {:02X?}", ack));
             }
@@ -970,6 +1795,21 @@ impl DaSession {
         // Final ack
         let _ = self.session.read_exact(2, Duration::from_secs(5))?;
         Ok(())
+    }
+
+    /// Read back the region that was just written and compare it with the
+    /// source image. Returns a human-readable mismatch reason on failure.
+    fn verify_written_region(
+        &self,
+        name: &str,
+        start: u64,
+        expected: &[u8],
+    ) -> std::result::Result<(), String> {
+        let actual = self
+            .read_partition_bytes(name, start, expected.len() as u64)
+            .map_err(|e| format!("read-back failed: {e}"))?;
+        crate::util::verify_bytes_match(expected, &actual)
+            .map_err(|e| format!("content mismatch: {e}"))
     }
 
     /// Read a named partition into a Vec (raw read, no scatter needed).
@@ -993,12 +1833,23 @@ impl DaSession {
     /// of assuming 512-byte sectors.
     pub fn list_gpt(&self) -> std::result::Result<Vec<(String, u64, u64)>, String> {
         let mut last_err = String::new();
-        for name in ["gpt", "pgpt", "gpt1", "pgpt1", "gpt_main"] {
+        for name in ["gpt", "pgpt", "gpt1", "pgpt1", "gpt_main", "pmt"] {
             match self.read_partition_bytes(name, 0, GPT_RAW_WINDOW) {
                 Ok(data) => {
                     if data.len() < 0x400 {
                         last_err =
                             format!("partition '{name}' read too short ({} bytes)", data.len());
+                        continue;
+                    }
+                    // PMT (legacy pre-GPT) partition: parse with the PMT parser.
+                    if name == "pmt" {
+                        match parse_pmt_table(&data) {
+                            Ok(parts) if !parts.is_empty() => return Ok(parts),
+                            Ok(_) => {
+                                last_err = format!("partition 'pmt' had no usable PMT entries");
+                            }
+                            Err(e) => last_err = format!("parse PMT: {e}"),
+                        }
                         continue;
                     }
                     // 512-byte path first (keeps existing behavior), then the
@@ -1031,12 +1882,15 @@ impl DaSession {
         match self.read_raw_lba0() {
             Ok(data) => match parse_gpt_disk_image(&data) {
                 Ok(parts) if !parts.is_empty() => Ok(parts),
-                Ok(_) => Err(format!(
-                    "no GPT partition readable: {last_err}; raw LBA0 held no GPT entries"
-                )),
-                Err(e) => Err(format!(
-                    "no GPT partition readable: {last_err}; raw LBA0 parse: {e}"
-                )),
+                _ => match parse_pmt_table(&data) {
+                    Ok(parts) if !parts.is_empty() => {
+                        eprintln!("[mtk] GPT unreadable; fell back to legacy PART table ({} entries)", parts.len());
+                        Ok(parts)
+                    }
+                    _ => Err(format!(
+                        "no GPT partition readable: {last_err}; raw LBA0 held no GPT or legacy PART entries"
+                    )),
+                },
             },
             Err(e) => Err(format!(
                 "no GPT partition readable: {last_err}; raw LBA0: {e}"
@@ -1074,6 +1928,53 @@ impl DaSession {
         self.write_partition(name, *start, file_path)
     }
 
+    /// Read an arbitrary absolute byte range, splitting it across the device
+    /// GPT partitions that cover it. Used by the unbrick path (inspect/repair
+    /// a region without knowing which partition it belongs to).
+    pub fn read_region(&self, offset: u64, length: u64) -> std::result::Result<Vec<u8>, String> {
+        let parts = self.list_gpt()?;
+        let plan = plan_raw_region(&parts, offset, length)?;
+        let mut out: Vec<u8> = Vec::with_capacity(length as usize);
+        for (name, start, len) in plan {
+            println!("Reading {name} @0x{start:x} ({} bytes)...", len);
+            let mut piece: Vec<u8> = Vec::new();
+            self.read_partition_raw(&name, start, len, &mut piece)?;
+            if piece.len() as u64 != len {
+                return Err(format!(
+                    "{name}: read {} bytes, expected {len}",
+                    piece.len()
+                ));
+            }
+            out.extend_from_slice(&piece);
+        }
+        Ok(out)
+    }
+
+    /// Write an arbitrary absolute byte range, split across covering GPT
+    /// partitions. The whole range is planned before the first write, so an
+    /// out-of-range request cannot half-apply.
+    ///
+    /// NOTE: this uses the legacy DA protocol (partition name + absolute
+    /// start), which requires a readable GPT. The full mtkclient xflash
+    /// protocol (READ_DATA/WRITE_DATA with 0xFEEEEEEF framing, storage
+    /// detection and packet checksums) is NOT implemented here; it is a much
+    /// larger protocol and would be needed for fully-corrupt-GPT unbrick.
+    pub fn write_region(&self, offset: u64, data: &[u8]) -> std::result::Result<(), String> {
+        if data.is_empty() {
+            return Err("refusing to write an empty raw region".to_string());
+        }
+        let parts = self.list_gpt()?;
+        let plan = plan_raw_region(&parts, offset, data.len() as u64)?;
+        let mut written = 0usize;
+        for (name, start, len) in plan {
+            println!("Writing {name} @0x{start:x} ({} bytes)...", len);
+            let end = written + len as usize;
+            self.write_partition_bytes(&name, start, &data[written..end])?;
+            written = end;
+        }
+        Ok(())
+    }
+
     /// Zero-fill a named partition (by device GPT lookup). More reliable than
     /// FORMAT for clearing FRP / lock data on devices that ignore the format
     /// command for those regions.
@@ -1096,7 +1997,7 @@ impl DaSession {
         while remaining > 0 {
             let n = std::cmp::min(self.packet_size as u64, remaining) as usize;
             self.session.write(&chunk[..n])?;
-            let ack = self.session.read_exact(2, Duration::from_secs(10))?;
+            let ack = self.session.read_exact(2, ack_timeout(n))?;
             if ack != [0xF2, 0x00] && ack != [0x00, 0x00] {
                 return Err(format!("zero-fill ack mismatch: {:02X?}", ack));
             }
@@ -1122,251 +2023,622 @@ impl DaSession {
         Ok(())
     }
 
-    /// Universal ADB Enable - tries multiple strategies
-    pub fn enable_adb(&self, scatter: &ScatterFile) -> std::result::Result<(), String> {
-        println!("[ADB Enable] Attempting universal ADB enable...");
-
-        // Strategy 1: Try DA property commands (newest DAs)
-        if self.try_da_set_prop().is_ok() {
-            println!("[ADB Enable] ✓ DA SET_PROP succeeded");
-            return Ok(());
-        }
-
-        // Strategy 2: Try boot.img patch (most universal)
-        if let Ok(()) = self.try_boot_patch(scatter) {
-            println!("[ADB Enable] ✓ Boot.img patch succeeded");
-            return Ok(());
-        }
-
-        // Strategy 3: Try userdata/persist edit
-        if let Ok(()) = self.try_userdata_edit(scatter) {
-            println!("[ADB Enable] ✓ Userdata/persist edit succeeded");
-            return Ok(());
-        }
-
-        // Strategy 4: Wipe FRP/metadata (for FRP-locked devices)
-        if let Ok(()) = self.try_frp_wipe(scatter) {
-            println!("[ADB Enable] ✓ FRP/metadata wipe succeeded");
-            return Ok(());
-        }
-
-        Err("All ADB enable strategies failed".to_string())
-    }
-
-    /// Try DA SET_PROP command (DA v3.3004+)
-    fn try_da_set_prop(&self) -> std::result::Result<(), String> {
-        // CMD 0xC8: SET_PROP (available on newer DAs)
-        let props = vec![
-            ("persist.sys.usb.config", "adb"),
-            ("persist.service.adb.enable", "1"),
-            ("ro.adb.secure", "0"),
-            ("ro.debuggable", "1"),
-            ("ro.secure", "0"),
-        ];
-
-        for (key, val) in props {
-            let mut payload = Vec::new();
-            payload.extend_from_slice(&(key.len() as u32).to_be_bytes());
-            payload.extend_from_slice(key.as_bytes());
-            payload.extend_from_slice(&(val.len() as u32).to_be_bytes());
-            payload.extend_from_slice(val.as_bytes());
-
-            let resp = self.send_cmd(0xC8, &payload, 2);
-            if resp.is_err() {
-                return Err("SET_PROP not supported".to_string());
+    /// Enable ADB by patching the boot image ramdisk properties with the
+    /// tested `imgtools` patcher, then optionally disabling AVB on vbmeta.
+    ///
+    /// Safety: the current content of every partition is dumped before
+    /// anything is written (`<out_dir>/<part>.original.img`, plus a
+    /// `.preflash.img` copy when a backup directory is configured), each write
+    /// is read back and compared unless `--no-verify` is passed, a write is
+    /// skipped when a checkpoint already records the identical image, and
+    /// `--dry-run` runs the complete patch/validate pass without touching
+    /// flash or rebooting.
+    pub fn enable_adb(
+        &self,
+        scatter: &ScatterFile,
+        opts: &AdbEnableOptions,
+    ) -> std::result::Result<String, String> {
+        println!("[ADB Enable] Resolving boot partition (scatter first, then device GPT)...");
+        let gpt = match self.list_gpt() {
+            Ok(parts) => parts,
+            Err(e) => {
+                println!("[ADB Enable] Device GPT unavailable ({e}); using the scatter only");
+                Vec::new()
             }
-        }
-        Ok(())
-    }
-
-    /// Explicit not-implemented error for the final boot-image rebuild step.
-    /// Kept separate so the failure mode is unit-testable without a device.
-    fn boot_patch_unsupported_error() -> std::result::Result<(), String> {
-        Err("not implemented: boot image rebuild+flash".to_string())
-    }
-
-    /// Try patching boot.img ramdisk
-    fn try_boot_patch(&self, scatter: &ScatterFile) -> std::result::Result<(), String> {
-        let boot = scatter
-            .get_partition("boot")
-            .or_else(|| scatter.get_partition("boot_a"))
-            .or_else(|| scatter.get_partition("boot_b"))
-            .ok_or("No boot partition in scatter")?;
-
+        };
+        let (boot_name, boot_start, boot_len) =
+            resolve_boot_target(Some(scatter), &gpt).ok_or_else(|| {
+                "no boot partition found (looked for boot, boot_a, boot_b in the scatter and \
+                 the device GPT)"
+                    .to_string()
+            })?;
         println!(
-            "[ADB Enable] Found boot partition: {} @ 0x{:X}",
-            boot.partition_name, boot.start_addr
+            "[ADB Enable] {boot_name} @0x{boot_start:x} ({} bytes)",
+            boot_len
         );
-
-        // Read current boot.img
-        let mut boot_data = Vec::new();
-        self.read_partition_raw(
-            &boot.partition_name,
-            boot.start_addr,
-            boot.length,
-            &mut boot_data,
-        )?;
-
-        // Check if it's a boot image (Android boot image header)
-        if !boot_data.starts_with(b"ANDROID!") {
-            return Err("Not a valid Android boot image".to_string());
-        }
-
-        // Parse boot image header to find ramdisk offset/size
-        let (ramdisk_offset, ramdisk_size) = self.parse_boot_header(&boot_data)?;
-
-        // Extract ramdisk (guarded: a corrupt header must not OOB-slice)
-        let ramdisk_end = ramdisk_offset.checked_add(ramdisk_size);
-        if ramdisk_end.is_none() || ramdisk_end.unwrap() > boot_data.len() {
+        let boot = self.read_partition_exact(&boot_name, boot_start, boot_len)?;
+        if !boot.starts_with(b"ANDROID!") {
             return Err(format!(
-                "boot image ramdisk out of range: offset {ramdisk_offset} + size {ramdisk_size} > {} bytes",
-                boot_data.len()
+                "{boot_name} is not an Android boot image (missing ANDROID! magic); \
+                 refusing to patch an unknown image"
             ));
         }
-        let ramdisk = &boot_data[ramdisk_offset..ramdisk_offset + ramdisk_size];
+        // Patch only the image's own byte extent: the patcher appends the tail
+        // it is handed, so feeding it the whole partition (mostly zero
+        // padding) would make a grown ramdisk overflow the partition. The
+        // full dump is still kept for exact restore.
+        let extent = boot_image_extent(&boot)?;
 
-        // Decompress ramdisk (gzip)
-        let mut decoder = flate2::read::GzDecoder::new(ramdisk);
-        let mut ramdisk_unpacked = Vec::new();
-        decoder
-            .read_to_end(&mut ramdisk_unpacked)
-            .map_err(|e| format!("gzip decode: {e}"))?;
+        ensure_dir(Path::new(&opts.out_dir))
+            .map_err(|e| format!("create {}: {e}", opts.out_dir))?;
+        // Never overwrite an earlier pristine dump: a second run must not
+        // replace the only stock image with an already-patched one.
+        let original_path = save_unique_image(
+            Path::new(&opts.out_dir),
+            &format!("{boot_name}.original.img"),
+            &boot,
+        )?;
+        println!("[ADB Enable] Original {boot_name} saved to {original_path}");
+        println!(
+            "[ADB Enable] boot image: {extent} bytes inside a {boot_len}-byte partition"
+        );
 
-        // Parse cpio archive, find default.prop
-        let mut cpio_data: Vec<u8> = ramdisk_unpacked;
-        let mut modified = false;
-        let _new_cpio: Vec<u8> = Vec::new();
+        let image_path = format!("{}/{}.image.img", opts.out_dir, boot_name);
+        fs::write(&image_path, &boot[..extent])
+            .map_err(|e| format!("write {image_path}: {e}"))?;
 
-        // Simple cpio parsing to find and modify default.prop
-        while !cpio_data.is_empty() {
-            if cpio_data.len() < 110 {
-                break;
-            }
-            let magic = &cpio_data[0..6];
-            if magic != b"070701" && magic != b"070702" {
-                break;
-            }
+        let patched_path = format!("{}/{}.adb.img", opts.out_dir, boot_name);
+        println!("[ADB Enable] Patching ramdisk ADB props -> {patched_path}");
+        let summary_json = crate::imgtools::boot_patch_adb_cli(
+            &image_path,
+            &patched_path,
+            opts.prop_file.as_deref(),
+        )
+        .map_err(|e| e.to_string())?;
+        let ramdisk: serde_json::Value = serde_json::from_str(&summary_json)
+            .map_err(|e| format!("parse boot patch summary: {e}"))?;
+        let patched = fs::read(&patched_path).map_err(|e| format!("read {patched_path}: {e}"))?;
+        ensure_image_fits(&boot_name, patched.len() as u64, boot_len)?;
+        println!(
+            "[ADB Enable] Ramdisk patched: {} bytes, image fits the partition",
+            patched.len()
+        );
+        let boot_backup =
+            preflash_backup_dest(&opts.out_dir, opts.backup_dir.as_deref(), &boot_name, &original_path)?;
 
-            let namesize =
-                u32::from_be_bytes([cpio_data[12], cpio_data[13], cpio_data[14], cpio_data[15]])
-                    as usize;
-            let filesize =
-                u32::from_be_bytes([cpio_data[24], cpio_data[25], cpio_data[26], cpio_data[27]])
-                    as usize;
-
-            let name_start = 110;
-            let name_end = name_start + namesize;
-            if name_end > cpio_data.len() {
-                break;
-            }
-            let name = String::from_utf8_lossy(&cpio_data[name_start..name_end])
-                .trim_end_matches('\0')
-                .to_string();
-
-            let file_start = (name_end + 3) & !3; // 4-byte align
-            let file_end = file_start + filesize;
-            if file_end > cpio_data.len() {
-                break;
-            }
-
-            let file_data = &cpio_data[file_start..file_end];
-
-            if name == "default.prop" {
-                // Modify default.prop
-                let mut content = String::from_utf8_lossy(file_data).to_string();
-                let adb_props = [
-                    "ro.secure=0",
-                    "ro.debuggable=1",
-                    "ro.adb.secure=0",
-                    "persist.sys.usb.config=adb",
-                    "persist.service.adb.enable=1",
-                ];
-                for prop in adb_props {
-                    if !content.contains(prop.split('=').next().unwrap()) {
-                        content.push_str(&format!("\n{}", prop));
+        // Prepare (but do not flash) the vbmeta patch too, so a dry run
+        // validates the whole operation instead of only the boot image.
+        let mut vbmeta_pending: Option<PendingAdbPatch> = None;
+        let mut vbmeta_report = serde_json::Value::Null;
+        if opts.patch_vbmeta {
+            match resolve_named_target(&["vbmeta", "vbmeta_a", "vbmeta_b"], Some(scatter), &gpt) {
+                Some((vb_name, vb_start, vb_len)) => {
+                    println!(
+                        "[ADB Enable] vbmeta target: {vb_name} @0x{vb_start:x} ({} bytes)",
+                        vb_len
+                    );
+                    let original = self.read_partition_exact(&vb_name, vb_start, vb_len)?;
+                    let vb_original_path = save_unique_image(
+                        Path::new(&opts.out_dir),
+                        &format!("{vb_name}.original.img"),
+                        &original,
+                    )?;
+                    let avb_path = format!("{}/{}.avb.img", opts.out_dir, vb_name);
+                    let avb_json =
+                        crate::imgtools::vbmeta_patch_cli(&vb_original_path, &avb_path, 0x03)
+                            .map_err(|e| e.to_string())?;
+                    let avb: serde_json::Value = serde_json::from_str(&avb_json)
+                        .map_err(|e| format!("parse vbmeta patch summary: {e}"))?;
+                    if avb.get("patched").and_then(|v| v.as_bool()) == Some(true) {
+                        let data =
+                            fs::read(&avb_path).map_err(|e| format!("read {avb_path}: {e}"))?;
+                        ensure_image_fits(&vb_name, data.len() as u64, vb_len)?;
+                        vbmeta_pending = Some(PendingAdbPatch {
+                            partition: vb_name,
+                            start: vb_start,
+                            original,
+                            original_path: vb_original_path,
+                            data,
+                            patched_path: avb_path,
+                            summary: avb,
+                        });
                     } else {
-                        // Replace existing
-                        let lines: Vec<&str> = content.lines().collect();
-                        content = lines
-                            .iter()
-                            .map(|l| {
-                                if l.starts_with(prop.split('=').next().unwrap()) {
-                                    prop
-                                } else {
-                                    l
-                                }
-                            })
-                            .collect::<Vec<_>>()
-                            .join("\n");
+                        println!("[ADB Enable] {vb_name}: not an AVB image, skipped");
+                        vbmeta_report = serde_json::json!({
+                            "partition": vb_name,
+                            "start": vb_start,
+                            "backup": serde_json::Value::Null,
+                            "patched": serde_json::Value::Null,
+                            "verify": "skipped",
+                            "resume_skipped": false,
+                            "avb": avb,
+                        });
                     }
                 }
-                modified = true;
-
-                // Rebuild cpio entry with new content
-                let new_file_data = content.as_bytes();
-                let _new_filesize = new_file_data.len();
-                // Reconstruct header with new filesize...
-                // For simplicity, we'll skip full cpio rebuild here
-                println!("[ADB Enable] Would modify default.prop (full cpio rebuild needed)");
+                None => println!(
+                    "[ADB Enable] --patch-vbmeta: no vbmeta partition in the scatter or device GPT"
+                ),
             }
-
-            let next_offset = (file_end + 3) & !3;
-            cpio_data = cpio_data[next_offset..].to_vec();
         }
 
-        if !modified {
-            return Err("default.prop not found in ramdisk".to_string());
+        if opts.dry_run {
+            println!("[ADB Enable] dry-run: patch validated, nothing written to flash");
+            let vbmeta = match &vbmeta_pending {
+                Some(p) => serde_json::json!({
+                    "partition": p.partition.clone(),
+                    "start": p.start,
+                    "backup": preflash_backup_dest(
+                        &opts.out_dir,
+                        opts.backup_dir.as_deref(),
+                        &p.partition,
+                        &p.original_path,
+                    )?,
+                    "patched": p.patched_path.clone(),
+                    "verify": "dry-run",
+                    "resume_skipped": false,
+                    "avb": p.summary.clone(),
+                }),
+                None => vbmeta_report,
+            };
+            let report = serde_json::json!({
+                "status": "ok",
+                "written": false,
+                "dry_run": true,
+                "reboot": opts.reboot,
+                "boot": {
+                    "partition": boot_name,
+                    "start": boot_start,
+                    "backup": boot_backup,
+                    "patched": patched_path,
+                    "verify": "dry-run",
+                    "resume_skipped": false,
+                    "image_bytes": extent,
+                    "ramdisk": ramdisk,
+                },
+                "vbmeta": vbmeta,
+            });
+            return serde_json::to_string_pretty(&report)
+                .map_err(|e| format!("serialize ADB enable report: {e}"));
         }
 
-        // Analysis succeeded, but rebuilding a compressed cpio and writing the
-        // boot image back is not implemented. Reporting Ok here used to claim
-        // ADB was enabled when nothing was flashed.
-        Self::boot_patch_unsupported_error()
+        // Pre-flash backup: keep the exact bytes about to be overwritten so a
+        // wrong patch is always restorable.
+        let boot_backup = save_preflash_backup(
+            &opts.out_dir,
+            opts.backup_dir.as_deref(),
+            &boot_name,
+            &boot,
+            &original_path,
+        )?;
+
+        let checkpoint_path = opts
+            .checkpoint_path
+            .clone()
+            .unwrap_or_else(|| format!("{}/.adb_enable_checkpoint.json", opts.out_dir));
+        let mut checkpoint = load_checkpoint(&checkpoint_path).unwrap_or_default();
+        let (boot_resume_skipped, boot_verify) = self.flash_adb_patch(
+            &boot_name,
+            boot_start,
+            &patched,
+            opts,
+            &checkpoint_path,
+            &mut checkpoint,
+        )?;
+
+        if let Some(p) = &vbmeta_pending {
+            let vb_backup = save_preflash_backup(
+                &opts.out_dir,
+                opts.backup_dir.as_deref(),
+                &p.partition,
+                &p.original,
+                &p.original_path,
+            )?;
+            let (resume_skipped, verify) = self.flash_adb_patch(
+                &p.partition,
+                p.start,
+                &p.data,
+                opts,
+                &checkpoint_path,
+                &mut checkpoint,
+            )?;
+            vbmeta_report = serde_json::json!({
+                "partition": p.partition.clone(),
+                "start": p.start,
+                "backup": vb_backup,
+                "patched": p.patched_path.clone(),
+                "verify": verify,
+                "resume_skipped": resume_skipped,
+                "avb": p.summary.clone(),
+            });
+        }
+
+        let report = serde_json::json!({
+            "status": "ok",
+            "written": true,
+            "dry_run": false,
+            "reboot": opts.reboot,
+            "boot": {
+                "partition": boot_name,
+                "start": boot_start,
+                "backup": boot_backup,
+                "patched": patched_path,
+                "verify": boot_verify,
+                "resume_skipped": boot_resume_skipped,
+                "image_bytes": extent,
+                "ramdisk": ramdisk,
+            },
+            "vbmeta": vbmeta_report,
+        });
+        serde_json::to_string_pretty(&report)
+            .map_err(|e| format!("serialize ADB enable report: {e}"))
     }
 
-    /// Try editing userdata/persist partition
-    fn try_userdata_edit(&self, scatter: &ScatterFile) -> std::result::Result<(), String> {
-        // Try common partition names
-        for name in &["userdata", "persist", "metadata", "frp", "nvdata"] {
-            if let Some(part) = scatter.get_partition(name) {
-                println!("[ADB Enable] Trying {} partition...", name);
-                // Read partition
-                let mut data = vec![0u8; part.length as usize];
-                self.read_partition_raw(
-                    &part.partition_name,
-                    part.start_addr,
-                    part.length,
-                    &mut data,
-                )?;
+    /// Read a partition and require every requested byte to arrive: a short
+    /// read must not let the patcher work on a truncated image.
+    fn read_partition_exact(
+        &self,
+        name: &str,
+        start: u64,
+        length: u64,
+    ) -> std::result::Result<Vec<u8>, String> {
+        let mut data = Vec::new();
+        self.read_partition_raw(name, start, length, &mut data)?;
+        if data.len() as u64 != length {
+            return Err(format!(
+                "short read from {name}: got {} of {length} bytes",
+                data.len()
+            ));
+        }
+        Ok(data)
+    }
 
-                // Try to find and modify persist.sys.usb.config
-                // This requires filesystem parsing (ext4/f2fs) - complex
+    /// Write one prepared image, then (unless `no_verify`) read it back and
+    /// compare. The checkpoint records the partition + image hash only once
+    /// the write (and its verification, when enabled) has succeeded, so a
+    /// resumed run never re-writes bytes that already match.
+    fn write_verified(
+        &self,
+        name: &str,
+        start: u64,
+        data: &[u8],
+        no_verify: bool,
+        checkpoint_path: &str,
+        checkpoint: &mut FlashCheckpoint,
+    ) -> std::result::Result<(bool, &'static str), String> {
+        let sha = crate::util::sha256_bytes(data);
+        if checkpoint_already_done(checkpoint, name, &sha) {
+            println!("[mtk] Checkpoint says {name} already holds this image; skipping write");
+            return Ok((true, "skipped"));
+        }
+        println!(
+            "[mtk] Writing {name} ({} bytes) @0x{start:x}...",
+            data.len()
+        );
+        self.write_partition_bytes(name, start, data)?;
+        let verify = if no_verify {
+            println!("[mtk] Verification skipped (--no-verify)");
+            "skipped"
+        } else {
+            println!("[mtk] Verifying {name}...");
+            self.verify_written_region(name, start, data)?;
+            "ok"
+        };
+        checkpoint.entries.retain(|e| e.partition != name);
+        checkpoint.entries.push(FlashCheckpointEntry {
+            partition: name.to_string(),
+            image_sha256: sha,
+            ok: true,
+        });
+        if let Err(e) = save_checkpoint(checkpoint_path, checkpoint) {
+            eprintln!("[mtk] warning: could not persist checkpoint: {e}");
+        }
+        Ok((false, verify))
+    }
+
+    /// ADB-enable wrapper over the shared verified write path: identical
+    /// semantics (checkpoint skip, verify-after-write, dry-run handled by the
+    /// caller), so the flash and emergency paths cannot drift apart.
+    fn flash_adb_patch(
+        &self,
+        name: &str,
+        start: u64,
+        patched: &[u8],
+        opts: &AdbEnableOptions,
+        checkpoint_path: &str,
+        checkpoint: &mut FlashCheckpoint,
+    ) -> std::result::Result<(bool, &'static str), String> {
+        self.write_verified(
+            name,
+            start,
+            patched,
+            opts.no_verify,
+            checkpoint_path,
+            checkpoint,
+        )
+    }
+
+    /// Resolve one partition by exact GPT name, listing the available names
+    /// when it is missing. Never falls back to a fuzzy match: an emergency
+    /// write/erase must hit exactly the partition the user named.
+    fn emergency_target(
+        &self,
+        parts: &[(String, u64, u64)],
+        name: &str,
+    ) -> std::result::Result<(String, u64, u64), String> {
+        resolve_gpt_partition(parts, name)
+            .map(|(n, s, l)| (n.clone(), *s, *l))
+            .ok_or_else(|| {
+                let mut names: Vec<&str> = parts.iter().map(|(n, _, _)| n.as_str()).collect();
+                names.sort_unstable();
+                format!(
+                    "partition '{name}' not found in the device GPT; available: {}",
+                    names.join(", ")
+                )
+            })
+    }
+
+    /// Full-access DA console, read-only by default.
+    ///
+    /// There is no vendor "emergency" DA command (mtkclient has none either),
+    /// so this is not a new protocol: it is a console over the verified DA
+    /// primitives (`list_gpt`, `READ_PARTITION`, `WRITE_PARTITION`,
+    /// `FORMAT`/zero-fill). Safety rails:
+    /// - no operand = capabilities report, nothing is written;
+    /// - write/erase need `--i-understand` (validated before USB is opened);
+    /// - write takes a byte-exact undo image unless it is above the in-memory
+    ///   cap, in which case it refuses without `--no-backup --i-understand`;
+    /// - every write is read back and compared unless `--no-verify`, and the
+    ///   checkpoint is only persisted after that check passes;
+    /// - `--dry-run` reports the plan and touches neither flash nor reboot.
+    pub fn emergency_console(
+        &self,
+        opts: &EmergencyOptions,
+    ) -> std::result::Result<String, String> {
+        let parts = self.list_gpt().map_err(|e| {
+            format!(
+                "the DA could not read a device GPT ({e}); the emergency console resolves \
+                 partitions by name and refuses to guess addresses"
+            )
+        })?;
+        let partitions: Vec<serde_json::Value> = parts
+            .iter()
+            .map(|(name, start, size)| {
+                serde_json::json!({"name": name, "start": start, "size": size})
+            })
+            .collect();
+        let (da_addr, da_len, da_arg, hw_code) = self.da_info();
+        let chip = serde_json::json!({
+            "hw_code": format!("0x{hw_code:x}"),
+            "da_addr": format!("0x{da_addr:x}"),
+            "da_len": da_len,
+            "da_arg": da_arg,
+        });
+
+        let operation = if let Some((part, file)) = &opts.read {
+            let (name, start, size) = self.emergency_target(&parts, part)?;
+            println!("[Emergency] Reading {name} (offset 0x{start:x}, {size} bytes) -> {file}...");
+            // Streamed to disk: reading a whole partition into RAM is exactly
+            // what the backup cap exists to avoid. Read-only, never writes flash.
+            self.read_partition(&name, start, size, file)?;
+            let sha = crate::util::sha256_file(Path::new(file))
+                .map_err(|e| format!("sha256 of {file}: {e}"))?;
+            serde_json::json!({
+                "kind": "read",
+                "partition": name,
+                "start": start,
+                "file": file,
+                "bytes": size,
+                "sha256": sha,
+                "verify": "n/a",
+            })
+        } else if let Some((part, file)) = &opts.write {
+            let (name, start, size) = self.emergency_target(&parts, part)?;
+            let data = fs::read(file).map_err(|e| format!("read {file}: {e}"))?;
+            if data.is_empty() {
+                return Err(format!(
+                    "{file} is empty; refusing to write an empty image to {name}"
+                ));
+            }
+            ensure_image_fits(&name, data.len() as u64, size)?;
+            let sha = crate::util::sha256_bytes(&data);
+            let backup_dir = opts
+                .backup_dir
+                .clone()
+                .unwrap_or_else(|| EMERGENCY_BACKUP_DIR.to_string());
+            let backup_name = format!("{name}.preflash.img");
+            // Planned destination; the actual write below picks the next free
+            // `-N` name instead of overwriting an existing undo image.
+            let backup_planned = fresh_image_path(Path::new(&backup_dir), &backup_name)?
+                .to_string_lossy()
+                .into_owned();
+
+            // A wrong-victim write has no recovery without the undo image, so
+            // an image that does not fit the in-memory cap is a refusal unless
+            // the caller explicitly accepts a no-backup write.
+            if !opts.no_backup && !emergency_backup_fits(size) {
+                return Err(format!(
+                    "{name} is {size} bytes, above the {} MiB in-memory undo cap; refusing to \
+                     write without a pre-write image. Pass --no-backup --i-understand to write \
+                     anyway (no recovery if this is the wrong partition)",
+                    EMERGENCY_BACKUP_CAP / (1024 * 1024)
+                ));
+            }
+            let mut backup = serde_json::Value::Null;
+            let mut backup_saved: Option<String> = None;
+            if !opts.no_backup {
+                if !opts.dry_run {
+                    let original = self.read_partition_exact(&name, start, size)?;
+                    let saved =
+                        save_unique_image(Path::new(&backup_dir), &backup_name, &original)?;
+                    println!("[Emergency] Pre-write undo image of {name} -> {saved}");
+                    backup_saved = Some(saved);
+                }
+                backup = serde_json::json!(backup_saved.unwrap_or(backup_planned));
+            }
+
+            if opts.dry_run {
+                println!("[Emergency] dry-run: {name} would be written; flash untouched");
+                serde_json::json!({
+                    "kind": "write",
+                    "partition": name,
+                    "start": start,
+                    "file": file,
+                    "bytes": data.len(),
+                    "sha256": sha,
+                    "backup": backup,
+                    "written": false,
+                    "verify": "dry-run",
+                    "resume_skipped": false,
+                })
+            } else {
+                let checkpoint_path = opts
+                    .checkpoint_path
+                    .clone()
+                    .unwrap_or_else(|| format!("{backup_dir}/.emergency_checkpoint.json"));
+                if let Some(parent) = Path::new(&checkpoint_path).parent() {
+                    if !parent.as_os_str().is_empty() {
+                        let _ = ensure_dir(parent);
+                    }
+                }
+                let mut checkpoint = load_checkpoint(&checkpoint_path).unwrap_or_default();
+                let (resume_skipped, verify) = self.write_verified(
+                    &name,
+                    start,
+                    &data,
+                    opts.no_verify,
+                    &checkpoint_path,
+                    &mut checkpoint,
+                )?;
+                serde_json::json!({
+                    "kind": "write",
+                    "partition": name,
+                    "start": start,
+                    "file": file,
+                    "bytes": data.len(),
+                    "sha256": sha,
+                    "backup": backup,
+                    "written": !resume_skipped,
+                    "verify": verify,
+                    "resume_skipped": resume_skipped,
+                })
+            }
+        } else if let Some(part) = &opts.erase {
+            let (name, start, size) = self.emergency_target(&parts, part)?;
+            let backup_dir = opts
+                .backup_dir
+                .clone()
+                .unwrap_or_else(|| EMERGENCY_BACKUP_DIR.to_string());
+            let backup_name = format!("{name}.preflash.img");
+            let backup_planned = fresh_image_path(Path::new(&backup_dir), &backup_name)?
+                .to_string_lossy()
+                .into_owned();
+            let mut backup = serde_json::Value::Null;
+            if opts.no_backup {
+                println!("[Emergency] WARNING: --no-backup: erasing {name} without an undo image");
+            } else if emergency_backup_fits(size) {
+                if !opts.dry_run {
+                    let original = self.read_partition_exact(&name, start, size)?;
+                    let saved =
+                        save_unique_image(Path::new(&backup_dir), &backup_name, &original)?;
+                    println!("[Emergency] Pre-erase undo image of {name} -> {saved}");
+                    backup = serde_json::json!(saved);
+                } else {
+                    backup = serde_json::json!(backup_planned);
+                }
+            } else {
+                // Erase is the requesting action, so an oversized partition is
+                // a loud warning rather than a refusal (unlike a write).
                 println!(
-                    "[ADB Enable] Found {} partition ({}MB) - filesystem edit needed",
-                    name,
-                    part.size_mb()
+                    "[Emergency] WARNING: {name} is {size} bytes, above the {} MiB in-memory \
+                     undo cap: NO undo image is taken and this erase cannot be undone",
+                    EMERGENCY_BACKUP_CAP / (1024 * 1024)
                 );
             }
-        }
-        Err("Filesystem-level edit not implemented".to_string())
-    }
 
-    /// Wipe FRP/metadata partitions
-    fn try_frp_wipe(&self, scatter: &ScatterFile) -> std::result::Result<(), String> {
-        let mut wiped = false;
-        for name in &["frp", "nvdata", "metadata", "protect1", "protect2"] {
-            if let Some(part) = scatter.get_partition(name) {
-                println!("[ADB Enable] Wiping {} partition...", name);
-                self.format_partition(&part.partition_name)?;
-                wiped = true;
+            if opts.dry_run {
+                println!("[Emergency] dry-run: {name} would be erased; flash untouched");
+                serde_json::json!({
+                    "kind": "erase",
+                    "partition": name,
+                    "start": start,
+                    "bytes": size,
+                    "backup": backup,
+                    "method": serde_json::Value::Null,
+                    "written": false,
+                    "verify": "dry-run",
+                })
+            } else {
+                let method = match self.format_partition(&name) {
+                    Ok(()) => "format",
+                    Err(e) => {
+                        println!(
+                            "[Emergency] format {name} failed ({e}); falling back to zero-fill"
+                        );
+                        self.zero_fill_partition(&name).map_err(|e2| {
+                            format!("erase {name} failed: format: {e}; zero-fill: {e2}")
+                        })?;
+                        "zero-fill"
+                    }
+                };
+                // FORMAT has no read-back contract, so only the zero-fill path
+                // can be verified (a non-zero head means the erase did not stick).
+                let verify = if method == "format" {
+                    "n/a"
+                } else if opts.no_verify {
+                    "skipped"
+                } else {
+                    let read_len = size.min(4096);
+                    if read_len == 0 {
+                        "n/a"
+                    } else {
+                        let mut probe = Vec::new();
+                        self.read_partition_raw(&name, start, read_len, &mut probe)?;
+                        if probe.iter().any(|b| *b != 0) {
+                            return Err(format!(
+                                "{name}: zero-fill verification failed (read-back is not all zero)"
+                            ));
+                        }
+                        "ok"
+                    }
+                };
+                serde_json::json!({
+                    "kind": "erase",
+                    "partition": name,
+                    "start": start,
+                    "bytes": size,
+                    "backup": backup,
+                    "method": method,
+                    "written": true,
+                    "verify": verify,
+                })
             }
-        }
-        if wiped {
-            println!("[ADB Enable] FRP/metadata partitions wiped - reboot required");
-            Ok(())
         } else {
-            Err("No FRP/metadata partitions found".to_string())
-        }
+            // Default path (including the old two-argument callers): a
+            // read-only capabilities report. Nothing is written.
+            println!(
+                "[Emergency] Read-only console: {} partition(s) readable from the device GPT",
+                partitions.len()
+            );
+            serde_json::Value::Null
+        };
+
+        // `read_only` describes the run, not the operand: listing, `--read` and
+        // every `--dry-run` leave flash untouched, so only a real write/erase
+        // may report `false`.
+        let read_only = emergency_is_read_only(opts);
+        let report = serde_json::json!({
+            "status": "ok",
+            "mode": "emergency",
+            "read_only": read_only,
+            "reboot": opts.reboot,
+            "chip": chip,
+            "partition_count": partitions.len(),
+            "partitions": partitions,
+            "capabilities": ["read", "write", "erase"],
+            "operation": operation,
+        });
+        serde_json::to_string_pretty(&report)
+            .map_err(|e| format!("serialize emergency report: {e}"))
     }
 
     /// Read raw partition data (for boot.img patching)
@@ -1401,28 +2673,6 @@ impl DaSession {
         Ok(())
     }
 
-    /// Parse Android boot image header
-    fn parse_boot_header(&self, data: &[u8]) -> std::result::Result<(usize, usize), String> {
-        if data.len() < 1600 || !data.starts_with(b"ANDROID!") {
-            return Err("Invalid boot image header".to_string());
-        }
-        // Boot img header (v0-v4): kernel_size, ramdisk_offset, ramdisk_size at offset 8, 16, 20
-        let kernel_size = u32::from_le_bytes([data[8], data[9], data[10], data[11]]) as usize;
-        let _ramdisk_offset = u32::from_le_bytes([data[16], data[17], data[18], data[19]]) as usize;
-        let ramdisk_size = u32::from_le_bytes([data[20], data[21], data[22], data[23]]) as usize;
-
-        let page_size = u32::from_le_bytes([data[36], data[37], data[38], data[39]]) as usize;
-        if page_size == 0 {
-            return Err("Invalid page size".to_string());
-        }
-
-        // Align offsets
-        let kernel_pages = (kernel_size + page_size - 1) / page_size;
-        let actual_ramdisk_offset = (1 + kernel_pages) * page_size;
-
-        Ok((actual_ramdisk_offset, ramdisk_size))
-    }
-
     /// FRP bypass - comprehensive multi-strategy wipe. Formats/zero-fills all
     /// partitions that hold the Factory Reset Protection state and user data:
     /// frp, nvdata, persistent, metadata, protect1/2, keystore, oemkeystore.
@@ -1432,20 +2682,10 @@ impl DaSession {
         &self,
         scatter: Option<&ScatterFile>,
         use_gpt: bool,
+        i_understand: bool,
     ) -> std::result::Result<(), String> {
-        let lock_parts = [
-            "frp",
-            "frp_a",
-            "frp_b",
-            "nvdata",
-            "persistent",
-            "metadata",
-            "protect1",
-            "protect2",
-            "protect_s",
-            "keystore",
-            "oemkeystore",
-        ];
+        require_frp_confirmation(i_understand).map_err(|e| e.to_string())?;
+        let lock_parts = frp_lock_partitions();
         let mut wiped = Vec::new();
         let mut failed = Vec::new();
         let mut zeroed = Vec::new();
@@ -1465,7 +2705,7 @@ impl DaSession {
             Vec::new()
         };
 
-        for name in lock_parts {
+        for &name in &lock_parts {
             let present = scatter.and_then(|s| s.get_partition(name)).is_some()
                 || gpt_names.iter().any(|n| n == name);
             if !present {
@@ -1534,24 +2774,53 @@ impl DaSession {
             format_hex(&parse_hex(&sla.n[..16]).unwrap_or_default()),
             sla.e
         );
-        // GPT names drive the A/B fallback. Without a readable GPT the exact
-        // scatter name is used (as before).
-        let gpt_names: Option<Vec<String>> = match self.list_gpt() {
-            Ok(parts) => Some(parts.into_iter().map(|(name, _, _)| name).collect()),
+        // GPT entries drive the A/B fallback and the fit check. Without a
+        // readable GPT the exact scatter name is used (as before) and no size
+        // bound is enforced (we cannot invent one).
+        let gpt_parts: Option<Vec<(String, u64, u64)>> = match self.list_gpt() {
+            Ok(parts) => Some(parts),
             Err(e) => {
                 eprintln!("[mtk] warning: device GPT unreadable ({e}); A/B slot fallback disabled");
                 None
             }
         };
+        let gpt_names: Option<Vec<String>> = gpt_parts
+            .as_ref()
+            .map(|parts| parts.iter().map(|(name, _, _)| name.clone()).collect());
+        // A GPT whose entries overlap is damaged (or aliased); flashing into
+        // it can silently corrupt a neighbouring partition.
+        if let Some(parts) = gpt_parts.as_ref() {
+            for (a, b) in gpt_overlaps(parts) {
+                eprintln!(
+                    "[mtk] warning: device GPT partitions '{a}' and '{b}' overlap - verify the \
+                     partition table before flashing"
+                );
+            }
+        }
         // Progress over total downloadable size
         let total: u64 = scatter.entries.iter().map(|e| e.length).sum();
         let mut progress = ProgressReporter::new(total, 300);
         let mut done: u64 = 0;
         let mut failed: Vec<String> = Vec::new();
 
-        // "Format All + Download": erase every resolvable target (and,
+        // Resume support: load any checkpoint for this run so already-written
+        // partitions can be skipped instead of reflashed.
+        let checkpoint_path = opts
+            .checkpoint_path
+            .clone()
+            .or_else(|| {
+                if opts.resume {
+                    Some(format!("{}/.flashpilot_checkpoint.json", firmware_dir))
+                } else {
+                    None
+                }
+            });
+        let mut checkpoint = checkpoint_path
+            .as_deref()
+            .and_then(load_checkpoint)
+            .unwrap_or_default();
         // optionally, the data partitions) before any image is written.
-        if opts.format_all {
+        if opts.format_all && !opts.dry_run {
             let gpt: Vec<String> = gpt_names.clone().unwrap_or_default();
             let targets = format_all_targets(&scatter.entries, &gpt, opts.erase_userdata);
             if targets.is_empty() {
@@ -1665,6 +2934,39 @@ impl DaSession {
                 failed.push(msg);
                 continue;
             }
+            let image_sha = crate::util::sha256_bytes(&data);
+
+            // Resume: skip partitions that were already written with this
+            // exact image in a previous (interrupted) run.
+            if opts.resume
+                && checkpoint_already_done(&checkpoint, &target_name, &image_sha)
+            {
+                println!(
+                    "RESUME: {target_name} already flashed with this image, skipping"
+                );
+                flashed += 1;
+                done += entry.length;
+                progress.update(done);
+                continue;
+            }
+            // Brick guard: never write past the partition's GPT extent.
+            if let Some(parts) = gpt_parts.as_ref() {
+                if let Some((_, part_start, part_size)) =
+                    parts.iter().find(|(n, _, _)| n == &target_name)
+                {
+                    if let Err(e) = check_write_fits(
+                        &target_name,
+                        entry.start_addr,
+                        data.len() as u64,
+                        *part_start,
+                        *part_size,
+                    ) {
+                        println!("FAILED {e}");
+                        failed.push(e);
+                        continue;
+                    }
+                }
+            }
             // Validate hex parse round-trip for debug stability
             let hex = format_hex(entry.start_addr.to_be_bytes().as_ref());
             if let Ok(b) = parse_hex(&hex.replace(' ', "")) {
@@ -1678,6 +2980,71 @@ impl DaSession {
                 format_size(data.len() as u64),
                 format_hex_spaced(&data[..data.len().min(16)], 8)
             );
+            if opts.dry_run {
+                println!(
+                    "DRY RUN: would flash {} ({} bytes from {}) @0x{:x}",
+                    target_name,
+                    data.len(),
+                    file_path.file_name().unwrap_or_default().to_string_lossy(),
+                    entry.start_addr
+                );
+                flashed += 1;
+                done += entry.length;
+                progress.update(done);
+                continue;
+            }
+            // Optional safety net: keep the exact bytes we are about to
+            // overwrite so a wrong-folder flash can be undone.
+            if let Some(dir) = opts.backup_dir.as_deref() {
+                let dir = Path::new(dir);
+                if let Err(e) = ensure_dir(dir) {
+                    let msg = format!("{target_name}: cannot create backup dir: {e}");
+                    println!("FAILED {msg}");
+                    failed.push(msg);
+                    continue;
+                }
+                let dest = match preflash_backup_path(dir, &target_name) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        println!("FAILED {e}");
+                        failed.push(e);
+                        continue;
+                    }
+                };
+                println!(
+                    "Backing up current {} ({} bytes) -> {}...",
+                    target_name,
+                    data.len(),
+                    dest.display()
+                );
+                match self.read_partition_bytes(&target_name, entry.start_addr, data.len() as u64)
+                {
+                    Ok(prev) if prev.len() == data.len() => {
+                        if let Err(e) = fs::write(&dest, &prev) {
+                            let msg = format!("{target_name}: pre-flash backup failed: {e}");
+                            println!("FAILED {msg}");
+                            failed.push(msg);
+                            continue;
+                        }
+                    }
+                    Ok(prev) => {
+                        let msg = format!(
+                            "{target_name}: pre-flash backup short read ({} of {} bytes)",
+                            prev.len(),
+                            data.len()
+                        );
+                        println!("FAILED {msg}");
+                        failed.push(msg);
+                        continue;
+                    }
+                    Err(e) => {
+                        let msg = format!("{target_name}: pre-flash backup read failed: {e}");
+                        println!("FAILED {msg}");
+                        failed.push(msg);
+                        continue;
+                    }
+                }
+            }
             println!(
                 "Flashing {} ({} bytes from {})...",
                 target_name,
@@ -1688,7 +3055,53 @@ impl DaSession {
                 let msg = format!("{target_name}: {e}");
                 println!("FAILED {msg}");
                 failed.push(msg);
+                // Keep the checkpoint honest about partial progress.
+                if let Some(path) = checkpoint_path.as_deref() {
+                    checkpoint.entries.push(FlashCheckpointEntry {
+                        partition: target_name.clone(),
+                        image_sha256: image_sha.clone(),
+                        ok: false,
+                    });
+                    let _ = save_checkpoint(path, &checkpoint);
+                }
                 continue;
+            }
+            // Verify-after-write (default ON; --no-verify skips it): read the
+            // exact region back and compare it with the source image. A write
+            // that did not stick must never be reported as a good flash.
+            if !opts.no_verify {
+                match self.verify_written_region(&target_name, entry.start_addr, &data) {
+                    Ok(()) => println!(
+                        "Verified {target_name} ({} bytes match)",
+                        data.len()
+                    ),
+                    Err(e) => {
+                        let msg = format!("{target_name}: VERIFY FAILED after write: {e}");
+                        println!("FAILED {msg}");
+                        failed.push(msg);
+                        // Keep the checkpoint honest: this partition is NOT done.
+                        if let Some(path) = checkpoint_path.as_deref() {
+                            checkpoint.entries.push(FlashCheckpointEntry {
+                                partition: target_name.clone(),
+                                image_sha256: image_sha.clone(),
+                                ok: false,
+                            });
+                            let _ = save_checkpoint(path, &checkpoint);
+                        }
+                        continue;
+                    }
+                }
+            }
+            // Record success so a later --resume can skip this entry.
+            if let Some(path) = checkpoint_path.as_deref() {
+                checkpoint.entries.push(FlashCheckpointEntry {
+                    partition: target_name.clone(),
+                    image_sha256: image_sha.clone(),
+                    ok: true,
+                });
+                if let Err(e) = save_checkpoint(path, &checkpoint) {
+                    eprintln!("[mtk] warning: could not persist checkpoint: {e}");
+                }
             }
             flashed += 1;
             done += entry.length;
@@ -1712,6 +3125,11 @@ impl DaSession {
                 failed.len(),
                 failed.join("; ")
             ));
+        }
+        if opts.dry_run {
+            println!(
+                "DRY RUN complete: {flashed} image(s) resolved and validated; nothing was written to flash"
+            );
         }
         Ok(())
     }
@@ -2173,9 +3591,16 @@ pub fn mtk_scatter_gpt_cli(target: &str, da_path: &str, out_path: &str) -> Resul
     write_scatter_file(&parts, out_path)
 }
 
-pub fn mtk_frp_bypass(target: &str, da_path: &str, scatter_path: &str) -> Result<String> {
+pub fn mtk_frp_bypass(
+    target: &str,
+    da_path: &str,
+    scatter_path: &str,
+    i_understand: bool,
+) -> Result<String> {
+    require_frp_confirmation(i_understand)?;
     let ops = MtKOperations {
         frp_bypass: true,
+        i_understand,
         ..Default::default()
     };
     mtk_flash_flow(target, da_path, scatter_path, "", ops)
@@ -2185,7 +3610,15 @@ pub fn mtk_frp_bypass(target: &str, da_path: &str, scatter_path: &str) -> Result
 /// firmware directory (extracted AP/BL/CP/CSC tar, no scatter) by writing each
 /// `*.img` / `*.bin` via GPT partition names. Samsung firmware has no scatter;
 /// this resolves addresses from the device's own GPT (like mtk-flash-part).
-pub fn mtk_flash_samsung(target: &str, da_path: &str, fw_dir: &str) -> Result<String> {
+/// [`mtk_flash_samsung_opts`] with explicit `no_verify`: like every other MTK
+/// write path, verification reads each partition back and compares it to the
+/// image; only an explicit opt-out may turn that off.
+pub fn mtk_flash_samsung_opts(
+    target: &str,
+    da_path: &str,
+    fw_dir: &str,
+    no_verify: bool,
+) -> Result<String> {
     let fw = std::path::Path::new(fw_dir);
     if !fw.is_dir() {
         return Err(BridgeError::InvalidArgument(format!(
@@ -2266,7 +3699,55 @@ pub fn mtk_flash_samsung(target: &str, da_path: &str, fw_dir: &str) -> Result<St
                 reason: format!("write '{name}': {e}"),
             })
         })?;
-        out.push(format!("  '{name}' OK"));
+        if no_verify {
+            out.push(format!("  '{name}' OK (verification skipped --no-verify)"));
+            continue;
+        }
+        // Verify after write: read the partition back to a temp image and
+        // compare sha256 with the source image. Same guarantee as mtk-flash;
+        // streamed through a file so a multi-GB userdata image never sits in
+        // RAM. A mismatch here is a hard failure, not a warning.
+        let image_sha =
+            crate::util::sha256_file(std::path::Path::new(file)).map_err(|e| {
+                BridgeError::Io(format!("sha256 {file} for verify: {e}"))
+            })?;
+        let readback = std::env::temp_dir().join(format!(
+            "fp_mtk_samsung_verify_{}_{}.img",
+            std::process::id(),
+            name.replace(['/', '\\'], "_")
+        ));
+        let verify = (|| -> std::result::Result<(), String> {
+            let image_len = fs::metadata(file)
+                .map_err(|e| format!("stat {file}: {e}"))?
+                .len();
+            let start = da
+                .list_gpt()?
+                .iter()
+                .find(|(n, _, _)| n == name)
+                .map(|(_, s, _)| *s)
+                .ok_or_else(|| {
+                    "partition vanished from the GPT mid-flash".to_string()
+                })?;
+            da.read_partition(name, start, image_len, &readback.to_string_lossy())?;
+            let actual = crate::util::sha256_file(&readback)
+                .map_err(|e| format!("read-back sha256: {e}"))?;
+            if !actual.eq_ignore_ascii_case(&image_sha) {
+                return Err(format!(
+                    "read-back sha256 mismatch ({} != {}) — the write did not land intact",
+                    actual, image_sha
+                ));
+            }
+            Ok(())
+        })();
+        let _ = fs::remove_file(&readback);
+        verify.map_err(|e| {
+            BridgeError::Protocol(crate::error::ProtocolError::CommandFailed {
+                cmd: 0,
+                sub: 0,
+                reason: format!("verify '{name}': {e}"),
+            })
+        })?;
+        out.push(format!("  '{name}' OK (verified)"));
     }
     let _ = da.reboot(0);
     out.push("Flash complete - device rebooted.".to_string());
@@ -2275,7 +3756,12 @@ pub fn mtk_flash_samsung(target: &str, da_path: &str, fw_dir: &str) -> Result<St
 
 /// `mtk-frp-gpt <target> <da>` — FRP bypass without a scatter file: resolves
 /// lock partitions from the device GPT and formats / zero-fills them.
-pub fn mtk_frp_bypass_gpt(target: &str, da_path: &str) -> Result<String> {
+pub fn mtk_frp_bypass_gpt(
+    target: &str,
+    da_path: &str,
+    i_understand: bool,
+) -> Result<String> {
+    require_frp_confirmation(i_understand)?;
     let dev = find_mtk_dev(target)?;
     let (stage, _) = boot_stage_for(dev.pid);
     if stage != "brom" && stage != "preloader" {
@@ -2291,7 +3777,7 @@ pub fn mtk_frp_bypass_gpt(target: &str, da_path: &str) -> Result<String> {
 
     let mut out = Vec::new();
     out.push("FRP bypass (GPT mode) - resolving lock partitions...".to_string());
-    da.frp_bypass(None, true)
+    da.frp_bypass(None, true, i_understand)
         .map_err(|e| BridgeError::Protocol(crate::error::ProtocolError::UnexpectedResponse(e)))?;
     out.push("Lock partitions cleared.".to_string());
     let _ = da.reboot(0);
@@ -2300,10 +3786,30 @@ pub fn mtk_frp_bypass_gpt(target: &str, da_path: &str) -> Result<String> {
 }
 
 /// An open DA session plus the human-readable setup log (DA selection,
-/// exploit, loader sync).
+/// exploit, loader sync) and the identity facts the DA reported, so callers can
+/// report what actually happened instead of re-describing the request.
 struct OpenedDa {
     da: DaSession,
     log: Vec<String>,
+    hw_code: u32,
+    sbc: bool,
+    sla: bool,
+    daa: bool,
+    exploit_applied: bool,
+}
+
+/// A protected BROM (`sbc || sla || daa`) cannot be opened by a plain verified
+/// DA session: SEND_DA is refused by the auth check. Standard mode must refuse
+/// up front rather than report a session it never had.
+fn standard_mode_refuses_protected(protected: bool) -> std::result::Result<(), String> {
+    if protected {
+        return Err(
+            "BROM is protected (SBC/SLA/DAA): a plain DA session cannot pass the auth check. \
+             Use --mode brom_exploit (or da_auth_bypass), which runs the per-SoC exploit first."
+                .to_string(),
+        );
+    }
+    Ok(())
 }
 
 /// Open a BROM/Preloader target and bring up a DA session for `da_spec`:
@@ -2313,7 +3819,10 @@ struct OpenedDa {
 /// bundled DA isn't blocked by the auth check; the DA is then uploaded via the
 /// mtkclient `upload_da1` flow (SEND_DA -> JUMP_DA -> 0xC0 loader sync on the
 /// SAME connection).
-fn open_da_session(target: &str, da_spec: &str) -> Result<OpenedDa> {
+///
+/// `allow_exploit = false` is the "standard" mode: no exploit is run, and a
+/// protected chip is refused (see `standard_mode_refuses_protected`).
+fn open_da_session_with(target: &str, da_spec: &str, allow_exploit: bool) -> Result<OpenedDa> {
     let source = classify_da_spec(da_spec)?;
     let dev = find_mtk_dev(target)?;
     let (stage, _) = boot_stage_for(dev.pid);
@@ -2334,12 +3843,18 @@ fn open_da_session(target: &str, da_spec: &str) -> Result<OpenedDa> {
     // Protected BROM (SBC/SLA/DAA): kamakiri2 first so the unsigned DA isn't
     // blocked by the auth check (the exploit's send-pointer redirect jumps
     // straight to the payload, bypassing verification).
-    let protected = chip
-        .target_config
-        .as_ref()
-        .map(|tc| tc.sbc || tc.sla || tc.daa)
-        .unwrap_or(false);
-    if protected {
+    let tc = chip.target_config.as_ref();
+    let (sbc, sla, daa) = tc.map(|tc| (tc.sbc, tc.sla, tc.daa)).unwrap_or_default();
+    let protected = sbc || sla || daa;
+    let mut exploit_applied = false;
+    // Standard mode (no exploit): a protected chip has no DA-only path, so
+    // refuse before any exploit branch can run.
+    if !allow_exploit {
+        if let Err(reason) = standard_mode_refuses_protected(protected) {
+            return Err(BridgeError::NotSupported(reason));
+        }
+    }
+    if protected && allow_exploit {
         let cfg = crate::mtk_exploit::chip_config(hw).ok_or_else(|| {
             BridgeError::InvalidArgument(format!(
                 "BROM protected (SBC/SLA/DAA) and hw {hw:#06x} is not in the exploit table — cannot run a BROM exploit"
@@ -2348,10 +3863,14 @@ fn open_da_session(target: &str, da_spec: &str) -> Result<OpenedDa> {
         match cfg.exploit {
             crate::mtk_exploit::MtkExploitKind::Kamakiri2 => {
                 let mut k2 = crate::mtk_exploit::Kamakiri2::new(&session, cfg);
+                // Stop mid-dump watchdog resets before the exploit/prime runs
+                // (same guard the brom_bypass path uses: 0x22000064 WDT disable).
+                k2.disable_watchdog();
                 k2.prime();
                 k2.exploit(&payload.bytes, payload.addr)
                     .map_err(crate::error::BridgeError::InvalidArgument)?;
                 out.push("BROM protected (SBC/SLA/DAA) — kamakiri2 exploit applied".to_string());
+                exploit_applied = true;
             }
             crate::mtk_exploit::MtkExploitKind::BypassUtility => {
                 // Upload the small per-SoC BROM payload, not the DA. The DA
@@ -2377,6 +3896,7 @@ fn open_da_session(target: &str, da_spec: &str) -> Result<OpenedDa> {
                     "BROM protected (SBC/SLA/DAA) — bypass_utility payload {name} ({} bytes) uploaded to 0x{addr:x}",
                     bypass_payload.len()
                 ));
+                exploit_applied = true;
             }
         }
     }
@@ -2420,7 +3940,17 @@ fn open_da_session(target: &str, da_spec: &str) -> Result<OpenedDa> {
     Ok(OpenedDa {
         da: DaSession::new_with_hw_code(session, hw),
         log: out,
+        hw_code: hw,
+        sbc,
+        sla,
+        daa,
+        exploit_applied,
     })
+}
+
+/// Wrapper that keeps the historic behavior: the exploit is allowed.
+fn open_da_session(target: &str, da_spec: &str) -> Result<OpenedDa> {
+    open_da_session_with(target, da_spec, true)
 }
 
 /// `mtk-frp-brom <target> <da_dir>` — FRP bypass for ANY MediaTek device via
@@ -2429,12 +3959,17 @@ fn open_da_session(target: &str, da_spec: &str) -> Result<OpenedDa> {
 /// chip's dacode, uploads it (kamakiri2 first when the BROM is
 /// SBC/SLA/DAA-protected so the unsigned DA isn't blocked), then erases the
 /// lock partitions from the device GPT and reboots.
-pub fn mtk_frp_brom_auto(target: &str, da_dir: &str) -> Result<String> {
+pub fn mtk_frp_brom_auto(
+    target: &str,
+    da_dir: &str,
+    i_understand: bool,
+) -> Result<String> {
+    require_frp_confirmation(i_understand)?;
     let opened = open_da_session(target, da_dir)?;
     let da = opened.da;
     let mut out = opened.log;
     out.push("Resolving lock partitions from the device GPT...".to_string());
-    da.frp_bypass(None, true)
+    da.frp_bypass(None, true, i_understand)
         .map_err(|e| BridgeError::Protocol(crate::error::ProtocolError::UnexpectedResponse(e)))?;
     out.push(
         "Lock partitions cleared (frp/nvdata/metadata/persistent/protect/keystore).".to_string(),
@@ -2564,8 +4099,557 @@ pub fn mtk_backup_gpt(target: &str, da_spec: &str, out_dir: &str) -> Result<Stri
     Ok(out.join("\n"))
 }
 
+/// One entry of a `mtk-backup-gpt` `manifest.json`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RestoreEntry {
+    pub name: String,
+    pub offset: u64,
+    pub size: u64,
+    pub sha256: String,
+    pub file: String,
+}
+
+/// Parse and validate a `manifest.json` written by `mtk-backup-gpt`.
+/// `only` (comma-separated names) restricts the plan; an `--only` name that
+/// is not in the manifest is an error, not a silent skip. Pure so the
+/// contract is testable without a device.
+pub(crate) fn plan_restore(
+    manifest_json: &str,
+    only: Option<&str>,
+) -> std::result::Result<Vec<RestoreEntry>, String> {
+    let doc: serde_json::Value = serde_json::from_str(manifest_json)
+        .map_err(|e| format!("manifest.json is not valid JSON: {e}"))?;
+    let rows = doc["partitions"]
+        .as_array()
+        .ok_or("manifest.json has no 'partitions' array (not an mtk-backup-gpt manifest)?")?;
+    let mut plan = Vec::new();
+    for row in rows {
+        let name = row["name"].as_str().unwrap_or_default().to_string();
+        if name.is_empty() {
+            return Err("manifest entry without a partition name".to_string());
+        }
+        if name.contains('/') || name.contains('\\') || name.contains("..") {
+            return Err(format!("unsafe partition name in manifest: {name:?}"));
+        }
+        let file = row["file"].as_str().unwrap_or_default().to_string();
+        if file.is_empty() {
+            return Err(format!("{name}: manifest entry without a file name"));
+        }
+        plan.push(RestoreEntry {
+            name,
+            offset: row["offset"].as_u64().unwrap_or(0),
+            size: row["size"].as_u64().unwrap_or(0),
+            sha256: row["sha256"].as_str().unwrap_or_default().trim().to_string(),
+            file,
+        });
+    }
+    if plan.is_empty() {
+        return Err("manifest lists no partitions".to_string());
+    }
+    if let Some(only) = only.map(str::trim).filter(|s| !s.is_empty()) {
+        let wanted: Vec<&str> = only.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+        let mut picked = Vec::new();
+        for want in &wanted {
+            match plan.iter().find(|e| &e.name == want) {
+                Some(entry) => picked.push(entry.clone()),
+                None => {
+                    return Err(format!(
+                        "--only names '{want}' but the manifest has no such partition (have: {})",
+                        plan.iter().map(|e| e.name.as_str()).collect::<Vec<_>>().join(", ")
+                    ))
+                }
+            }
+        }
+        plan = picked;
+    }
+    Ok(plan)
+}
+
+/// In-place guarantee: the backup's geometry must still match the device —
+/// same partition name, same start offset, same size. A GPT that drifted
+/// (repartition, different model) would silently scatter the image across the
+/// wrong layout, which is exactly the "restore" that bricks.
+pub(crate) fn restore_geometry_ok(
+    entry: &RestoreEntry,
+    gpt: &[(String, u64, u64)],
+) -> std::result::Result<(), String> {
+    let (_, start, size) = gpt
+        .iter()
+        .find(|(n, _, _)| *n == entry.name)
+        .ok_or_else(|| format!("{}: partition no longer exists on the device", entry.name))?;
+    if *start != entry.offset || *size != entry.size {
+        return Err(format!(
+            "{}: device geometry drifted (backup: start 0x{:x}, {} bytes; device: start 0x{:x}, {} bytes) — refusing an out-of-place restore",
+            entry.name, entry.offset, entry.size, start, size
+        ));
+    }
+    Ok(())
+}
+
+/// Validate one restore entry against the backup directory: the image must
+/// exist, its size must equal the manifest size, and its sha256 must match.
+pub(crate) fn restore_image_ok(
+    backup_dir: &Path,
+    entry: &RestoreEntry,
+) -> std::result::Result<(), String> {
+    let path = backup_dir.join(&entry.file);
+    if !path.is_file() {
+        return Err(format!("{}: image {} is missing", entry.name, path.display()));
+    }
+    let actual_size = fs::metadata(&path).map(|m| m.len()).map_err(|e| {
+        format!("{}: stat {}: {e}", entry.name, path.display())
+    })?;
+    if actual_size != entry.size {
+        return Err(format!(
+            "{}: image is {} bytes, manifest says {} — refusing",
+            entry.name, actual_size, entry.size
+        ));
+    }
+    if !entry.sha256.is_empty() {
+        let actual = crate::util::sha256_file(&path)
+            .map_err(|e| format!("{}: sha256: {e}", entry.name))?;
+        if !actual.eq_ignore_ascii_case(&entry.sha256) {
+            return Err(format!(
+                "{}: backup image sha256 mismatch ({} != {}) — the backup is corrupt, refusing",
+                entry.name, actual, entry.sha256
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `mtk-restore-gpt <target> <da_spec> <backup_dir> [--only a,b] [--dry-run]
+/// [--no-verify]` — write previously backed-up partition images back to the
+/// same partitions, in place. Refuses without `--i-understand` (destructive),
+/// refuses any geometry drift between the manifest and the live GPT, verifies
+/// each image against the manifest sha256 before writing, and verifies the
+/// write by reading back unless `--no-verify`.
+pub fn mtk_restore_gpt(
+    target: &str,
+    da_spec: &str,
+    backup_dir: &str,
+    only: Option<&str>,
+    dry_run: bool,
+    i_understand: bool,
+    no_verify: bool,
+) -> Result<String> {
+    if !dry_run && !i_understand {
+        return Err(BridgeError::InvalidArgument(
+            "refusing to restore without --i-understand (this rewrites partitions); \
+             add --dry-run to inspect only"
+                .to_string(),
+        ));
+    }
+    let dir = Path::new(backup_dir);
+    if !dir.is_dir() {
+        return Err(BridgeError::InvalidArgument(format!(
+            "backup directory not found: {backup_dir}"
+        )));
+    }
+    let manifest_path = dir.join("manifest.json");
+    let manifest = fs::read_to_string(&manifest_path)
+        .map_err(|e| BridgeError::Io(format!("read {}: {e}", manifest_path.display())))?;
+    let plan = plan_restore(&manifest, only).map_err(BridgeError::InvalidArgument)?;
+
+    // Validate every image against the manifest BEFORE touching the device:
+    // a corrupt backup must fail before any partition is rewritten.
+    for entry in &plan {
+        restore_image_ok(dir, entry).map_err(BridgeError::InvalidArgument)?;
+    }
+
+    let opened = open_da_session(target, da_spec)?;
+    let da = opened.da;
+    let mut out = opened.log;
+    let gpt = da.list_gpt().map_err(|e| {
+        BridgeError::Protocol(crate::error::ProtocolError::UnexpectedResponse(format!(
+            "read device GPT: {e}"
+        )))
+    })?;
+
+    // The in-place check runs against the LIVE device before any write.
+    let mut eligible: Vec<&RestoreEntry> = Vec::new();
+    let mut refused: Vec<String> = Vec::new();
+    for entry in &plan {
+        match restore_geometry_ok(entry, &gpt) {
+            Ok(()) => eligible.push(entry),
+            Err(reason) => refused.push(reason),
+        }
+    }
+    if eligible.is_empty() {
+        return Err(BridgeError::InvalidArgument(format!(
+            "no restorable partition: {}",
+            refused.join("; ")
+        )));
+    }
+
+    let total: u64 = eligible.iter().map(|e| e.size).sum();
+    out.push(format!(
+        "{} {} partition(s), {} bytes{}",
+        if dry_run { "Would restore" } else { "Restoring" },
+        eligible.len(),
+        total,
+        if only.is_some() { " (--only)" } else { "" },
+    ));
+    let mut restored = 0usize;
+    let mut failed: Vec<String> = Vec::new();
+    for entry in &eligible {
+        let path = dir.join(&entry.file);
+        if dry_run {
+            out.push(format!(
+                "  {} <- {} ({} bytes @0x{:x}) [dry-run, not written]",
+                entry.name,
+                path.display(),
+                entry.size,
+                entry.offset
+            ));
+            continue;
+        }
+        println!("Restoring {} ({} bytes @0x{:x})...", entry.name, entry.size, entry.offset);
+        if let Err(e) = da.write_partition(&entry.name, entry.offset, &path.to_string_lossy()) {
+            let msg = format!("{}: write: {e}", entry.name);
+            println!("FAILED {msg}");
+            failed.push(msg);
+            continue;
+        }
+        if !no_verify {
+            // Verify by reading back to a temp file and comparing sha256 to
+            // the manifest (the backup image itself was already hashed, so
+            // this checks the device, not the file).
+            let readback = std::env::temp_dir().join(format!(
+                "fp_restore_{}_{}.img",
+                std::process::id(),
+                entry.name.replace(['/', '\\'], "_")
+            ));
+            let verify = (|| -> std::result::Result<(), String> {
+                da.read_partition(&entry.name, entry.offset, entry.size, &readback.to_string_lossy())?;
+                let actual = crate::util::sha256_file(&readback)
+                    .map_err(|e| format!("read-back sha256: {e}"))?;
+                if !actual.eq_ignore_ascii_case(&entry.sha256) {
+                    return Err(format!(
+                        "read-back sha256 mismatch ({} != {}) — the write did not land intact",
+                        actual, entry.sha256
+                    ));
+                }
+                Ok(())
+            })();
+            let _ = fs::remove_file(&readback);
+            if let Err(e) = verify {
+                let msg = format!("{}: VERIFY FAILED: {e}", entry.name);
+                println!("FAILED {msg}");
+                failed.push(msg);
+                continue;
+            }
+        }
+        restored += 1;
+        out.push(format!("  {} restored{}", entry.name, if no_verify { "" } else { " + verified" }));
+    }
+
+    if dry_run {
+        out.push("Dry-run complete: nothing was written.".to_string());
+        if !refused.is_empty() {
+            out.push(format!("Refused (geometry drift): {}", refused.join("; ")));
+        }
+        return Ok(out.join("\n"));
+    }
+    if !refused.is_empty() {
+        out.push(format!("Refused (geometry drift): {}", refused.join("; ")));
+    }
+    if restored == 0 {
+        return Err(BridgeError::Protocol(
+            crate::error::ProtocolError::CommandFailed {
+                cmd: 0,
+                sub: 0,
+                reason: format!("restore wrote nothing (failures: {})", failed.join("; ")),
+            },
+        ));
+    }
+    out.push(format!(
+        "Restore complete: {} partition(s) written{}{}",
+        restored,
+        if no_verify { "" } else { " and verified" },
+        if failed.is_empty() {
+            String::new()
+        } else {
+            format!(", FAILED: {}", failed.join("; "))
+        }
+    ));
+    if !failed.is_empty() {
+        return Err(BridgeError::Protocol(
+            crate::error::ProtocolError::CommandFailed {
+                cmd: 0,
+                sub: 0,
+                reason: format!(
+                    "restore incomplete: {} partition(s) failed ({})",
+                    failed.len(),
+                    failed.join("; ")
+                ),
+            },
+        ));
+    }
+    Ok(out.join("\n"))
+}
+
+/// Clone eligibility, pure: source and destination must differ and the
+/// destination must be at least as large as the source.
+pub(crate) fn clone_size_ok(
+    src: &str,
+    src_size: u64,
+    dst: &str,
+    dst_size: u64,
+) -> std::result::Result<(), String> {
+    if src.eq_ignore_ascii_case(dst) {
+        return Err(format!("source and destination are the same partition ({src})"));
+    }
+    if dst_size < src_size {
+        return Err(format!(
+            "{dst} ({dst_size} bytes) is smaller than {src} ({src_size} bytes) — refusing to truncate"
+        ));
+    }
+    Ok(())
+}
+
+/// `mtk-clone-part <target> <da_spec> <src> <dst> [--dry-run] [--no-verify]` —
+/// copy one partition's content to another on the same device (e.g. clone a
+/// known-good `nvdata` over a corrupt one). Destructive to the destination:
+/// refuses without `--i-understand`, refuses truncation and same-partition
+/// clones, dumps the source to a temp image first, and verifies the write by
+/// reading the destination back.
+pub fn mtk_clone_part(
+    target: &str,
+    da_spec: &str,
+    src: &str,
+    dst: &str,
+    dry_run: bool,
+    i_understand: bool,
+    no_verify: bool,
+) -> Result<String> {
+    if !dry_run && !i_understand {
+        return Err(BridgeError::InvalidArgument(
+            "refusing to clone without --i-understand (this overwrites the destination \
+             partition); add --dry-run to inspect only"
+                .to_string(),
+        ));
+    }
+    for name in [src, dst] {
+        if name.contains('/') || name.contains('\\') || name.contains("..") {
+            return Err(BridgeError::InvalidArgument(format!(
+                "unsafe partition name: {name:?}"
+            )));
+        }
+    }
+    let opened = open_da_session(target, da_spec)?;
+    let da = opened.da;
+    let mut out = opened.log;
+    let gpt = da.list_gpt().map_err(|e| {
+        BridgeError::Protocol(crate::error::ProtocolError::UnexpectedResponse(format!(
+            "read device GPT: {e}"
+        )))
+    })?;
+    let (src_start, src_size) = gpt
+        .iter()
+        .find(|(n, _, _)| n == src)
+        .map(|(_, s, z)| (*s, *z))
+        .ok_or_else(|| BridgeError::InvalidArgument(format!("{src}: not in the device GPT")))?;
+    let (dst_start, dst_size) = gpt
+        .iter()
+        .find(|(n, _, _)| n == dst)
+        .map(|(_, s, z)| (*s, *z))
+        .ok_or_else(|| BridgeError::InvalidArgument(format!("{dst}: not in the device GPT")))?;
+    clone_size_ok(src, src_size, dst, dst_size).map_err(BridgeError::InvalidArgument)?;
+    check_write_fits(dst, dst_start, src_size, dst_start, dst_size).map_err(|e| {
+        BridgeError::InvalidArgument(format!("clone does not fit: {e}"))
+    })?;
+
+    if src_size == 0 {
+        return Err(BridgeError::InvalidArgument(format!(
+            "{src} is 0 bytes in the GPT — nothing to clone"
+        )));
+    }
+
+    // Stage the source through a temp image so the clone is a true copy of
+    // what the device returns (and so a read failure costs nothing).
+    let staging = std::env::temp_dir().join(format!(
+        "fp_clone_{}_{}_to_{}.img",
+        std::process::id(),
+        src,
+        dst
+    ));
+    out.push(format!(
+        "Reading {src} ({} bytes @0x{src_start:x})...",
+        src_size
+    ));
+    da.read_partition(src, src_start, src_size, &staging.to_string_lossy())
+        .map_err(|e| {
+            BridgeError::Protocol(crate::error::ProtocolError::CommandFailed {
+                cmd: 0xF1,
+                sub: 0,
+                reason: format!("read {src}: {e}"),
+            })
+        })?;
+    let staged_len = fs::metadata(&staging)
+        .map(|m| m.len())
+        .map_err(|e| BridgeError::Io(format!("stat {}: {e}", staging.display())))?;
+    if staged_len != src_size {
+        let _ = fs::remove_file(&staging);
+        return Err(BridgeError::Protocol(
+            crate::error::ProtocolError::CommandFailed {
+                cmd: 0xF1,
+                sub: 0,
+                reason: format!(
+                    "{src}: read returned {} of {} bytes",
+                    staged_len, src_size
+                ),
+            },
+        ));
+    }
+    let staged_sha = crate::util::sha256_file(&staging)
+        .map_err(|e| BridgeError::Io(format!("sha256 {}: {e}", staging.display())))?;
+
+    if dry_run {
+        let _ = fs::remove_file(&staging);
+        out.push(format!(
+            "Would write {src} -> {dst} ({} bytes @0x{dst_start:x}) [dry-run, not written]",
+            src_size
+        ));
+        return Ok(out.join("\n"));
+    }
+
+    println!("Writing {dst} ({} bytes @0x{dst_start:x})...", src_size);
+    let write_result = da.write_partition(dst, dst_start, &staging.to_string_lossy());
+    if let Err(e) = write_result {
+        let _ = fs::remove_file(&staging);
+        return Err(BridgeError::Protocol(
+            crate::error::ProtocolError::CommandFailed {
+                cmd: 0xF2,
+                sub: 0,
+                reason: format!("write {dst}: {e}"),
+            },
+        ));
+    }
+
+    if !no_verify {
+        let readback = std::env::temp_dir().join(format!(
+            "fp_clone_verify_{}_{}.img",
+            std::process::id(),
+            dst
+        ));
+        let verify = (|| -> std::result::Result<(), String> {
+            da.read_partition(dst, dst_start, src_size, &readback.to_string_lossy())?;
+            let actual = crate::util::sha256_file(&readback)
+                .map_err(|e| format!("read-back sha256: {e}"))?;
+            if !actual.eq_ignore_ascii_case(&staged_sha) {
+                return Err(format!(
+                    "read-back sha256 mismatch ({} != {}) — the clone did not land intact",
+                    actual, staged_sha
+                ));
+            }
+            Ok(())
+        })();
+        let _ = fs::remove_file(&readback);
+        if let Err(e) = verify {
+            let _ = fs::remove_file(&staging);
+            return Err(BridgeError::Protocol(
+                crate::error::ProtocolError::CommandFailed {
+                    cmd: 0,
+                    sub: 0,
+                    reason: format!("clone verify FAILED: {e}"),
+                },
+            ));
+        }
+    }
+    let _ = fs::remove_file(&staging);
+    out.push(format!(
+        "Clone complete: {src} -> {dst} ({} bytes){}",
+        src_size,
+        if no_verify { "" } else { ", verified" }
+    ));
+    Ok(out.join("\n"))
+}
+
 /// `mtk-flash-auto <target> <folder> [--scatter <path>] [--da <spec>]` —
 /// discover the scatter in a firmware folder (unless given), bring up the DA
+/// `mtk-raw-read <target> <da> <offset> <length> <out>` — read an arbitrary
+/// absolute flash range. The range is planned against the device GPT and read
+/// piecewise through the DA's READ_PARTITION command (name + absolute start),
+/// so no new/undocumented DA command is needed. Read-only and safe to run.
+pub fn mtk_raw_read(
+    target: &str,
+    da_spec: &str,
+    offset: u64,
+    length: u64,
+    out_path: &str,
+) -> Result<String> {
+    let opened = open_da_session(target, da_spec)?;
+    let da = opened.da;
+    let mut out = opened.log;
+    let data = da.read_region(offset, length).map_err(|e| {
+        BridgeError::Protocol(crate::error::ProtocolError::UnexpectedResponse(format!(
+            "raw read 0x{offset:x}+{length}: {e}"
+        )))
+    })?;
+    fs::write(out_path, &data)
+        .map_err(|e| BridgeError::Io(format!("write {out_path}: {e}")))?;
+    out.push(format!(
+        "Raw read complete: 0x{offset:x}..0x{:x} ({} bytes) -> {out_path}",
+        offset.saturating_add(length),
+        data.len()
+    ));
+    Ok(out.join("\n"))
+}
+
+/// `mtk-raw-write <target> <da> <offset> <file>` — write an arbitrary absolute
+/// flash range from a file. EXPERIMENTAL and destructive: the range is planned
+/// against the GPT first (gaps/unknown regions are refused), and the caller is
+/// expected to have confirmed the offset and image. Use `mtk-raw-read` to back
+/// up the same range first.
+pub fn mtk_raw_write(
+    target: &str,
+    da_spec: &str,
+    offset: u64,
+    file_path: &str,
+) -> Result<String> {
+    let data = fs::read(file_path)
+        .map_err(|e| BridgeError::Io(format!("read {file_path}: {e}")))?;
+    if data.is_empty() {
+        return Err(BridgeError::InvalidArgument(format!(
+            "refusing to write an empty file: {file_path}"
+        )));
+    }
+    let opened = open_da_session(target, da_spec)?;
+    let da = opened.da;
+    let mut out = opened.log;
+    da.write_region(offset, &data).map_err(|e| {
+        BridgeError::Protocol(crate::error::ProtocolError::CommandFailed {
+            cmd: 0xF2,
+            sub: 0,
+            reason: format!("raw write 0x{offset:x}+{}: {e}", data.len()),
+        })
+    })?;
+    out.push(format!(
+        "Raw write complete: {} bytes @0x{offset:x} from {file_path}",
+        data.len()
+    ));
+    Ok(out.join("\n"))
+}
+
+/// `mtk-da2-upload <target> <da1> <da2>` — upload a second-stage DA over an
+/// already-live first-stage DA. EXPERIMENTAL: reuses the DA's SEND_DA/JUMP_DA
+/// path; derived from mtkclient and not verified on hardware here.
+pub fn mtk_da2_upload(target: &str, da1: &str, da2: &str) -> Result<String> {
+    let opened = open_da_session(target, da1)?;
+    let mut da = opened.da;
+    let mut out = opened.log;
+    da.upload_da(da2, 0).map_err(|e| {
+        BridgeError::Protocol(crate::error::ProtocolError::CommandFailed {
+            cmd: 0xD7,
+            sub: 0,
+            reason: format!("DA stage2 upload: {e}"),
+        })
+    })?;
+    out.push(format!("DA stage2 uploaded from {da2}"));
+    Ok(out.join("\\n"))
+}
+
 /// (bundled by default) and flash every image present. Boot-area entries are
 /// skipped, sparse/LZ4 images are normalized, and A/B slot names fall back to
 /// `<name>_a` / `<name>_b` when the plain name is absent from the GPT.
@@ -2690,12 +4774,53 @@ pub fn mtk_screen_lock(target: &str, da_spec: &str, wipe_userdata: bool) -> Resu
     Ok(out.join("\n"))
 }
 
+/// `mtk-adb-enable` — patch the boot image ramdisk properties for ADB (and
+/// optionally disable AVB on vbmeta), writing through the DA with the same
+/// safety rails as a flash: pre-write dump, verify-after-write, checkpoint
+/// and dry-run.
+pub fn mtk_adb_enable_opts(
+    target: &str,
+    da_spec: &str,
+    scatter_path: &str,
+    opts: &AdbEnableOptions,
+) -> Result<String> {
+    let opened = open_da_session(target, da_spec)?;
+    let mut da = opened.da;
+    let mut out = opened.log;
+
+    // Same packet sizing as the flash flow: large boot images are written
+    // with the configured chunk size instead of the hard-coded default.
+    let ctx = crate::config::app_config_for_operation(None);
+    let pkt = crate::config::mtk_packet_size(&ctx.mtk);
+    da.set_packet_size(pkt);
+    out.push(format!("Packet size: {pkt} bytes"));
+
+    let scatter = ScatterFile::parse(scatter_path)?;
+    out.push(format!(
+        "Scatter: {}{} ({} partitions)",
+        scatter.project,
+        if scatter.platform.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", scatter.platform)
+        },
+        scatter.entries.len()
+    ));
+
+    let report = da.enable_adb(&scatter, opts)?;
+    if opts.reboot && !opts.dry_run {
+        da.reboot(0)?;
+        out.push("Device rebooted to normal mode.".to_string());
+    }
+    out.push(report);
+    Ok(out.join("\n"))
+}
+
+/// Stable no-flag entry point. The CLI calls `mtk_adb_enable_opts` so it can
+/// pass the parsed options; this wrapper keeps the previous API working.
+#[allow(dead_code)] // kept as the stable one-arg API; the CLI uses `_opts`.
 pub fn mtk_adb_enable(target: &str, da_path: &str, scatter_path: &str) -> Result<String> {
-    let ops = MtKOperations {
-        enable_adb: true,
-        ..Default::default()
-    };
-    mtk_flash_flow(target, da_path, scatter_path, "", ops)
+    mtk_adb_enable_opts(target, da_path, scatter_path, &AdbEnableOptions::default())
 }
 
 pub fn mtk_reboot(target: &str, da_path: &str, mode: u8) -> Result<String> {
@@ -2716,11 +4841,15 @@ pub fn mtk_reboot(target: &str, da_path: &str, mode: u8) -> Result<String> {
 }
 
 // ============================================================================
-// MTK BYPASS / AUTH BYPASS / FACTORY / DEALER / EMERGENCY MODES
+// MTK BYPASS / AUTH BYPASS / EMERGENCY MODES
+//
+// There is no vendor/mtkclient DA command for factory mode, dealer mode,
+// bootloader unlock, FRP erase or secure-config writing. Nothing here may
+// report success for those: a command echo is not proof the device did it.
 // ============================================================================
 
 /// MTK Security bypass modes
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MtkBypassMode {
     /// Standard DA auth (default)
     Standard,
@@ -2728,8 +4857,6 @@ pub enum MtkBypassMode {
     BromExploit,
     /// DA auth bypass (patch DA in memory)
     DaAuthBypass,
-    /// Factory/Dealer mode (special key combo or DA cmd)
-    FactoryMode,
     /// Emergency/Download mode (EDL equivalent for MTK)
     EmergencyMode,
     /// SLA (Security Lock Authentication) bypass
@@ -2758,50 +4885,6 @@ impl Default for MtkBypassConfig {
             force_preloader: true,
         }
     }
-}
-
-/// Detect and enter Factory/Dealer mode
-pub fn mtk_enter_factory_mode(target: &str) -> Result<String> {
-    let devices = usb::collect_devices(None)?;
-    let dev = devices
-        .iter()
-        .find(|d| is_mtk_vid(d.vid) && format!("{}:{}", d.bus, d.address) == target)
-        .ok_or("MTK device not found")?;
-
-    // Factory mode often uses specific PID (0x0001, 0x0003, or 0x0004)
-    let (_stage, _) = boot_stage_for(dev.pid);
-
-    let (iface, in_ep, out_ep) = find_bulk(&dev).ok_or("no bulk endpoints")?;
-    let session = brom_handshake(&dev, iface, in_ep, out_ep).map_err(|e| e.to_string())?;
-
-    // Try factory mode commands
-    let mut results = Vec::new();
-
-    // CMD 0xE0: GET_FACTORY_MODE
-    if let Ok(resp) = session.send_cmd(0xE0, 4) {
-        let mode = u32::from_be_bytes([resp[0], resp[1], resp[2], resp[3]]);
-        results.push(format!("Factory mode status: 0x{:08X}", mode));
-    }
-
-    // CMD 0xE1: ENTER_FACTORY_MODE
-    if let Ok(_) = session.send_cmd(0xE1, 2) {
-        results.push("Entered factory mode".to_string());
-    }
-
-    // CMD 0xE2: GET_DEALER_INFO
-    if let Ok(resp) = session.send_cmd(0xE2, 64) {
-        let info = String::from_utf8_lossy(&resp)
-            .trim_end_matches('\0')
-            .to_string();
-        results.push(format!("Dealer info: {}", info));
-    }
-
-    // CMD 0xE3: SET_DEALER_MODE
-    if let Ok(_) = session.send_cmd(0xE3, 2) {
-        results.push("Dealer mode enabled".to_string());
-    }
-
-    Ok(serde_json::json!({"factory_mode": results}).to_string())
 }
 
 /// Detect Emergency/Download mode (MTK equivalent of EDL)
@@ -2936,20 +5019,66 @@ pub fn mtk_brom_exploit(
             ))
         })?;
         let payload_addr = cfg.brom_payload_addr;
-        crate::mtk_exploit::BypassUtility::new(&session, cfg)
-            .exploit(&payload, payload_addr)
-            .map_err(|e| BridgeError::InvalidArgument(format!("bypass_utility: {e}")))?;
+        // The generic blob carries the default watchdog/uart addresses; a SoC
+        // with a different watchdog base needs them rewritten or the payload
+        // silently does nothing.
+        let patched_payload = crate::mtk_exploit::patch_bypass_payload(&payload, &cfg);
+        let addrs_patched = patched_payload != payload;
+        let outcome = crate::mtk_exploit::BypassUtility::new(&session, cfg)
+            .exploit(&patched_payload, payload_addr)
+            .map_err(|e| {
+                BridgeError::Protocol(crate::error::ProtocolError::UnexpectedResponse(format!(
+                    "bypass_utility: {e}"
+                )))
+            })?;
 
-        let results = vec![
+        if !outcome.is_success() {
+            // The payload did not run. Never report this as a completed
+            // bypass - the auth check is still in force.
+            return Err(BridgeError::Protocol(
+                crate::error::ProtocolError::UnexpectedResponse(format!(
+                    "{} (hw_code {hw_code:#x}): bypass_utility did not take: {}",
+                    cfg.name,
+                    outcome.describe()
+                )),
+            ));
+        }
+
+        let mut results = vec![
             format!("chip {} (hw_code {hw_code:#x})", cfg.name),
             format!("target config: sbc={sbc} sla={sla} daa={daa} protected={protected}"),
             format!(
                 "bypass_utility payload: {} ({} bytes)",
                 payload_file.display(),
-                payload.len()
+                patched_payload.len()
             ),
             format!("payload uploaded to 0x{payload_addr:x} and jumped to"),
+            outcome.describe(),
         ];
+        if addrs_patched {
+            results.push(format!(
+                "payload addresses patched (watchdog {:#x}, uart {:#x})",
+                cfg.watchdog, cfg.uart_base
+            ));
+        }
+        if let crate::mtk_exploit::BypassOutcome::BootromDump { word_mode } = outcome {
+            if let Ok(dest) = std::env::var("MTK_BOOTROM_OUT") {
+                match crate::mtk_exploit::BypassUtility::new(&session, cfg)
+                    .dump_bootrom(word_mode)
+                {
+                    Ok(brom) => match std::fs::write(&dest, &brom) {
+                        Ok(()) => results.push(format!("BootROM {} bytes -> {dest}", brom.len())),
+                        Err(e) => results.push(format!("write BootROM {dest} failed: {e}")),
+                    },
+                    Err(e) => results.push(format!("BootROM dump failed: {e}")),
+                }
+            } else {
+                results.push(
+                    "set MTK_BOOTROM_OUT=<path> to save the BootROM this payload offers"
+                        .to_string(),
+                );
+            }
+        }
         return Ok(serde_json::json!({
             "exploit": "bypass_utility",
             "supported": true,
@@ -2961,6 +5090,8 @@ pub fn mtk_brom_exploit(
             "protected": protected,
             "payload": payload_file.display().to_string(),
             "payload_addr": format!("0x{payload_addr:x}"),
+            "outcome": outcome,
+            "payload_patched": addrs_patched,
             "results": results,
         })
         .to_string());
@@ -2996,134 +5127,408 @@ pub fn mtk_brom_exploit(
     .to_string())
 }
 
-/// Dealer/Factory mode with full access
-pub fn mtk_dealer_mode(target: &str, da_path: &str) -> Result<String> {
-    let devices = usb::collect_devices(None)?;
-    let dev = devices
-        .iter()
-        .find(|d| is_mtk_vid(d.vid) && format!("{}:{}", d.bus, d.address) == target)
-        .ok_or("MTK device not found")?;
-
-    let (iface, in_ep, out_ep) = find_bulk(&dev).ok_or("no bulk endpoints")?;
-    let session = brom_handshake(&dev, iface, in_ep, out_ep).map_err(|e| e.to_string())?;
-
-    let mut da_session = DaSession::new(session);
-    da_session.upload_da(da_path, 0)?; // hw_code unknown: this CLI has not queried the chip
-
-    let mut results = Vec::new();
-
-    // Dealer mode commands
-    // CMD 0xE4: DEALER_AUTH - authenticate as dealer
-    if let Ok(_) = da_session.send_cmd(0xE4, &[0x01, 0x00, 0x00, 0x00], 2) {
-        results.push("Dealer authentication successful".to_string());
-    }
-
-    // CMD 0xE5: UNLOCK_BOOTLOADER - dealer unlock
-    if let Ok(_) = da_session.send_cmd(0xE5, &[], 2) {
-        results.push("Bootloader unlock command sent".to_string());
-    }
-
-    // CMD 0xE6: ERASE_FRP - dealer FRP erase
-    if let Ok(_) = da_session.send_cmd(0xE6, &[], 2) {
-        results.push("FRP erase command sent".to_string());
-    }
-
-    // CMD 0xE7: READ_SECURE_CONFIG - read secure config
-    if let Ok(resp) = da_session.send_cmd(0xE7, &[], 64) {
-        let config = String::from_utf8_lossy(&resp)
-            .trim_end_matches('\0')
-            .to_string();
-        results.push(format!("Secure config: {}", config));
-    }
-
-    // CMD 0xE8: WRITE_SECURE_CONFIG - write secure config (enable ADB, etc.)
-    let adb_config = b"ro.secure=0\nro.debuggable=1\nro.adb.secure=0\npersist.sys.usb.config=adb\n";
-    if let Ok(_) = da_session.send_cmd(0xE8, adb_config, 2) {
-        results.push("Secure config written (ADB enabled)".to_string());
-    }
-
-    Ok(serde_json::json!({"dealer_mode": results}).to_string())
-}
-
-/// Emergency download mode with full partition access.
+/// Emergency DA console with full partition access, read-only by default.
 ///
-/// No emergency command sequence is implemented yet; the previous version
-/// fabricated a "full partition access granted" success without sending a
-/// single command to the device.
-pub fn mtk_emergency_mode(_target: &str, _da_path: &str) -> Result<String> {
-    Err(BridgeError::NotSupported(
-        "mtk emergency mode not implemented".to_string(),
-    ))
+/// No vendor "emergency" DA command exists (mtkclient has none); this opens a
+/// normal verified DA session (including the BROM exploit when the BootROM is
+/// protected) and exposes `list_gpt` + read/write/erase with backups,
+/// read-back verification, a checkpoint and dry-run. Validation runs BEFORE
+/// `open_da_session`, so a missing `--i-understand` never touches USB.
+pub fn mtk_emergency_mode_opts(
+    target: &str,
+    da_spec: &str,
+    opts: &EmergencyOptions,
+) -> Result<String> {
+    validate_emergency_options(opts).map_err(BridgeError::InvalidArgument)?;
+
+    let opened = open_da_session(target, da_spec)?;
+    let mut da = opened.da;
+    let mut out = opened.log;
+
+    // Same packet sizing as the flash/ADB flows so a large image is written
+    // with the configured chunk size instead of the hard-coded default.
+    let ctx = crate::config::app_config_for_operation(None);
+    let pkt = crate::config::mtk_packet_size(&ctx.mtk);
+    da.set_packet_size(pkt);
+    out.push(format!("Packet size: {pkt} bytes"));
+
+    let report = da
+        .emergency_console(opts)
+        .map_err(|e| BridgeError::Protocol(crate::error::ProtocolError::UnexpectedResponse(e)))?;
+    if opts.reboot && !opts.dry_run {
+        da.reboot(0)?;
+        out.push("Device rebooted to normal mode.".to_string());
+    }
+    out.push(report);
+    Ok(out.join("\n"))
 }
 
-/// Unified bypass entry point - wires mtk_brom_exploit + config timeouts as load-bearing
+/// Stable no-flag entry point (the CLI calls `mtk_emergency_mode_opts`). This
+/// keeps the previous name/signature: the default is a read-only capabilities
+/// report, never a fabricated "access granted".
+#[allow(dead_code)] // kept as the stable one-arg API; the CLI uses `_opts`.
+pub fn mtk_emergency_mode(target: &str, da_path: &str) -> Result<String> {
+    mtk_emergency_mode_opts(target, da_path, &EmergencyOptions::default())
+}
+
+/// Resolve a target for the unified bypass: an explicit `bus:addr` passes
+/// through; `auto` is accepted only when exactly one MediaTek device is on the
+/// bus (never guess between several).
+fn resolve_single_mtk_target(target: &str) -> Result<String> {
+    let t = target.trim();
+    if !t.is_empty() && t != "auto" {
+        // Explicit target: shape-validate first so a malformed target is
+        // rejected without touching USB (the CI runner has none).
+        let parts: Vec<&str> = t.split(':').collect();
+        if parts.len() != 2
+            || parts[0].parse::<u8>().is_err()
+            || parts[1].parse::<u8>().is_err()
+        {
+            return Err(crate::error::BridgeError::InvalidArgument(
+                "target must be 'bus:address'".into(),
+            ));
+        }
+        return Ok(t.to_string());
+    }
+    let devices = usb::collect_devices(None)?;
+    let ports: Vec<(u8, u8)> = devices
+        .iter()
+        .filter(|d| is_mtk_vid(d.vid))
+        .map(|d| (d.bus, d.address))
+        .collect();
+    pick_single_target(target, &ports)
+}
+
+fn pick_single_target(target: &str, ports: &[(u8, u8)]) -> Result<String> {
+    let t = target.trim();
+    if !t.is_empty() && t != "auto" {
+        return Ok(t.to_string());
+    }
+    match ports.len() {
+        1 => Ok(format!("{}:{}", ports[0].0, ports[0].1)),
+        0 => Err(BridgeError::DeviceState(
+            crate::error::DeviceStateError::NotInBromMode,
+        )),
+        count => Err(BridgeError::DeviceState(
+            crate::error::DeviceStateError::AmbiguousTarget { count },
+        )),
+    }
+}
+
+/// DA auth bypass (mtkclient `carbonara`).
+///
+/// Uploads the stock DA1 for the detected SoC (running the BROM exploit first
+/// when the BootROM is protected), patches the DA2 image, rewrites the DA2
+/// checksum slot in DA1's memory, then boots the patched DA2 with XFlash
+/// `BOOT_TO`. The DA-level download-agent auth check therefore never runs.
+///
+/// Requires the bundled `MTK_DA_V5/V6` container: a single `.bin` DA has no
+/// second stage to patch, and a preloader-corpus fallback has no DA2 either.
+pub fn mtk_da_auth_bypass(target: &str, da_spec: &str) -> Result<String> {
+    let source = classify_da_spec(da_spec)?;
+    if matches!(source, DaSource::Bin(_)) {
+        return Err(BridgeError::NotSupported(
+            "DA auth bypass needs a V5/V6 DA container (MTK_DA_V5.bin / MTK_DA_V6.bin); a single \
+             .bin DA has no second stage to patch"
+                .to_string(),
+        ));
+    }
+
+    // DA1 is uploaded by the normal path (including the protected-BROM
+    // exploit and the 0xC0 loader sync).
+    let opened = open_da_session(target, da_spec)?;
+    let (da1_addr, _, _, hw_code) = opened.da.da_info();
+    let mut out = opened.log;
+
+    let stages = resolve_da_stages(&source, hw_code)?;
+    let da2 = stages.da2.ok_or_else(|| {
+        BridgeError::NotSupported(format!(
+            "hw {hw_code:#06x}: no DA2 region in the container; carbonara needs a two-stage DA"
+        ))
+    })?;
+
+    // carbonara boots DA2 through the XFlash BOOT_TO command. XML/V6 loaders
+    // use a different command encoding that is not implemented here; refuse
+    // them explicitly instead of timing out against the wrong protocol.
+    if stages.v6 {
+        return Err(BridgeError::NotSupported(format!(
+            "hw {hw_code:#06x}: DA2 is a V6/XML loader; DA auth bypass currently supports the \
+             XFlash (V5) BOOT_TO path only"
+        )));
+    }
+
+    if let Some(reason) = crate::mtk_da_patch::check_carbonara_patched(&stages.da1.bytes) {
+        return Err(BridgeError::NotSupported(format!(
+            "hw {hw_code:#06x}: DA1 is already patched against carbonara ({reason}); the DA2 \
+             auth check cannot be bypassed with this DA"
+        )));
+    }
+
+    let patch = crate::mtk_da_patch::patch_da2_legacy(&da2);
+    if !patch.is_patched() {
+        out.push(
+            "no known DA2 auth pattern matched; the stock DA2 will be booted unpatched"
+                .to_string(),
+        );
+    }
+    if patch.applied.iter().any(|p| *p == "cmd_f0") {
+        out.push("DA2 CMD 0xF0 (storage info) trampoline installed".to_string());
+    }
+
+    let strip = if stages.da2_sig_len != 0 {
+        let len = patch.patched.len().checked_sub(stages.da2_sig_len).ok_or_else(|| {
+            BridgeError::InvalidArgument("DA2 signature length exceeds the image".to_string())
+        })?;
+        &patch.patched[..len]
+    } else {
+        &patch.patched[..]
+    };
+    if strip.is_empty() {
+        return Err(BridgeError::InvalidArgument(
+            "DA2 is empty after stripping its signature".to_string(),
+        ));
+    }
+
+    let (hash_pos, hash_mode, hashlen) = crate::mtk_da_patch::compute_hash_pos(
+        &stages.da1.bytes,
+        &da2,
+        stages.da1_sig_len,
+        stages.da2_sig_len,
+        stages.v6,
+    )
+    .ok_or_else(|| {
+        BridgeError::Protocol(crate::error::ProtocolError::UnexpectedResponse(format!(
+            "hw {hw_code:#06x}: could not locate the DA2 checksum slot in DA1 (no digest of the \
+             DA2 image and no V5/V6 fallback marker); carbonara cannot patch this DA"
+        )))
+    })?;
+    if hashlen > strip.len() {
+        return Err(BridgeError::Protocol(
+            crate::error::ProtocolError::UnexpectedResponse(format!(
+                "hw {hw_code:#06x}: DA2 checksum covers {hashlen} bytes but the patched stage is \
+                 only {}",
+                strip.len()
+            )),
+        ));
+    }
+    // Repoint the DA1 checksum slot at the patched DA2. This also validates
+    // that the slot is large enough for the selected digest.
+    let da1_patched =
+        crate::mtk_da_patch::fix_hash(&stages.da1.bytes, &strip[..hashlen], hash_pos, hash_mode)
+            .ok_or_else(|| {
+                BridgeError::Protocol(crate::error::ProtocolError::UnexpectedResponse(format!(
+                    "hw {hw_code:#06x}: DA1 checksum slot {hash_pos:#x} is too small for a {} \
+                     digest",
+                    hash_mode.name()
+                )))
+            })?;
+    let digest =
+        &da1_patched[hash_pos..hash_pos + hash_mode.len()];
+
+    // Hand the live DA connection to the XFlash protocol and boot stage 2.
+    let mut xf = crate::mtk_xflash::XFlashSession::new(opened.da.into_brom_session());
+    if !xf.sync() {
+        return Err(BridgeError::Protocol(
+            crate::error::ProtocolError::UnexpectedResponse(
+                "XFlash sync after DA1 failed".to_string(),
+            ),
+        ));
+    }
+    // `setup_env` is the first real XFlash round-trip. A legacy DA does not
+    // answer it, and booting DA2 over the wrong protocol would only time out.
+    if !xf.setup_env() {
+        return Err(BridgeError::NotSupported(format!(
+            "hw {hw_code:#06x}: DA1 did not answer the XFlash SETUP_ENVIRONMENT command; this \
+             looks like a legacy DA (no BOOT_TO). DA auth bypass needs an XFlash DA2"
+        )));
+    }
+    let _ = xf.setup_hw_init();
+
+    // Rewrite the DA1 checksum slot in RAM. mtkclient ignores the return value:
+    // the write lands, and the jump to the slot is immediately superseded by
+    // the DA2 boot below.
+    let _ = xf.boot_to(da1_addr as u64 + hash_pos as u64, &digest);
+
+    let da2_addr = stages.da2_addr & 0xFFFF_FFFF;
+    let boot_addr = if da2_addr == 0 { 0x4000_0000 } else { da2_addr as u64 };
+    if !xf.boot_to(boot_addr, strip) {
+        return Err(BridgeError::Protocol(
+            crate::error::ProtocolError::UnexpectedResponse(format!(
+                "hw {hw_code:#06x}: patched DA2 boot at {boot_addr:#x} failed; the device is \
+                 still controlled by DA1 (checksum slot {hash_pos:#x})"
+            )),
+        ));
+    }
+    xf.reinit();
+
+    out.push(format!("hw {hw_code:#06x}: DA2 {} ({})", hash_mode.name(), patch.applied.join(", ")));
+    out.push(format!(
+        "DA1 checksum slot {hash_pos:#x} rewritten for the patched DA2; DA2 booted at {boot_addr:#x}"
+    ));
+    out.push("DA auth bypass applied — DA2 is live".to_string());
+
+    Ok(serde_json::json!({
+        "bypass": "da_auth_bypass",
+        "supported": true,
+        "hw_code": format!("0x{hw_code:x}"),
+        "da1_addr": format!("0x{da1_addr:x}"),
+        "da2_addr": format!("0x{boot_addr:x}"),
+        "hash_mode": hash_mode.name(),
+        "hash_pos": format!("0x{hash_pos:x}"),
+        "patched": patch.applied,
+        "results": out,
+    })
+    .to_string())
+}
+
+/// Attach the `skip_auth` truth to a report. The flag is accepted for CLI
+/// compatibility only: there is no vendor "skip auth" DA command, so it is
+/// never an action and never a success line.
+fn bypass_report(mut report: serde_json::Value, skip_auth: bool) -> String {
+    if skip_auth {
+        if let Some(obj) = report.as_object_mut() {
+            obj.insert(
+                "skip_auth".to_string(),
+                serde_json::json!("not a DA command (ignored)"),
+            );
+        }
+    }
+    report.to_string()
+}
+
+/// Unified bypass entry point.
+///
+/// Every arm either performs the work it names (and reports the facts the
+/// device returned) or fails. No arm may report a success it did not observe;
+/// there is no vendor DA command for factory/dealer mode, unlock, FRP erase or
+/// secure-config writes, so those are refused instead of echoed.
 pub fn mtk_bypass_unified(
     target: &str,
-    _da_path: &str,
+    da_path: &str,
     scatter_path: Option<&str>,
     config: MtkBypassConfig,
 ) -> Result<String> {
-    let mut results = Vec::new();
-    let ctx = crate::config::app_config_for_operation(None);
-    let timeout = crate::config::mtk_da_timeout(&ctx.mtk);
-    results.push(format!("mtk timeout {:?}", timeout));
-
-    // Force preloader mode if requested
-    if config.force_preloader {
-        results.push("Forcing preloader mode...".to_string());
-    }
-
-    // Skip auth if requested
-    if config.skip_auth {
-        results.push("Auth skip requested".to_string());
-    }
-
-    // Store mode for JSON output before matching
-    let mode_str = format!("{:?}", config.mode);
+    // Accepted for CLI compatibility; a bypass does not consume a scatter —
+    // the flash operations that follow one do.
+    let _ = scatter_path;
+    let skip_auth = config.skip_auth;
+    let da_spec = if da_path.trim().is_empty() {
+        "auto"
+    } else {
+        da_path
+    };
 
     match &config.mode {
         MtkBypassMode::Standard => {
-            results.push("Standard DA auth mode".to_string());
+            // No exploit: proves a plain verified DA session really came up by
+            // reading the device GPT. A protected BROM is refused inside
+            // open_da_session_with (no DA command can pass its auth check).
+            let resolved = resolve_single_mtk_target(target)?;
+            let opened = open_da_session_with(&resolved, da_spec, false)?;
+            let parts = opened.da.list_gpt().map_err(|e| {
+                BridgeError::Protocol(crate::error::ProtocolError::UnexpectedResponse(format!(
+                    "read device GPT: {e}"
+                )))
+            })?;
+            let report = serde_json::json!({
+                "bypass": "standard",
+                "status": "ok",
+                "exploit_applied": opened.exploit_applied,
+                "hw_code": format!("0x{:x}", opened.hw_code),
+                "partitions": parts.len(),
+                "log": opened.log,
+            });
+            Ok(bypass_report(report, skip_auth))
         }
         MtkBypassMode::BromExploit => {
+            let resolved = resolve_single_mtk_target(target)?;
             let exploit = config.payload_path.as_deref().unwrap_or("mtk_bypass");
-            results.push(format!("BROM exploit: {}", exploit));
-            // Surface the real outcome (success payload or the actual error).
-            if target != "auto" && !target.is_empty() {
-                match mtk_brom_exploit(target, exploit, config.payload_path.as_deref()) {
-                    Ok(r) => results.push(format!("exploit result: {r}")),
-                    Err(e) => results.push(format!("exploit failed: {e}")),
-                }
-            } else {
-                results.push("exploit not attempted: no explicit target".to_string());
-            }
+            // Propagate the real error: a failed exploit is not a bypass.
+            let result = mtk_brom_exploit(&resolved, exploit, config.payload_path.as_deref())?;
+            let report = serde_json::json!({
+                "bypass": "brom_exploit",
+                "status": "ok",
+                "exploit": exploit,
+                "result": result,
+            });
+            Ok(bypass_report(report, skip_auth))
         }
         MtkBypassMode::DaAuthBypass => {
-            // Previously only appended a text line ("DA auth bypass mode")
-            // and returned success without patching or sending anything.
-            return Err(BridgeError::NotSupported(
-                "DA auth bypass not implemented".to_string(),
-            ));
-        }
-        MtkBypassMode::FactoryMode => {
-            results.push("Factory/Dealer mode".to_string());
+            let resolved = resolve_single_mtk_target(target)?;
+            mtk_da_auth_bypass(&resolved, da_spec)
         }
         MtkBypassMode::EmergencyMode => {
-            results.push("Emergency mode".to_string());
+            // Real console instead of a fabricated success string: resolve the
+            // one MTK device, bring up the DA and report the read-only
+            // capabilities. Never returns without touching the device.
+            let resolved = resolve_single_mtk_target(target)?;
+            let opts = EmergencyOptions {
+                list: true,
+                ..Default::default()
+            };
+            mtk_emergency_mode_opts(&resolved, da_spec, &opts)
         }
         MtkBypassMode::SlaBypass => {
-            results.push("SLA bypass mode".to_string());
+            // Read-only: open the session (exploit allowed) and report the
+            // target config the BROM actually returned. There is no separate
+            // "SLA bypass" DA operation — only the BROM exploit path or an
+            // unprotected BROM.
+            let resolved = resolve_single_mtk_target(target)?;
+            let opened = open_da_session_with(&resolved, da_spec, true)?;
+            let protected = opened.sbc || opened.sla || opened.daa;
+            let report = serde_json::json!({
+                "bypass": "sla_bypass",
+                "status": "ok",
+                "hw_code": format!("0x{:x}", opened.hw_code),
+                "sla_required": protected,
+                "sbc": opened.sbc,
+                "sla": opened.sla,
+                "daa": opened.daa,
+                "auth_path": if opened.exploit_applied { "brom_exploit" } else { "none" },
+            });
+            Ok(bypass_report(report, skip_auth))
         }
         MtkBypassMode::CustomPayload(path) => {
-            results.push(format!("Custom payload: {}", path));
+            if path.trim().is_empty() {
+                return Err(BridgeError::InvalidArgument(
+                    "custom bypass payload path is empty".to_string(),
+                ));
+            }
+            let resolved = resolve_single_mtk_target(target)?;
+            let result = crate::mtk_exploit::brom_run_payload(&resolved, path)?;
+            let report = serde_json::json!({
+                "bypass": "custom_payload",
+                "status": "ok",
+                "payload": path,
+                "result": result,
+            });
+            Ok(bypass_report(report, skip_auth))
         }
     }
+}
 
-    if let Some(scatter) = scatter_path {
-        results.push(format!("Scatter: {}", scatter));
+/// Map a CLI mode string to its variant. `factory` is refused explicitly: no
+/// vendor factory/dealer DA command exists, so there is nothing to run.
+pub(crate) fn parse_bypass_mode(mode: &str) -> Result<MtkBypassMode> {
+    match mode {
+        "standard" => Ok(MtkBypassMode::Standard),
+        "brom_exploit" => Ok(MtkBypassMode::BromExploit),
+        "da_auth_bypass" => Ok(MtkBypassMode::DaAuthBypass),
+        "emergency" => Ok(MtkBypassMode::EmergencyMode),
+        "sla_bypass" => Ok(MtkBypassMode::SlaBypass),
+        "custom" => Ok(MtkBypassMode::CustomPayload(String::new())),
+        "factory" => Err(BridgeError::NotSupported(
+            "'factory' is not an MTK bypass mode: there is no vendor factory/dealer DA command \
+             (mtkclient has none), so nothing can be entered or read back. Use \
+             'mtk-emergency-mode <target> <da> --list' for GPT + capabilities, or \
+             '--mode standard' for a plain verified DA session."
+                .to_string(),
+        )),
+        other => Err(BridgeError::InvalidArgument(format!(
+            "unknown MTK bypass mode: '{other}' (expected \
+             standard|brom_exploit|da_auth_bypass|emergency|sla_bypass)"
+        ))),
     }
-
-    Ok(serde_json::json!({"bypass": mode_str, "results": results}).to_string())
 }
 
 /// CLI wrapper for mtk_bypass_unified
@@ -3134,19 +5539,7 @@ pub fn mtk_bypass_cli(
     scatter_path: Option<&str>,
     skip_auth: bool,
 ) -> Result<String> {
-    let bypass_mode = match mode {
-        "standard" => MtkBypassMode::Standard,
-        "brom_exploit" => MtkBypassMode::BromExploit,
-        "da_auth_bypass" => MtkBypassMode::DaAuthBypass,
-        "factory" => MtkBypassMode::FactoryMode,
-        "emergency" => MtkBypassMode::EmergencyMode,
-        "sla_bypass" => MtkBypassMode::SlaBypass,
-        _ => {
-            return Err(BridgeError::InvalidArgument(format!(
-                "unknown MTK bypass mode: '{mode}' (expected standard|brom_exploit|da_auth_bypass|factory|emergency|sla_bypass)"
-            )))
-        }
-    };
+    let bypass_mode = parse_bypass_mode(mode)?;
 
     let config = MtkBypassConfig {
         mode: bypass_mode,
@@ -3167,6 +5560,9 @@ pub fn mtk_flash_flow(
     firmware_dir: &str,
     ops: MtKOperations,
 ) -> Result<String> {
+    if ops.frp_bypass {
+        require_frp_confirmation(ops.i_understand)?;
+    }
     let devices = usb::collect_devices(None)?;
     let dev = devices
         .iter()
@@ -3209,11 +5605,11 @@ pub fn mtk_flash_flow(
         results.push(format!("backup saved to {}", ops.backup_dir));
     }
     if ops.frp_bypass {
-        da_session.frp_bypass(Some(&scatter), false)?;
+        da_session.frp_bypass(Some(&scatter), false, ops.i_understand)?;
         results.push("FRP bypassed".to_string());
     }
     if ops.enable_adb {
-        da_session.enable_adb(&scatter)?;
+        da_session.enable_adb(&scatter, &AdbEnableOptions::default())?;
         results.push("ADB enable attempted".to_string());
     }
     if ops.reboot {
@@ -3230,6 +5626,8 @@ pub struct MtKOperations {
     pub backup: bool,
     pub backup_dir: String,
     pub frp_bypass: bool,
+    /// Acknowledgement required when `frp_bypass` is enabled.
+    pub i_understand: bool,
     pub enable_adb: bool,
     pub reboot: bool,
     pub reboot_mode: u8,
@@ -3247,6 +5645,139 @@ pub fn mtk_detect_extended() -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Restore planning: entries come from the manifest, `--only` picks
+    /// subsets, and anything unsafe or malformed is an error before any
+    /// device is touched.
+    #[test]
+    fn plan_restore_parses_filters_and_refuses() {
+        let manifest = r#"{
+            "target": "1:2",
+            "partitions": [
+                {"name": "frp", "offset": 6160, "size": 2048,
+                 "sha256": "aaaa", "file": "frp.img"},
+                {"name": "nvdata", "offset": 40960, "size": 16777216,
+                 "sha256": "bbbb", "file": "nvdata.img"},
+                {"name": "protect1", "offset": 0, "size": 0,
+                 "sha256": "", "file": "protect1.img"}
+            ]
+        }"#;
+        let plan = plan_restore(manifest, None).unwrap();
+        assert_eq!(plan.len(), 3);
+        assert_eq!(plan[0].name, "frp");
+        assert_eq!(plan[0].offset, 6160);
+        assert_eq!(plan[1].size, 16_777_216);
+
+        let only = plan_restore(manifest, Some("nvdata, frp")).unwrap();
+        assert_eq!(only.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["nvdata", "frp"]);
+
+        // An --only name that is not in the manifest is an error, not a skip.
+        let err = plan_restore(manifest, Some("userdata")).unwrap_err();
+        assert!(err.contains("userdata"), "{err}");
+        assert!(err.contains("nvdata"), "error must name what exists: {err}");
+
+        // Unsafe / malformed manifest rows are rejected outright.
+        let evil = r#"{"partitions": [{"name": "../boot", "offset": 0, "size": 1,
+                        "sha256": "", "file": "x.img"}]}"#;
+        assert!(plan_restore(evil, None).is_err());
+        let no_name = r#"{"partitions": [{"offset": 0, "size": 1, "file": "x.img"}]}"#;
+        assert!(plan_restore(no_name, None).is_err());
+        let no_file = r#"{"partitions": [{"name": "frp", "offset": 0, "size": 1}]}"#;
+        assert!(plan_restore(no_file, None).is_err());
+        assert!(plan_restore("{\"partitions\": []}", None).is_err());
+        assert!(plan_restore("not json", None).is_err());
+    }
+
+    /// The in-place guarantee: geometry drift between the backup manifest and
+    /// the live GPT is refused — that is the difference between a restore and
+    /// a brick.
+    #[test]
+    fn restore_geometry_refuses_drift() {
+        let entry = RestoreEntry {
+            name: "frp".into(),
+            offset: 6160,
+            size: 2048,
+            sha256: String::new(),
+            file: "frp.img".into(),
+        };
+        let gpt = vec![
+            ("frp".to_string(), 6160u64, 2048u64),
+            ("nvdata".to_string(), 40960u64, 16_777_216u64),
+        ];
+        assert!(restore_geometry_ok(&entry, &gpt).is_ok());
+
+        // Same partition, different layout: refuse with the numbers in the
+        // message so the user can see what drifted.
+        let moved = vec![("frp".to_string(), 7000u64, 2048u64)];
+        let err = restore_geometry_ok(&entry, &moved).unwrap_err();
+        assert!(err.contains("geometry drifted"), "{err}");
+        assert!(err.contains("0x1b58") || err.contains("0x2750"), "{err}");
+
+        let resized = vec![("frp".to_string(), 6160u64, 4096u64)];
+        assert!(restore_geometry_ok(&entry, &resized).is_err());
+
+        // Partition gone from the device entirely.
+        let err = restore_geometry_ok(&entry, &[]).unwrap_err();
+        assert!(err.contains("no longer exists"), "{err}");
+    }
+
+    /// A corrupt backup must be refused before the device is touched.
+    #[test]
+    fn restore_image_validation_refuses_corrupt_backups() {
+        let dir = std::env::temp_dir().join(format!("fp_restore_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let img = dir.join("frp.img");
+        std::fs::write(&img, b"DEADBEEF").unwrap();
+        let sha = crate::util::sha256_file(&img).unwrap();
+        let entry = RestoreEntry {
+            name: "frp".into(),
+            offset: 0,
+            size: 8,
+            sha256: sha.clone(),
+            file: "frp.img".into(),
+        };
+        assert!(restore_image_ok(&dir, &entry).is_ok());
+
+        // Wrong size.
+        let bad = RestoreEntry { size: 9, ..entry.clone() };
+        let err = restore_image_ok(&dir, &bad).unwrap_err();
+        assert!(err.contains("8 bytes") || err.contains("9 bytes"), "{err}");
+
+        // Corrupt content: sha no longer matches the manifest.
+        std::fs::write(&img, b"DEADBEE0").unwrap();
+        let err = restore_image_ok(&dir, &entry).unwrap_err();
+        assert!(err.contains("mismatch"), "{err}");
+
+        // Missing file.
+        std::fs::remove_file(&img).unwrap();
+        let err = restore_image_ok(&dir, &entry).unwrap_err();
+        assert!(err.contains("missing"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Clone guard rails: no same-partition clone, no truncation.
+    #[test]
+    fn clone_refuses_same_partition_and_truncation() {
+        assert!(clone_size_ok("nvdata", 100, "nvcfg", 100).is_ok());
+        assert!(clone_size_ok("nvdata", 100, "nvcfg", 200).is_ok());
+        let err = clone_size_ok("nvdata", 100, "NVDATA", 200).unwrap_err();
+        assert!(err.contains("same partition"), "{err}");
+        let err = clone_size_ok("nvdata", 200, "nvcfg", 100).unwrap_err();
+        assert!(err.contains("smaller"), "{err}");
+        assert!(err.contains("truncat"), "{err}");
+    }
+
+    #[test]
+    fn flash_options_verify_after_write_by_default() {
+        // Commercial-tool behavior: a full flash reads back what it wrote.
+        // Only an explicit --no-verify may turn the check off.
+        let opts = FlashOptions::default();
+        assert!(
+            !opts.no_verify,
+            "verify-after-write must be ON unless --no-verify is passed"
+        );
+        assert!(!opts.dry_run);
+    }
 
     #[test]
     fn unimplemented_soc_exploits_fail_before_hardware() {
@@ -3266,6 +5797,95 @@ mod tests {
         assert!(matches!(err, BridgeError::InvalidArgument(_)));
         // Unknown types remain rejected.
         let err = mtk_brom_exploit("1:1", "nonsense", None).unwrap_err();
+        assert!(matches!(err, BridgeError::InvalidArgument(_)));
+    }
+
+    #[test]
+    fn bypass_mode_parsing_rejects_factory_and_unknown() {
+        // No vendor factory/dealer DA command exists, so "factory" must be
+        // refused — never turned into a success-shaped report.
+        let err = parse_bypass_mode("factory").unwrap_err();
+        match err {
+            BridgeError::NotSupported(msg) => {
+                assert!(
+                    msg.contains("no vendor factory/dealer DA command"),
+                    "error must say the command does not exist: {msg}"
+                );
+                assert!(
+                    msg.contains("mtk-emergency-mode") && msg.contains("standard"),
+                    "error must point at the real alternatives: {msg}"
+                );
+            }
+            other => panic!("expected NotSupported for factory, got {other:?}"),
+        }
+
+        // Unknown modes stay InvalidArgument.
+        let err = parse_bypass_mode("bogus").unwrap_err();
+        assert!(matches!(err, BridgeError::InvalidArgument(_)));
+
+        // mtk_bypass_cli validates the mode before any USB access.
+        let err = mtk_bypass_cli("1:1", "/nonexistent/da.bin", "factory", None, false)
+            .unwrap_err();
+        assert!(matches!(err, BridgeError::NotSupported(_)));
+        let err =
+            mtk_bypass_cli("1:1", "/nonexistent/da.bin", "bogus", None, false).unwrap_err();
+        assert!(matches!(err, BridgeError::InvalidArgument(_)));
+    }
+
+    #[test]
+    fn bypass_mode_parsing_maps_every_documented_mode() {
+        for (text, want) in [
+            ("standard", MtkBypassMode::Standard),
+            ("brom_exploit", MtkBypassMode::BromExploit),
+            ("da_auth_bypass", MtkBypassMode::DaAuthBypass),
+            ("custom", MtkBypassMode::CustomPayload(String::new())),
+            ("emergency", MtkBypassMode::EmergencyMode),
+            ("sla_bypass", MtkBypassMode::SlaBypass),
+        ] {
+            assert_eq!(
+                parse_bypass_mode(text).unwrap(),
+                want,
+                "mode {text} must map to its variant"
+            );
+        }
+    }
+
+    #[test]
+    fn standard_mode_refuses_protected_brom() {
+        // An unprotected BROM can be opened by a plain verified DA session.
+        assert!(standard_mode_refuses_protected(false).is_ok());
+        // A protected one cannot: the refusal must name the modes that work.
+        let msg = standard_mode_refuses_protected(true).unwrap_err();
+        assert!(msg.contains("brom_exploit"), "{msg}");
+        assert!(msg.contains("da_auth_bypass"), "{msg}");
+        assert!(msg.contains("protected"), "{msg}");
+    }
+
+    #[test]
+    fn skip_auth_is_reported_as_ignored_not_as_an_action() {
+        // The flag is CLI-compatible only; it must never read as work done.
+        let report = bypass_report(
+            serde_json::json!({"bypass": "standard", "status": "ok"}),
+            true,
+        );
+        let parsed: serde_json::Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(parsed["skip_auth"], "not a DA command (ignored)");
+        // Without the flag the key is absent (nothing to report).
+        let report = bypass_report(
+            serde_json::json!({"bypass": "standard", "status": "ok"}),
+            false,
+        );
+        let parsed: serde_json::Value = serde_json::from_str(&report).unwrap();
+        assert!(parsed.get("skip_auth").is_none());
+    }
+
+    #[test]
+    fn custom_payload_with_empty_path_fails_before_usb() {
+        let config = MtkBypassConfig {
+            mode: MtkBypassMode::CustomPayload("  ".to_string()),
+            ..Default::default()
+        };
+        let err = mtk_bypass_unified("1:1", "auto", None, config).unwrap_err();
         assert!(matches!(err, BridgeError::InvalidArgument(_)));
     }
 
@@ -3325,6 +5945,32 @@ storage: HW_STORAGE_EMMC
         assert_eq!(by_name["boot"].operation_type, "UPDATE");
         assert_eq!(by_name["boot"].storage_type, 1);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn mtk_frp_entry_points_refuse_missing_confirmation_before_device_lookup() {
+        let err = mtk_frp_bypass("not-a-device", "missing-da", "missing-scatter", false)
+            .unwrap_err();
+        assert!(err.to_string().contains("--i-understand"), "{err}");
+
+        let err = mtk_frp_bypass_gpt("not-a-device", "missing-da", false).unwrap_err();
+        assert!(err.to_string().contains("--i-understand"), "{err}");
+
+        let err = mtk_frp_brom_auto("not-a-device", "missing-da-dir", false).unwrap_err();
+        assert!(err.to_string().contains("--i-understand"), "{err}");
+
+        let err = mtk_flash_flow(
+            "not-a-device",
+            "missing-da",
+            "missing-scatter",
+            "",
+            MtKOperations {
+                frp_bypass: true,
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("--i-understand"), "{err}");
     }
 
     #[test]
@@ -3499,19 +6145,219 @@ is_download: true
     }
 
     #[test]
-    fn emergency_mode_is_not_fabricated_success() {
-        let err = mtk_emergency_mode("1:1", "/missing/da.bin").unwrap_err();
-        assert!(err.to_string().contains("not implemented"), "{err}");
+    fn parse_part_op_requires_part_and_file() {
+        assert_eq!(
+            parse_part_op("boot=boot.img", "--read").unwrap(),
+            ("boot".to_string(), "boot.img".to_string())
+        );
+        let err = parse_part_op("boot", "--read").unwrap_err();
+        assert!(
+            err.contains("--read") && err.contains("part=file"),
+            "error must name the flag and part=file: {err}"
+        );
+        let err = parse_part_op("=boot.img", "--write").unwrap_err();
+        assert!(
+            err.contains("--write") && err.contains("part=file") && err.contains("empty partition"),
+            "{err}"
+        );
+        let err = parse_part_op("boot=", "--write").unwrap_err();
+        assert!(
+            err.contains("--write") && err.contains("part=file") && err.contains("empty file"),
+            "{err}"
+        );
     }
 
     #[test]
-    fn da_auth_bypass_is_not_implemented() {
+    fn resolve_gpt_partition_is_exact_only() {
+        let parts = vec![
+            ("boot".to_string(), 0x1000u64, 0x1000u64),
+            ("boot_a".to_string(), 0x2000, 0x1000),
+            ("system_a".to_string(), 0x3000, 0x1000),
+        ];
+        let hit = resolve_gpt_partition(&parts, "boot_a").unwrap();
+        assert_eq!(hit.1, 0x2000);
+        assert!(resolve_gpt_partition(&parts, "bootx").is_none());
+        // No fuzzy/A-B fallback: "system" must not resolve to "system_a".
+        assert!(resolve_gpt_partition(&parts, "system").is_none());
+    }
+
+    #[test]
+    fn validate_emergency_options_blocks_destructive_combinations() {
+        let read_write = EmergencyOptions {
+            read: Some(("boot".into(), "boot.img".into())),
+            write: Some(("boot".into(), "boot.img".into())),
+            ..Default::default()
+        };
+        let err = validate_emergency_options(&read_write).unwrap_err();
+        assert!(err.contains("choose only one of --read/--write/--erase"), "{err}");
+
+        let list_erase = EmergencyOptions {
+            list: true,
+            erase: Some("userdata".into()),
+            i_understand: true,
+            ..Default::default()
+        };
+        let err = validate_emergency_options(&list_erase).unwrap_err();
+        assert!(err.contains("--list"), "{err}");
+
+        // Unconfirmed write/erase must be rejected here, i.e. before any USB.
+        let unconfirmed_write = EmergencyOptions {
+            write: Some(("boot".into(), "boot.img".into())),
+            ..Default::default()
+        };
+        let err = validate_emergency_options(&unconfirmed_write).unwrap_err();
+        assert!(err.contains("--i-understand"), "{err}");
+
+        let unconfirmed_erase = EmergencyOptions {
+            erase: Some("userdata".into()),
+            ..Default::default()
+        };
+        let err = validate_emergency_options(&unconfirmed_erase).unwrap_err();
+        assert!(err.contains("--i-understand"), "{err}");
+
+        let confirmed_write = EmergencyOptions {
+            write: Some(("boot".into(), "boot.img".into())),
+            i_understand: true,
+            ..Default::default()
+        };
+        assert!(validate_emergency_options(&confirmed_write).is_ok());
+
+        // The default (no operand) is the read-only capabilities report.
+        assert!(validate_emergency_options(&EmergencyOptions::default()).is_ok());
+        assert!(validate_emergency_options(&EmergencyOptions {
+            list: true,
+            ..Default::default()
+        })
+        .is_ok());
+    }
+
+    #[test]
+    fn emergency_options_default_is_read_only() {
+        let opts = EmergencyOptions::default();
+        assert!(opts.read.is_none() && opts.write.is_none() && opts.erase.is_none());
+        assert!(!opts.list);
+        assert!(!opts.dry_run);
+        assert!(!opts.no_verify);
+        assert!(!opts.reboot);
+        assert!(!opts.no_backup);
+        assert!(!opts.i_understand);
+        assert!(opts.backup_dir.is_none());
+    }
+
+    #[test]
+    fn emergency_backup_cap_boundary() {
+        // The in-memory undo image is bounded at 512 MiB: at/below the cap a
+        // backup is mandatory, one byte above it the write needs an explicit
+        // --no-backup --i-understand.
+        assert_eq!(EMERGENCY_BACKUP_CAP, 512 * 1024 * 1024);
+        assert!(emergency_backup_fits(0));
+        assert!(emergency_backup_fits(EMERGENCY_BACKUP_CAP));
+        assert!(!emergency_backup_fits(EMERGENCY_BACKUP_CAP + 1));
+    }
+
+    #[test]
+    fn emergency_read_only_flag_tracks_flash_mutation() {
+        // `read_only` must describe the run: listing and --read never write
+        // flash, --dry-run never writes, and only a real write/erase does.
+        assert!(emergency_is_read_only(&EmergencyOptions::default()));
+        assert!(emergency_is_read_only(&EmergencyOptions {
+            list: true,
+            ..Default::default()
+        }));
+        assert!(emergency_is_read_only(&EmergencyOptions {
+            read: Some(("boot".into(), "boot.img".into())),
+            ..Default::default()
+        }));
+        assert!(emergency_is_read_only(&EmergencyOptions {
+            write: Some(("boot".into(), "boot.img".into())),
+            i_understand: true,
+            dry_run: true,
+            ..Default::default()
+        }));
+        assert!(emergency_is_read_only(&EmergencyOptions {
+            erase: Some("userdata".into()),
+            i_understand: true,
+            dry_run: true,
+            ..Default::default()
+        }));
+        assert!(!emergency_is_read_only(&EmergencyOptions {
+            write: Some(("boot".into(), "boot.img".into())),
+            i_understand: true,
+            ..Default::default()
+        }));
+        assert!(!emergency_is_read_only(&EmergencyOptions {
+            erase: Some("userdata".into()),
+            i_understand: true,
+            ..Default::default()
+        }));
+    }
+
+    #[test]
+    fn emergency_mode_refuses_unconfirmed_write_before_touching_usb() {
+        // The confirmation check runs before open_da_session, so even a
+        // non-existent DA/target must yield the confirmation error, proving no
+        // device I/O was attempted.
+        let opts = EmergencyOptions {
+            write: Some(("boot".into(), "boot.img".into())),
+            ..Default::default()
+        };
+        let err = mtk_emergency_mode_opts("1:1", "/missing/da.bin", &opts).unwrap_err();
+        assert!(matches!(err, BridgeError::InvalidArgument(_)), "{err}");
+        assert!(err.to_string().contains("--i-understand"), "{err}");
+    }
+
+    #[test]
+    fn emergency_mode_is_not_fabricated_success() {
+        // Default call with no device: it must fail instead of printing a
+        // made-up "access granted" success.
+        let err = mtk_emergency_mode("1:1", "/missing/da.bin").unwrap_err();
+        let msg = err.to_string();
+        assert!(!msg.contains("granted"), "{msg}");
+        assert!(!msg.contains("\"results\""), "{msg}");
+    }
+
+    #[test]
+    fn emergency_bypass_mode_does_not_fabricate_results() {
+        let cfg = MtkBypassConfig {
+            mode: MtkBypassMode::EmergencyMode,
+            ..Default::default()
+        };
+        let err = mtk_bypass_unified("1:1", "/missing/da.bin", None, cfg).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            !msg.contains("Emergency mode"),
+            "bypass must not return a stub result string: {msg}"
+        );
+    }
+
+    #[test]
+    fn da_auth_bypass_rejects_single_bin_da() {
+        // A single-stage .bin has no DA2 to patch: the mode must refuse it
+        // before touching the device rather than silently doing nothing.
+        let da = tempfile::Builder::new()
+            .suffix(".bin")
+            .tempfile()
+            .expect("temp da");
+        std::fs::write(da.path(), b"MMM\x01not-a-real-da").unwrap();
         let cfg = MtkBypassConfig {
             mode: MtkBypassMode::DaAuthBypass,
             ..Default::default()
         };
-        let err = mtk_bypass_unified("1:1", "/missing/da.bin", None, cfg).unwrap_err();
-        assert!(err.to_string().contains("not implemented"), "{err}");
+        let err = mtk_bypass_unified("1:1", da.path().to_str().unwrap(), None, cfg).unwrap_err();
+        assert!(matches!(err, BridgeError::NotSupported(_)), "{err}");
+        assert!(err.to_string().contains("V5/V6"), "{err}");
+    }
+
+    #[test]
+    fn auto_target_requires_exactly_one_mtk_device() {
+        assert_eq!(pick_single_target("3:4", &[(1, 2)]).unwrap(), "3:4");
+        assert_eq!(pick_single_target("auto", &[(1, 2)]).unwrap(), "1:2");
+        assert!(pick_single_target("auto", &[]).is_err());
+        let err = pick_single_target("auto", &[(1, 2), (3, 4)]).unwrap_err();
+        assert!(matches!(
+            err,
+            BridgeError::DeviceState(crate::error::DeviceStateError::AmbiguousTarget { count: 2 })
+        ));
     }
 
     #[test]
@@ -3519,15 +6365,6 @@ is_download: true
         let err = mtk_bypass_cli("1:1", "/missing/da.bin", "nonsense", None, false).unwrap_err();
         assert!(matches!(err, BridgeError::InvalidArgument(_)), "{err}");
         assert!(err.to_string().contains("nonsense"), "{err}");
-    }
-
-    #[test]
-    fn boot_patch_rebuild_step_is_not_implemented() {
-        let err = DaSession::boot_patch_unsupported_error().unwrap_err();
-        assert!(
-            err.contains("not implemented: boot image rebuild+flash"),
-            "{err}"
-        );
     }
 
     // ------------------------------------------------------------------
@@ -3838,6 +6675,116 @@ is_download: true
         assert!(!wipe.contains(&"frp"));
     }
 
+    /// Oppo/Realme keep factory/identity state in `opporeserve*` /
+    /// `oplusreserve*`. Neither the FRP wipe nor the screen-lock wipe nor a
+    /// bulk format may ever target them — wiping those on a working device is
+    /// unrecoverable. Layouts distilled from the analysed scatters
+    /// (device_coverage.md §4.3): `opporeserve1/2/3` + `oppo_custom` on the
+    /// Oppo set, `oplusreserve1/2/3` + `oplus_custom` on the oplus set.
+    #[test]
+    fn vendor_reserve_partitions_are_never_erase_targets() {
+        for reserve in [
+            "opporeserve1",
+            "opporeserve2",
+            "opporeserve3",
+            "oplusreserve1",
+            "oplusreserve2",
+            "oplusreserve3",
+            "oppo_custom",
+            "oplus_custom",
+            // A/B suffixes must not sneak past the prefix check either.
+            "opporeserve1_a",
+            "oplusreserve2_b",
+        ] {
+            assert!(
+                is_vendor_reserve_partition(reserve),
+                "{reserve} must be recognised as vendor reserve"
+            );
+        }
+        for normal in ["frp", "frp_a", "metadata", "persistent", "userdata", "super"] {
+            assert!(
+                !is_vendor_reserve_partition(normal),
+                "{normal} is not a vendor reserve"
+            );
+        }
+
+        let frp_parts = frp_lock_partitions();
+        let lock_parts = screen_lock_partitions(true);
+        for reserve in ["opporeserve1", "oplusreserve1", "oppo_custom", "oplus_custom"] {
+            assert!(
+                !frp_parts.contains(&reserve),
+                "{reserve} must not be in the FRP wipe list"
+            );
+            assert!(
+                !lock_parts.contains(&reserve),
+                "{reserve} must not be in the screen-lock wipe list"
+            );
+        }
+    }
+
+    /// A format-all on an Oppo/Realme layout resolves `frp` and the Android 10+
+    /// `super` case but must exclude the vendor-reserve partitions even when
+    /// the scatter lists them and they resolve in the device GPT.
+    #[test]
+    fn format_all_targets_skip_oppo_and_oplus_vendor_reserves() {
+        // Oppo A/B + super layout (oppo scatter family: due/empat/engkah/
+        // lime/pipit/seke/tri).
+        let oppo_entries = vec![
+            scatter_entry("frp", 0),
+            scatter_entry("super", 0),
+            scatter_entry("opporeserve1", 0),
+            scatter_entry("opporeserve2", 0),
+            scatter_entry("opporeserve3", 0),
+            scatter_entry("oppo_custom", 0),
+        ];
+        let oppo_gpt = vec![
+            "frp".to_string(),
+            "super".to_string(),
+            "opporeserve1".to_string(),
+            "opporeserve2".to_string(),
+            "opporeserve3".to_string(),
+            "oppo_custom".to_string(),
+        ];
+        let targets = format_all_targets(&oppo_entries, &oppo_gpt, false);
+        assert!(targets.contains(&"frp".to_string()), "{targets:?}");
+        assert!(targets.contains(&"super".to_string()), "{targets:?}");
+        for reserve in ["opporeserve1", "opporeserve2", "opporeserve3", "oppo_custom"] {
+            assert!(
+                !targets.iter().any(|t| t == reserve),
+                "{reserve} must never be a format-all target: {targets:?}"
+            );
+        }
+
+        // oplus layout (ambio/aqibong/crew — A/B-slotted, 14 `_a` pairs each).
+        let oplus_entries = vec![
+            scatter_entry("frp", 0),
+            scatter_entry("oplusreserve1", 0),
+            scatter_entry("oplusreserve2", 0),
+            scatter_entry("oplusreserve3", 0),
+            scatter_entry("oplus_custom", 0),
+            scatter_entry("boot", 0),
+        ];
+        let oplus_gpt = vec![
+            "frp".to_string(),
+            "oplusreserve1".to_string(),
+            "oplusreserve2".to_string(),
+            "oplusreserve3".to_string(),
+            "oplus_custom".to_string(),
+            "boot_a".to_string(),
+            "boot_b".to_string(),
+        ];
+        let targets = format_all_targets(&oplus_entries, &oplus_gpt, false);
+        assert!(targets.contains(&"frp".to_string()), "{targets:?}");
+        // A/B resolution still applies to non-reserve partitions.
+        assert!(targets.contains(&"boot_a".to_string()), "{targets:?}");
+        for reserve in ["oplusreserve1", "oplusreserve2", "oplusreserve3", "oplus_custom"] {
+            assert!(
+                !targets.iter().any(|t| t == reserve),
+                "{reserve} must never be a format-all target: {targets:?}"
+            );
+        }
+    }
+
     #[test]
     fn backup_refuses_empty_partition_table() {
         let err = plan_backup(&[]).unwrap_err();
@@ -3873,5 +6820,533 @@ is_download: true
         );
         let err = classify_da_spec("not-a-spec").unwrap_err();
         assert!(err.to_string().contains("da_spec"), "{err}");
+    }
+
+    #[test]
+    fn write_fit_check_allows_image_inside_partition() {
+        // Exact fit and a smaller image are both fine.
+        assert!(check_write_fits("boot", 0x200000, 0x4000000, 0x200000, 0x4000000).is_ok());
+        assert!(check_write_fits("boot", 0x200000, 0x1000, 0x200000, 0x4000000).is_ok());
+        // No GPT size info: the check cannot judge, so it must not block.
+        assert!(check_write_fits("boot", 0x200000, 0x4000000, 0x200000, 0).is_ok());
+    }
+
+    #[test]
+    fn write_fit_check_rejects_overrun_and_early_start() {
+        // One byte past the partition would clobber the neighbour.
+        let err = check_write_fits("boot", 0x200000, 0x4000001, 0x200000, 0x4000000).unwrap_err();
+        assert!(err.contains("does not fit"), "{err}");
+        assert!(err.contains("by 1 bytes"), "{err}");
+        // A write starting before the partition is equally unsafe.
+        let err = check_write_fits("boot", 0x100000, 0x1000, 0x200000, 0x4000000).unwrap_err();
+        assert!(err.contains("before the partition start"), "{err}");
+        // Overflowing address arithmetic is caught, not wrapped.
+        let err = check_write_fits("boot", u64::MAX - 8, 0x1000, 0, u64::MAX).unwrap_err();
+        assert!(err.contains("overflows"), "{err}");
+    }
+
+    #[test]
+    fn ack_timeout_scales_and_caps() {
+        assert_eq!(ack_timeout(0), std::time::Duration::from_secs(10));
+        assert_eq!(
+            ack_timeout(1024 * 1024),
+            std::time::Duration::from_secs(11)
+        );
+        assert_eq!(
+            ack_timeout(1024 * 1024 * 1024),
+            std::time::Duration::from_secs(60)
+        );
+    }
+
+    #[test]
+    fn transient_errors_are_retried_but_protocol_errors_are_not() {
+        // Bus-level glitches: one retry is worth it.
+        assert!(transient_usb_error("bulk read: timeout (got 0/1048576 bytes)"));
+        assert!(transient_usb_error("bulk write: pipe error (wrote 4096/65536 bytes)"));
+        assert!(transient_usb_error("short read: got 3 of 2 bytes"));
+        assert!(transient_usb_error("bulk write stalled at 0/512 bytes"));
+        // The DA disagreed about the protocol: retrying would only repeat it.
+        assert!(!transient_usb_error("write ack mismatch: [F2, 01]"));
+        assert!(!transient_usb_error("read file: No such file or directory"));
+        assert!(!transient_usb_error("refusing to write 'boot': empty image"));
+    }
+
+    #[test]
+    fn gpt_overlaps_flags_only_real_collisions() {
+        let parts = vec![
+            ("preloader".to_string(), 0u64, 0x200000u64),
+            ("boot".to_string(), 0x200000, 0x4000000),
+            ("vbmeta".to_string(), 0x4200000, 0x1000),
+        ];
+        assert!(gpt_overlaps(&parts).is_empty());
+
+        // boot now runs one sector into vbmeta.
+        let parts = vec![
+            ("boot".to_string(), 0x200000u64, 0x4000000u64),
+            ("vbmeta".to_string(), 0x41FF000, 0x1000),
+        ];
+        assert_eq!(
+            gpt_overlaps(&parts),
+            vec![("boot".to_string(), "vbmeta".to_string())]
+        );
+
+        // Zero-size entries carry no extent and must not collide.
+        let parts = vec![
+            ("a".to_string(), 0u64, 0x1000u64),
+            ("zero".to_string(), 0x800, 0u64),
+            ("b".to_string(), 0x1000, 0x1000),
+        ];
+        assert!(gpt_overlaps(&parts).is_empty());
+    }
+
+    #[test]
+    fn fresh_image_path_never_targets_an_existing_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("boot.preflash.img");
+        // Nothing there yet: the natural name is used.
+        assert_eq!(
+            fresh_image_path(dir.path(), "boot.preflash.img").unwrap(),
+            base
+        );
+        std::fs::write(&base, b"original").unwrap();
+        // Taken: a second undo image must not overwrite the pristine one.
+        let second = fresh_image_path(dir.path(), "boot.preflash.img").unwrap();
+        assert_ne!(second, base);
+        assert_eq!(second, dir.path().join("boot.preflash-2.img"));
+        std::fs::write(&second, b"second").unwrap();
+        assert_eq!(
+            fresh_image_path(dir.path(), "boot.preflash.img").unwrap(),
+            dir.path().join("boot.preflash-3.img")
+        );
+        // A hostile name still cannot escape the directory.
+        assert!(fresh_image_path(dir.path(), "../boot.img").is_err());
+    }
+
+    #[test]
+    fn save_unique_image_preserves_the_first_undo_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = save_unique_image(dir.path(), "boot.preflash.img", b"stock").unwrap();
+        assert_eq!(std::fs::read(&first).unwrap(), b"stock");
+
+        // Same bytes again: the existing image is reused, no copy is piled up.
+        let again = save_unique_image(dir.path(), "boot.preflash.img", b"stock").unwrap();
+        assert_eq!(again, first);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+
+        // Different bytes: the pristine image survives and the new one lands
+        // beside it, because the first copy may be the only way back.
+        let second = save_unique_image(dir.path(), "boot.preflash.img", b"patched").unwrap();
+        assert_ne!(second, first);
+        assert_eq!(std::fs::read(&first).unwrap(), b"stock");
+        assert_eq!(std::fs::read(&second).unwrap(), b"patched");
+    }
+
+    #[test]
+    fn preflash_backup_path_rejects_traversal() {
+        let dir = std::path::Path::new("/tmp/bk");
+        assert_eq!(
+            preflash_backup_path(dir, "boot_a").unwrap(),
+            std::path::PathBuf::from("/tmp/bk/boot_a.preflash.img")
+        );
+        // A hostile GPT name must not escape the backup directory.
+        assert!(preflash_backup_path(dir, "../etc/passwd").is_err());
+        assert!(preflash_backup_path(dir, "a/b").is_err());
+        assert!(preflash_backup_path(dir, "").is_err());
+    }
+
+    #[test]
+    fn raw_region_plans_pieces_across_partitions() {
+        let parts = vec![
+            ("boot_a".to_string(), 0x1000u64, 0x1000u64),
+            ("vbmeta_a".to_string(), 0x2000, 0x1000),
+            ("super".to_string(), 0x10000, 0x100000),
+        ];
+        // Fully inside one partition.
+        assert_eq!(
+            plan_raw_region(&parts, 0x1400, 0x100).unwrap(),
+            vec![("boot_a".to_string(), 0x1400, 0x100)]
+        );
+        // Exactly one whole partition.
+        assert_eq!(
+            plan_raw_region(&parts, 0x1000, 0x1000).unwrap(),
+            vec![("boot_a".to_string(), 0x1000, 0x1000)]
+        );
+        // Spans two adjacent partitions.
+        assert_eq!(
+            plan_raw_region(&parts, 0x1800, 0x1000).unwrap(),
+            vec![
+                ("boot_a".to_string(), 0x1800, 0x800),
+                ("vbmeta_a".to_string(), 0x2000, 0x800),
+            ]
+        );
+    }
+
+    #[test]
+    fn raw_region_refuses_gaps_outside_and_overflow() {
+        let parts = vec![
+            ("a".to_string(), 0x1000u64, 0x1000u64),
+            ("b".to_string(), 0x3000, 0x1000),
+        ];
+        // Gap between a and b: nothing is written.
+        assert!(plan_raw_region(&parts, 0x1F00, 0x1200).is_err());
+        // Entirely outside the table.
+        assert!(plan_raw_region(&parts, 0, 0x100).is_err());
+        // Past the last partition.
+        assert!(plan_raw_region(&parts, 0x3F00, 0x200).is_err());
+        // Zero length and address overflow are rejected up front.
+        assert!(plan_raw_region(&parts, 0x1000, 0).is_err());
+        assert!(plan_raw_region(&parts, u64::MAX - 4, 0x100).is_err());
+    }
+
+    #[test]
+    fn offset_args_accept_hex_decimal_and_sizes() {
+        assert_eq!(parse_offset_arg("0x200000").unwrap(), 0x200000);
+        assert_eq!(parse_offset_arg("0X10").unwrap(), 0x10);
+        assert_eq!(parse_offset_arg("2097152").unwrap(), 2 * 1024 * 1024);
+        assert_eq!(parse_offset_arg("64MB").unwrap(), 64 * 1024 * 1024);
+        assert!(parse_offset_arg("0xzz").is_err());
+        assert!(parse_offset_arg("").is_err());
+    }
+
+    #[test]
+    fn checkpoint_round_trips_and_detects_completed_entries() {
+        let dir = std::env::temp_dir();
+        let path = dir.join("fp_checkpoint_test.json");
+        let _ = std::fs::remove_file(&path);
+        let path_str = path.to_string_lossy().to_string();
+
+        let mut cp = FlashCheckpoint::default();
+        assert!(!checkpoint_already_done(&cp, "boot", "abc"));
+        cp.entries.push(FlashCheckpointEntry {
+            partition: "boot".to_string(),
+            image_sha256: "abc".to_string(),
+            ok: true,
+        });
+        save_checkpoint(&path_str, &cp).unwrap();
+        let loaded = load_checkpoint(&path_str).unwrap();
+        assert!(checkpoint_already_done(&loaded, "boot", "abc"));
+        // A different image hash does not count as done.
+        assert!(!checkpoint_already_done(&loaded, "boot", "def"));
+        // A failed entry does not count.
+        let mut cp2 = FlashCheckpoint::default();
+        cp2.entries.push(FlashCheckpointEntry {
+            partition: "boot".to_string(),
+            image_sha256: "abc".to_string(),
+            ok: false,
+        });
+        assert!(!checkpoint_already_done(&cp2, "boot", "abc"));
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn checkpoint_load_returns_none_for_missing_or_corrupt() {
+        let dir = std::env::temp_dir();
+        let path = dir.join("fp_checkpoint_missing.json");
+        let _ = std::fs::remove_file(&path);
+        assert!(load_checkpoint(&path.to_string_lossy()).is_none());
+        std::fs::write(&path, "{ not json").unwrap();
+        assert!(load_checkpoint(&path.to_string_lossy()).is_none());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn pmt_v1_parses_entries() {
+        // Synthetic PMTv1: magic "1vTP", 2 entries at 0x8 stride 0x58.
+        let mut buf = vec![0u8; 0x8 + 2 * 0x58];
+        buf[0..4].copy_from_slice(b"1vTP");
+        // entry 0: "boot" @ offset 0x1088 (-> lba 0x1000) size 0x2000
+        let e0 = 0x8;
+        buf[e0..e0 + 4].copy_from_slice(b"boot");
+        buf[e0 + 64..e0 + 72].copy_from_slice(&0x2000u64.to_le_bytes());
+        buf[e0 + 80..e0 + 88].copy_from_slice(&0x1088u64.to_le_bytes());
+        // entry 1: "userdata" @ offset 0x100088 (-> lba 0x100000) size 0x1000000
+        let e1 = 0x8 + 0x58;
+        buf[e1..e1 + 8].copy_from_slice(b"userdata");
+        buf[e1 + 64..e1 + 72].copy_from_slice(&0x1000000u64.to_le_bytes());
+        buf[e1 + 80..e1 + 88].copy_from_slice(&0x100088u64.to_le_bytes());
+
+        let parts = parse_pmt_table(&buf).unwrap();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0], ("boot".to_string(), 0x1000, 0x2000));
+        assert_eq!(parts[1], ("userdata".to_string(), 0x100000, 0x1000000));
+    }
+
+    #[test]
+    fn pmt_v3_parses_entries() {
+        let mut buf = vec![0u8; 0x8 + 2 * 0x58];
+        buf[0..4].copy_from_slice(b"3vTP");
+        let e0 = 0x8;
+        buf[e0..e0 + 4].copy_from_slice(b"boot");
+        buf[e0 + 64..e0 + 72].copy_from_slice(&0x2000u64.to_le_bytes());
+        buf[e0 + 72..e0 + 80].copy_from_slice(&0x1000u64.to_le_bytes());
+        let e1 = 0x8 + 0x58;
+        buf[e1..e1 + 8].copy_from_slice(b"userdata");
+        buf[e1 + 64..e1 + 72].copy_from_slice(&0x1000000u64.to_le_bytes());
+        buf[e1 + 72..e1 + 80].copy_from_slice(&0x100000u64.to_le_bytes());
+
+        let parts = parse_pmt_table(&buf).unwrap();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0], ("boot".to_string(), 0x1000, 0x2000));
+        assert_eq!(parts[1], ("userdata".to_string(), 0x100000, 0x1000000));
+    }
+
+    #[test]
+    fn pmt_rejects_garbage() {
+        assert!(parse_pmt_table(&[0u8; 256]).is_err());
+        assert!(parse_pmt_table(b"GPT    ").is_err());
+    }
+    // ------------------------------------------------------------------
+    // ADB enable target resolution (no USB, no patching).
+    // ------------------------------------------------------------------
+
+    fn scatter_with(entries: Vec<ScatterEntry>) -> ScatterFile {
+        ScatterFile {
+            entries,
+            version: "1.0".to_string(),
+            platform: "MT6765".to_string(),
+            project: "test".to_string(),
+            block_size: 512,
+        }
+    }
+
+    #[test]
+    fn adb_boot_target_prefers_scatter_then_gpt() {
+        let gpt = vec![
+            ("boot".to_string(), 0x9000, 0x800),
+            ("boot_a".to_string(), 0x2000, 0x1000),
+            ("boot_b".to_string(), 0x3000, 0x1000),
+        ];
+        // The scatter wins over the GPT and "boot" wins over boot_a/boot_b.
+        let scatter = scatter_with(vec![scatter_entry("boot_b", 0), scatter_entry("boot", 0)]);
+        assert_eq!(
+            resolve_boot_target(Some(&scatter), &gpt).unwrap(),
+            ("boot".to_string(), 0, 0x1000)
+        );
+
+        // Scatter without a boot entry: GPT fallback keeps boot > boot_a > boot_b.
+        let scatter = scatter_with(vec![scatter_entry("system", 0)]);
+        assert_eq!(
+            resolve_boot_target(Some(&scatter), &gpt).unwrap(),
+            ("boot".to_string(), 0x9000, 0x800)
+        );
+        let gpt_no_boot = vec![
+            ("boot_b".to_string(), 0x3000, 0x1000),
+            ("boot_a".to_string(), 0x2000, 0x1000),
+        ];
+        assert_eq!(
+            resolve_boot_target(Some(&scatter), &gpt_no_boot).unwrap(),
+            ("boot_a".to_string(), 0x2000, 0x1000)
+        );
+        assert_eq!(
+            resolve_boot_target(None, &gpt_no_boot).unwrap(),
+            ("boot_a".to_string(), 0x2000, 0x1000)
+        );
+        assert!(resolve_boot_target(None, &[]).is_none());
+    }
+
+    #[test]
+    fn adb_named_target_uses_the_same_preference_order() {
+        let gpt = vec![("vbmeta".to_string(), 0x5000, 0x100)];
+        let scatter = scatter_with(vec![scatter_entry("vbmeta_b", 0)]);
+        assert_eq!(
+            resolve_named_target(&["vbmeta", "vbmeta_a", "vbmeta_b"], Some(&scatter), &gpt)
+                .unwrap(),
+            ("vbmeta_b".to_string(), 0, 0x1000)
+        );
+        let scatter = scatter_with(vec![scatter_entry("system", 0)]);
+        assert_eq!(
+            resolve_named_target(&["vbmeta", "vbmeta_a", "vbmeta_b"], Some(&scatter), &gpt)
+                .unwrap(),
+            ("vbmeta".to_string(), 0x5000, 0x100)
+        );
+        assert!(resolve_named_target(&["vbmeta"], None, &[]).is_none());
+    }
+
+    #[test]
+    fn adb_patched_image_must_fit_the_partition() {
+        assert!(ensure_image_fits("boot", 0x1000, 0x1000).is_ok());
+        let err = ensure_image_fits("boot", 0x1001, 0x1000).unwrap_err();
+        assert!(err.contains("boot"), "{err}");
+        assert!(err.contains("4097") && err.contains("4096"), "{err}");
+    }
+
+    #[test]
+    fn adb_enable_options_default_to_a_real_verified_run() {
+        let opts = AdbEnableOptions::default();
+        assert!(!opts.dry_run);
+        assert!(!opts.no_verify, "verify-after-write must stay on by default");
+        assert!(!opts.patch_vbmeta);
+        assert!(opts.reboot);
+        assert!(!opts.out_dir.is_empty());
+    }
+
+    // ------------------------------------------------------------------
+    // Boot image extent: patch the image, never the partition padding.
+    // ------------------------------------------------------------------
+
+    fn align_up(n: usize, page: usize) -> usize {
+        n.div_ceil(page) * page
+    }
+
+    /// Synthetic boot image whose declared sections have `page` granularity.
+    fn synthetic_boot(
+        page: u32,
+        kernel: u32,
+        ramdisk: u32,
+        second: u32,
+        header_version: u32,
+        recovery_dtbo: u32,
+        dtb: u32,
+    ) -> Vec<u8> {
+        let p = page as usize;
+        let mut img = vec![0u8; p.max(1664)];
+        img[..8].copy_from_slice(b"ANDROID!");
+        img[8..12].copy_from_slice(&kernel.to_le_bytes());
+        img[16..20].copy_from_slice(&ramdisk.to_le_bytes());
+        img[24..28].copy_from_slice(&second.to_le_bytes());
+        img[36..40].copy_from_slice(&page.to_le_bytes());
+        img[40..44].copy_from_slice(&header_version.to_le_bytes());
+        img[1632..1636].copy_from_slice(&recovery_dtbo.to_le_bytes());
+        img[1648..1652].copy_from_slice(&dtb.to_le_bytes());
+        let mut size = p
+            + align_up(kernel as usize, p)
+            + align_up(ramdisk as usize, p)
+            + align_up(second as usize, p);
+        if header_version >= 1 {
+            size += align_up(recovery_dtbo as usize, p);
+        }
+        if header_version >= 2 {
+            size += align_up(dtb as usize, p);
+        }
+        img.resize(size, 0);
+        img
+    }
+
+    fn cpio_newc(name: &str, data: &[u8]) -> Vec<u8> {
+        let mut hdr = vec![b'0'; 110];
+        hdr[0..6].copy_from_slice(b"070701");
+        hdr[54..62].copy_from_slice(format!("{:08X}", data.len()).as_bytes());
+        hdr[94..102].copy_from_slice(format!("{:08X}", name.len() + 1).as_bytes());
+        let mut e = hdr;
+        e.extend_from_slice(name.as_bytes());
+        e.push(0);
+        while e.len() % 4 != 0 {
+            e.push(0);
+        }
+        e.extend_from_slice(data);
+        while e.len() % 4 != 0 {
+            e.push(0);
+        }
+        e
+    }
+
+    fn gzip_best(data: &[u8]) -> Vec<u8> {
+        use flate2::Compression;
+        let mut enc = flate2::GzBuilder::new()
+            .mtime(0)
+            .write(Vec::new(), Compression::best());
+        enc.write_all(data).unwrap();
+        enc.finish().unwrap()
+    }
+
+    /// Poorly compressible filler keeps the gzip size tracking the raw size,
+    /// so appending the ADB props reliably grows the patched image.
+    fn pseudo_random(len: usize) -> Vec<u8> {
+        let mut out = Vec::with_capacity(len);
+        let mut x = 0x1234_5678u32;
+        for _ in 0..len {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            out.push((x >> 24) as u8);
+        }
+        out
+    }
+
+    fn boot_image_with_prop() -> Vec<u8> {
+        let page = 2048u32;
+        let p = page as usize;
+        let mut rd_raw = cpio_newc("default.prop", b"ro.adb.secure=1\nro.debuggable=0\n");
+        rd_raw.extend_from_slice(&cpio_newc("filler", &pseudo_random(8192)));
+        rd_raw.extend_from_slice(&cpio_newc("TRAILER!!!", b""));
+        let rd = gzip_best(&rd_raw);
+        let kernel = vec![0u8; 100];
+
+        let mut img = vec![0u8; p];
+        img[..8].copy_from_slice(b"ANDROID!");
+        img[8..12].copy_from_slice(&(kernel.len() as u32).to_le_bytes());
+        img[16..20].copy_from_slice(&(rd.len() as u32).to_le_bytes());
+        img[36..40].copy_from_slice(&page.to_le_bytes());
+        img.extend_from_slice(&kernel);
+        img.resize(p + align_up(kernel.len(), p), 0);
+        img.extend_from_slice(&rd);
+        img.resize(align_up(img.len(), p), 0);
+        img
+    }
+
+    #[test]
+    fn boot_image_extent_ignores_partition_padding() {
+        let img = synthetic_boot(2048, 100, 3000, 0, 0, 0, 0);
+        let extent = boot_image_extent(&img).unwrap();
+        assert_eq!(extent, 2048 + 2048 + 4096);
+
+        // The same image inside a padded partition dump has the same extent.
+        let mut partition = img;
+        partition.resize(1 << 20, 0);
+        assert_eq!(boot_image_extent(&partition).unwrap(), extent);
+    }
+
+    #[test]
+    fn boot_image_extent_adds_v1_and_v2_tails() {
+        // v1 appends one aligned page for the recovery DTBO.
+        let v1 = synthetic_boot(2048, 100, 100, 0, 1, 100, 0);
+        assert_eq!(boot_image_extent(&v1).unwrap(), 4 * 2048);
+        // v2 appends one aligned page for recovery DTBO and one for the DTB.
+        let v2 = synthetic_boot(2048, 100, 100, 0, 2, 100, 100);
+        assert_eq!(boot_image_extent(&v2).unwrap(), 5 * 2048);
+        // Larger sections are rounded up, never truncated.
+        let v2 = synthetic_boot(2048, 5000, 100, 0, 2, 5000, 9000);
+        assert_eq!(boot_image_extent(&v2).unwrap(), 13 * 2048);
+    }
+
+    #[test]
+    fn boot_image_extent_rejects_gki_v3() {
+        let img = synthetic_boot(2048, 100, 100, 0, 3, 0, 0);
+        let err = boot_image_extent(&img).unwrap_err();
+        assert!(err.contains("v3") && err.contains("GKI"), "{err}");
+    }
+
+    #[test]
+    fn adb_enable_patches_only_the_image_extent_not_partition_padding() {
+        // A synthetic partition: the boot image plus the vendor's zero padding.
+        let mut partition = boot_image_with_prop();
+        let extent = boot_image_extent(&partition).unwrap();
+        assert!(extent < 1 << 20, "synthetic image unexpectedly large");
+        partition.resize(1 << 20, 0);
+
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("boot.image.img");
+        let patched_path = dir.path().join("boot.adb.img");
+        fs::write(&image, &partition[..extent]).unwrap();
+        crate::imgtools::boot_patch_adb_cli(
+            image.to_str().unwrap(),
+            patched_path.to_str().unwrap(),
+            None,
+        )
+        .unwrap();
+        let patched = fs::read(&patched_path).unwrap();
+
+        assert!(
+            patched.len() > extent,
+            "the ADB props must grow the ramdisk ({} bytes for a {extent}-byte image)",
+            patched.len()
+        );
+        // The fixed path fits; the old whole-partition path did not, because
+        // the patcher appends the padding it is handed plus the growth.
+        assert!(ensure_image_fits("boot", patched.len() as u64, partition.len() as u64).is_ok());
+        let whole_partition_path = patched.len() as u64 + (partition.len() - extent) as u64;
+        assert!(
+            ensure_image_fits("boot", whole_partition_path, partition.len() as u64).is_err(),
+            "regression: a whole-partition dump must not fit once the ramdisk grows"
+        );
     }
 }

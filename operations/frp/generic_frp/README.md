@@ -10,7 +10,7 @@
 #   frp_browser               — on-device: open browser, chrome://settings/, remove account
 #   frp_emergency             — on-device: Emergency-call dialer path to Settings
 #   frp_settings              — on-device: open Settings via notification shade
-#   frp_fake_login (+testdpc/+adp) — QR provisioning with a device-owner DPC,
+#   frp_easy_login (+testdpc/+adp) — QR provisioning with a device-owner DPC,
 #                               then FRP clear over the enabled ADB
 #   factory_reset / recovery  — recovery-side wipe paths
 #   (retired) python/core/flows/{frp,info}.py (never shipped)

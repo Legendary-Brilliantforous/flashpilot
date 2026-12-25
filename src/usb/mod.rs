@@ -3,6 +3,13 @@
 use crate::config::{DeviceInfo, EndpointInfo, InterfaceInfo};
 use crate::error::{BridgeError, Result, UsbError};
 
+/// Linux-only serial (tty) discovery from sysfs + raw termios I/O channel.
+#[cfg(target_os = "linux")]
+pub mod serial;
+/// Event-driven USB/tty hotplug watch (udevadm primary, dmesg fallback).
+#[cfg(target_os = "linux")]
+pub mod monitor;
+
 // Re-export types for backward compatibility
 pub type UsbDeviceInfo = DeviceInfo;
 pub type UsbInterface = InterfaceInfo;
@@ -40,7 +47,17 @@ pub fn mode_hint(vid: u16, pid: u16, interfaces: &[InterfaceInfo]) -> String {
                 "qualcomm".to_string()
             }
         }
-        vid if crate::mtk::is_mtk_vid(vid) => "mediatek".to_string(),
+        vid if crate::mtk::is_mtk_vid(vid) => {
+            // Same stage table as `filtering::classify_mode` and
+            // `device::detect_capabilities` — no coarse "mediatek" for a
+            // BROM/preloader/DA that the PID proves.
+            match crate::mtk::boot_stage_for(pid).0 {
+                "brom" => "mediatek-brom".to_string(),
+                "preloader" => "mediatek-preloader".to_string(),
+                "da" => "mediatek-da".to_string(),
+                _ => "mediatek".to_string(),
+            }
+        }
         0x1782 => "spd".to_string(),
         0x05ac => "apple".to_string(),
         0x2207 => "rockchip".to_string(),
@@ -56,9 +73,13 @@ pub fn mode_hint(vid: u16, pid: u16, interfaces: &[InterfaceInfo]) -> String {
         0x04e8 => {
             if SAMSUNG_ODIN_PIDS.contains(&pid) {
                 "samsung-odin".to_string()
-            } else if has_adb {
+            } else if SAMSUNG_ADB_PIDS.contains(&pid) || has_adb {
                 "android-adb".to_string()
-            } else if has_mtp {
+            } else if pid == 0x685C || has_mtp {
+                // 0x685c is a normal-boot Samsung MTP/mass-storage PID.
+                // There is no Samsung BootROM at this VID/PID: Samsung
+                // MediaTek phones expose their BROM/preloader under the
+                // MediaTek VIDs (0x0e8d, etc.) above.
                 "android-mtp".to_string()
             } else if has_hid {
                 "samsung-hid".to_string()
@@ -208,6 +229,7 @@ impl UsbDevice {
                 product,
                 manufacturer,
                 serial,
+                open_error: None,
                 is_samsung: vid == 0x04e8,
                 configs: device_desc.num_configurations() as u32,
                 active_config: device
@@ -537,25 +559,33 @@ pub fn collect_devices(vid_filter: Option<u16>) -> Result<Vec<DeviceInfo>> {
         let mut product = None;
         let mut manufacturer = None;
         let mut serial = None;
-        if let Ok(handle) = device.open() {
-            if desc.manufacturer_string_index().is_some() {
-                manufacturer = handle
-                    .read_manufacturer_string_ascii(&desc)
-                    .ok()
-                    .filter(|s| !s.is_empty());
+        // Reading the string descriptors needs an open handle. A failed open
+        // does not drop the device from the scan: an access or busy error is
+        // carried in `open_error` so the caller can say "no access" instead
+        // of pretending the device is absent.
+        let mut open_error = None;
+        match device.open() {
+            Ok(handle) => {
+                if desc.manufacturer_string_index().is_some() {
+                    manufacturer = handle
+                        .read_manufacturer_string_ascii(&desc)
+                        .ok()
+                        .filter(|s| !s.is_empty());
+                }
+                if desc.product_string_index().is_some() {
+                    product = handle
+                        .read_product_string_ascii(&desc)
+                        .ok()
+                        .filter(|s| !s.is_empty());
+                }
+                if desc.serial_number_string_index().is_some() {
+                    serial = handle
+                        .read_serial_number_string_ascii(&desc)
+                        .ok()
+                        .filter(|s| !s.is_empty());
+                }
             }
-            if desc.product_string_index().is_some() {
-                product = handle
-                    .read_product_string_ascii(&desc)
-                    .ok()
-                    .filter(|s| !s.is_empty());
-            }
-            if desc.serial_number_string_index().is_some() {
-                serial = handle
-                    .read_serial_number_string_ascii(&desc)
-                    .ok()
-                    .filter(|s| !s.is_empty());
-            }
+            Err(e) => open_error = open_error_reason(&e),
         }
 
         let vid = desc.vendor_id();
@@ -568,6 +598,7 @@ pub fn collect_devices(vid_filter: Option<u16>) -> Result<Vec<DeviceInfo>> {
             product,
             manufacturer,
             serial,
+            open_error,
             is_samsung: vid == 0x04e8,
             configs: desc.num_configurations() as u32,
             active_config: device
@@ -595,9 +626,20 @@ pub fn collect_devices(vid_filter: Option<u16>) -> Result<Vec<DeviceInfo>> {
     Ok(devices)
 }
 
+/// Map a libusb `open` failure to the machine-readable reason carried in
+/// `DeviceInfo::open_error`. Only access and busy change what the user has to
+/// do; every other error ( NotFound, hub churn, ...) is reported as `None` so
+/// the device just looks like a normal scan entry.
+fn open_error_reason(e: &rusb::Error) -> Option<String> {
+    match e {
+        rusb::Error::Access => Some("permission-denied".into()),
+        rusb::Error::Busy => Some("busy".into()),
+        _ => None,
+    }
+}
+
 /// Find bulk endpoints for a device
-pub fn find_bulk_endpoints(device: &DeviceInfo, interface_num: u8) -> Option<(u8, u8)> {
-    for iface in &device.interfaces {
+pub fn find_bulk_endpoints(device: &DeviceInfo, interface_num: u8) -> Option<(u8, u8)> {    for iface in &device.interfaces {
         if iface.number == interface_num {
             let mut in_ep = None;
             let mut out_ep = None;
@@ -820,6 +862,13 @@ pub fn claim_test(target: &str) -> Result<String> {
 /// process died holding the interface).
 pub fn usb_reset(target: &str) -> Result<String> {
     let (bus, address) = parse_target(target)?;
+    reset_by_bus_addr(bus, address)?;
+    Ok(serde_json::json!({"status": "usb reset sent", "target": target}).to_string())
+}
+
+/// Send USBDEVFS_RESET to the device at `bus`/`address`. Shared core of
+/// `usb-reset` and the detect-retry fallback so both behave identically.
+fn reset_by_bus_addr(bus: u8, address: u8) -> Result<()> {
     let context = rusb::Context::new()?;
     let device = context
         .devices()?
@@ -833,8 +882,138 @@ pub fn usb_reset(target: &str) -> Result<String> {
         crate::error::BridgeError::Usb(crate::error::UsbError::TransferFailed(format!(
             "usb reset: {e}"
         )))
-    })?;
-    Ok(serde_json::json!({"status": "usb reset sent", "target": target}).to_string())
+    })
+}
+
+/// True when `mode` is a bootloader/flashing stage a port reset must never
+/// touch: the reset would kill an in-flight protocol session (BROM, EDL,
+/// Odin, fastboot) or drop a device into a state the running operation does
+/// not expect. Normal-boot modes (adb / mtp / mediatek) are resettable.
+pub(crate) fn is_flashing_stage_mode(mode: &str) -> bool {
+    matches!(
+        mode,
+        "mediatek-brom"
+            | "mediatek-preloader"
+            | "mediatek-da"
+            | "qualcomm-edl"
+            | "qualcomm-diag"
+            | "samsung-odin"
+            | "samsung-hid"
+            | "spd"
+            | "fastboot"
+            | "apple"
+    )
+}
+
+/// Decide whether a USB port reset can actually help this row.
+///
+/// * `open_error == busy` — a stuck driver hold is exactly what a reset
+///   unwedges: allowed.
+/// * `open_error == permission-denied` — the device is fine; the *user*
+///   lacks access. A reset fixes nothing (the fix is udev/plugdev), and
+///   resetting to paper over it would only hide the real problem: refused.
+/// * clean row — nothing is wrong with the open; the caller should simply
+///   re-scan: refused.
+/// * hubs and flashing stages are always refused, whatever their state.
+pub(crate) fn reset_will_help(row: &DeviceInfo) -> bool {
+    if row.device_class == 9 || is_flashing_stage_mode(&row.mode) {
+        return false;
+    }
+    row.open_error.as_deref() == Some("busy")
+}
+
+/// Detect with a reset fallback (`detect-retry <port> [timeout_secs]`).
+///
+/// `port` is the stable port path of a device that was seen on the bus
+/// before (`DeviceInfo::port_numbers`, e.g. "1-2"). The three cases:
+///
+/// * the port is present with a healthy row — nothing to do;
+/// * the port is present but wedged (`open_error: busy`) and the row is
+///   resettable — send USBDEVFS_RESET, then poll up to `timeout_secs` for
+///   the device to re-enumerate cleanly at the same port;
+/// * the port is absent — nothing can be reset (the device left the bus or
+///   is mid re-enumeration), so poll briefly for a device that is coming
+///   back on its own and report `absent` honestly if it never does.
+///
+/// Never called automatically on a timer: the caller decides when a reset
+/// is wanted (manual re-scan), and a reset of a flashing-stage device is
+/// refused rather than risking an in-flight protocol session.
+pub fn detect_retry(port: &str, timeout_secs: u64) -> Result<String> {
+    let timeout = Duration::from_secs(timeout_secs.clamp(1, 30));
+    let poll = Duration::from_millis(250);
+    let deadline = std::time::Instant::now() + timeout;
+
+    // Short grace for a device that is mid re-enumeration: it can come back
+    // on its own without any reset, so try that first (max 3 s).
+    let self_recover = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let devices = collect_devices(None)?;
+        if let Some(row) = devices.iter().find(|d| d.port_numbers == port) {
+            if row.open_error.is_none() {
+                return Ok(serde_json::json!({
+                    "reset": false,
+                    "recovered": true,
+                    "reason": "present",
+                    "devices": [row],
+                })
+                .to_string());
+            }
+            if row.open_error.as_deref() == Some("permission-denied") {
+                // Resetting cannot grant access; report the real problem.
+                return Ok(serde_json::json!({
+                    "reset": false,
+                    "recovered": false,
+                    "reason": "present-but-permission-denied (fix is udev / plugdev, not a reset)",
+                    "devices": [row],
+                })
+                .to_string());
+            }
+            if !reset_will_help(row) {
+                return Ok(serde_json::json!({
+                    "reset": false,
+                    "recovered": false,
+                    "reason": format!("port {port} is present but a reset is not safe here (mode {})", row.mode),
+                    "devices": [row],
+                })
+                .to_string());
+            }
+            let (bus, address) = (row.bus, row.address);
+            reset_by_bus_addr(bus, address)?;
+            // Poll for the clean re-enumeration at the same port.
+            while std::time::Instant::now() < deadline {
+                std::thread::sleep(poll);
+                let devices = collect_devices(None)?;
+                if let Some(row) = devices.iter().find(|d| d.port_numbers == port) {
+                    if row.open_error.is_none() {
+                        return Ok(serde_json::json!({
+                            "reset": true,
+                            "recovered": true,
+                            "reason": "port reset, device re-enumerated",
+                            "devices": [row],
+                        })
+                        .to_string());
+                    }
+                }
+            }
+            return Ok(serde_json::json!({
+                "reset": true,
+                "recovered": false,
+                "reason": "port reset sent but the device did not re-enumerate cleanly in time",
+                "devices": [],
+            })
+            .to_string());
+        }
+        if std::time::Instant::now() >= self_recover {
+            return Ok(serde_json::json!({
+                "reset": false,
+                "recovered": false,
+                "reason": format!("port {port} is absent from the bus — nothing to reset; replug the cable"),
+                "devices": [],
+            })
+            .to_string());
+        }
+        std::thread::sleep(poll);
+    }
 }
 
 /// Detach kernel drivers from all interfaces of a device
@@ -907,6 +1086,7 @@ mod tests {
             product: Some("SAMSUNG USB".into()),
             manufacturer: Some("SAMSUNG".into()),
             serial: None,
+            open_error: None,
             interfaces: Vec::new(),
             is_samsung: true,
             configs: 1,
@@ -935,6 +1115,91 @@ mod tests {
         assert_eq!(parsed.device_speed, 3);
         assert_eq!(parsed.port_numbers, "1-2");
         assert_eq!(parsed.mode, "samsung-odin");
+        // An absent open error is omitted from the JSON (not serialized as
+        // null) and round-trips to None.
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(value.get("open_error").is_none());
+        assert_eq!(parsed.open_error, None);
+    }
+
+    /// A failed open must map to a machine-readable reason so the Python/GUI
+    /// layer can report "no access" instead of "no device".
+    #[test]
+    fn open_error_reason_maps_access_and_busy() {
+        assert_eq!(
+            open_error_reason(&rusb::Error::Access).as_deref(),
+            Some("permission-denied")
+        );
+        assert_eq!(open_error_reason(&rusb::Error::Busy).as_deref(), Some("busy"));
+        // Errors that say nothing about access stay unlabelled.
+        assert_eq!(open_error_reason(&rusb::Error::NotFound), None);
+        assert_eq!(open_error_reason(&rusb::Error::NoDevice), None);
+    }
+
+    fn retry_row(mode: &str, open_error: Option<&str>, device_class: u8) -> DeviceInfo {
+        DeviceInfo {
+            vid: 0x0e8d,
+            pid: 0x201c,
+            bus: 2,
+            address: 9,
+            product: Some("TECNO SPARK 8".into()),
+            manufacturer: Some("MediaTek Inc.".into()),
+            serial: None,
+            open_error: open_error.map(|s| s.to_string()),
+            interfaces: Vec::new(),
+            is_samsung: false,
+            configs: 1,
+            active_config: 1,
+            device_class,
+            bcd_usb: 0x0200,
+            bcd_device: 0x0100,
+            device_speed: 3,
+            port_numbers: "1-2".into(),
+            max_packet_size0: 64,
+            mode: mode.into(),
+        }
+    }
+
+    /// A reset may only be used to unwedge a stuck driver hold on a
+    /// normal-boot device. Everything else (clean rows, permission problems,
+    /// hubs, flashing stages) must be refused — a reset there either fixes
+    /// nothing or kills an in-flight protocol session.
+    #[test]
+    fn reset_will_help_only_for_wedged_normal_boot_devices() {
+        // The exact row shape of the connected TECNO: resettable when busy.
+        assert!(reset_will_help(&retry_row("mediatek", Some("busy"), 0)));
+        assert!(reset_will_help(&retry_row("android-mtp", Some("busy"), 0)));
+        // Clean rows: nothing to fix by resetting.
+        assert!(!reset_will_help(&retry_row("mediatek", None, 0)));
+        // Permission problems are a udev fix, not a reset fix.
+        assert!(!reset_will_help(&retry_row("mediatek", Some("permission-denied"), 0)));
+        // Hubs are never reset.
+        assert!(!reset_will_help(&retry_row("other", Some("busy"), 9)));
+        // Flashing stages are never reset, whatever their state.
+        for mode in [
+            "mediatek-brom",
+            "mediatek-preloader",
+            "mediatek-da",
+            "qualcomm-edl",
+            "samsung-odin",
+            "samsung-hid",
+            "spd",
+            "fastboot",
+            "apple",
+        ] {
+            assert!(
+                !reset_will_help(&retry_row(mode, Some("busy"), 0)),
+                "mode {mode} must be refused"
+            );
+            assert!(is_flashing_stage_mode(mode), "{mode} is a flashing stage");
+        }
+        // Normal-boot modes are resettable when wedged.
+        for mode in ["mediatek", "android-adb", "android-mtp", "other"] {
+            assert!(
+                !is_flashing_stage_mode(mode),
+                "{mode} is normal boot, not a flashing stage"
+            );
+        }
     }
 
     /// mode_hint must classify the common flashing stages so the GUI can
@@ -960,12 +1225,19 @@ mod tests {
         assert_eq!(mode_hint(0x05ac, 0x1222, &[]), "apple");
         assert_eq!(mode_hint(0x2207, 0x0001, &[]), "rockchip");
         assert_eq!(mode_hint(0x22b8, 0x2e80, &[]), "motorola");
-        assert_eq!(mode_hint(0x1004, 0x2000, &[]), "mediatek");
-        assert_eq!(mode_hint(0x22d9, 0x0003, &[]), "mediatek");
-        assert_eq!(mode_hint(0x0fce, 0x2000, &[]), "mediatek");
-        assert_eq!(mode_hint(0x9bb5, 0xf200, &[]), "mediatek");
-        // MediaTek BROM / preloader / DA
-        assert_eq!(mode_hint(0x0e8d, 0x2000, &[]), "mediatek");
+        // Stage-aware MediaTek (OEM VIDs share the same PID table).
+        assert_eq!(mode_hint(0x1004, 0x2000, &[]), "mediatek-preloader");
+        assert_eq!(mode_hint(0x22d9, 0x0003, &[]), "mediatek-brom");
+        assert_eq!(mode_hint(0x0fce, 0x2000, &[]), "mediatek-preloader");
+        assert_eq!(mode_hint(0x9bb5, 0xf200, &[]), "mediatek-preloader");
+        assert_eq!(mode_hint(0x0e8d, 0x2000, &[]), "mediatek-preloader");
+        assert_eq!(mode_hint(0x0e8d, 0x0003, &[]), "mediatek-brom");
+        assert_eq!(mode_hint(0x0e8d, 0x0004, &[]), "mediatek-da");
+        assert_eq!(mode_hint(0x0e8d, 0x201c, &[]), "mediatek");
+        assert_eq!(mode_hint(0x1004, 0x1234, &[]), "mediatek");
+        // 0x685c is normal-boot Samsung MTP, not a BootROM.
+        assert_eq!(mode_hint(0x04e8, 0x685c, &[]), "android-mtp");
+        assert_eq!(mode_hint(0x04e8, 0x685c, &[adb_iface(255)]), "android-adb");
         // Samsung download-mode PIDs
         for pid in SAMSUNG_ODIN_PIDS {
             assert_eq!(mode_hint(0x04e8, *pid, &[]), "samsung-odin");

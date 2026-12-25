@@ -37,9 +37,9 @@ Android 修復の世界は、クローズドで Windows 限定の商用ツール
 
 ---
 
-## 🚀 ハイライト — 1.2.1 Stable（0 warnings）
+## 🚀 ハイライト — 1.2.2 Stable（0 warnings）
 
-- **9 つのトランスポートモード** — ADB、MTP、Samsung Download モード、Samsung BROM、MTK、MTK BROM、Fastboot、Qualcomm EDL、SPD。
+- **9 つのトランスポートモード** — ADB、MTP、Samsung Download モード、Rockchip、MTK、MTK BROM、Fastboot、Qualcomm EDL、SPD。
 - **13 のジョブカテゴリ** — Flash Firmware、Remove FRP、Remove Screen Lock、Remove MDM、Unlock Carrier、Read Device Info、Detect Devices、Reboot、Repair Settings、およびチップ別 EXPERIMENTAL：Knox / Warranty（Samsung）、QCN / Modem（Qualcomm）、IMEI Repair / Change（MTK/SPD/Qualcomm）、eMMC / UFS。
 - **マルチデバイス** — 複数の電話を接続可能：接続バーにそれぞれが列挙され、各操作は対象の電話を尋ねます（一致が1台なら静かに実行）、異なる電話は並列に操作を実行できます（1台あたり1操作、STOP は全台にブロードキャスト）。
 - **Rust コア（`flashpilot-bridge`、約 9.3k LOC）— 0 件の `cargo check` 警告** — *vendored libusb* による生 USB（システム依存なし）、実プロトコル実装（+ 18 本のデッドパス配線、ltcg trim -80KB）。
@@ -203,7 +203,7 @@ flashpilot/
 │   │   ├── device_info.py    #   live device identity
 │   │   ├── actions.py        #   action helpers
 │   │   ├── experimental.py   #   per-run ack gates + audit log
-│   │   ├── fus.py            #   Samsung FUS helpers
+│   │   ├── firmware_hub.py   #   Firmware Hub helpers
 │   │   └── (no flows/ dir)   #   flows live in src/flows.rs; Python only delegates
 │   └── gui/
 │       ├── qt_app.py         #   the PyQt6 studio (~12k LOC)

@@ -39,13 +39,13 @@ pub fn explain_error(err: &str) -> Option<Explanation> {
     {
         return Some(Explanation {
             why: "The bootloader did not answer in time - either the phone is on the Warning screen (not yet in Download mode), a bad cable/hub dropped frames, or the cdc_acm kernel module is interfering with bulk transfers.".into(),
-            fix: "Press Volume Up on the phone to enter the blue 'Downloading...' screen, use a direct motherboard USB port (no hub), and retry. If it still times out: `sudo rmmod cdc_acm` and retry.".into(),
+            fix: "On the Warning screen HOLD Volume Up until the blue 'Downloading...' screen appears (a long press on recent models, not a tap), use a direct motherboard USB port (no hub), and retry. Knox Guard / MDM-locked units may show an extra lock screen before Download mode completes. If it still times out: `sudo rmmod cdc_acm` and retry.".into(),
         });
     }
     if lower.contains("no device") || lower.contains("device not found") {
         return Some(Explanation {
             why: "No Samsung phone in Download mode is visible on the USB bus right now (the phone may have rebooted out of Download mode or re-enumerated with a new address).".into(),
-            fix: "Power off, hold Volume Down + Power, press Volume Up to the 'Downloading...' screen, keep it plugged, and retry.".into(),
+            fix: "Power off, hold Volume Down + Power, then HOLD Volume Up on the Warning screen until the blue 'Downloading...' screen appears (a long press on recent models; Knox Guard / MDM-locked units may show an extra lock screen before Download mode completes). Keep it plugged in and retry.".into(),
         });
     }
     if lower.contains("overflow") {
@@ -155,6 +155,31 @@ mod tests {
     #[test]
     fn unknown_errors_return_none() {
         assert!(explain_error("some totally unrelated error").is_none());
+    }
+
+    #[test]
+    fn download_mode_hints_cover_long_press_and_knox_lock_screen() {
+        // Both USB-transport hints must describe the modern Volume Up
+        // behaviour honestly: a LONG press on the Warning screen, plus the
+        // Knox Guard / MDM extra lock screen note. The key combos keep
+        // their existing, accurate wording.
+        for err in [
+            "bulk read: Operation timed out",
+            "device not found (attempt 0)",
+        ] {
+            let e = explain_error(err).unwrap_or_else(|| panic!("no explanation for {err}"));
+            let fix = e.fix.to_lowercase();
+            assert!(fix.contains("hold volume up"), "{fix}");
+            assert!(fix.contains("long press"), "{fix}");
+            assert!(fix.contains("extra lock screen"), "{fix}");
+            assert!(fix.contains("downloading"), "{fix}");
+        }
+        // The no-device hint keeps the plain key-combo wording (the
+        // bulk-timeout hint starts from the Warning screen, so no combo);
+        // the handshake silence guidance in sam_download keeps
+        // "Vol Down + Vol Up + cable" (asserted at the call site).
+        let e = explain_error("device not found (attempt 0)").unwrap();
+        assert!(e.fix.to_lowercase().contains("hold volume down + power"));
     }
 
     #[test]

@@ -11,7 +11,7 @@ Transports: ADB, FASTBOOT
 |---|---|---|
 | `moto_frp_adb` | ADB | Zeroes the `frp` secure setting, marks setup complete / device provisioned, removes the persisted FRP store, disables Google + Motorola setup wizards. |
 | `moto_frp_fastboot` | FASTBOOT | CVE-2016-10277 (initroot) chain: version + `fsg-id` UTAG gates, kernel-cmdline injection of a user-supplied initramfs (`--file` + `--partition` scratch address, never shipped), `continue` into root ADB, then the ADB wipe. |
-| `frp_fake_login` / `frp_fake_login_testdpc` / `frp_fake_login_adp` | Wizard → ADB | QR provisioning with our DPC / TestDPC / Android Device Policy: enrolls as device owner in the setup wizard (6-tap QR scanner), completes setup, enables ADB, then clears FRP once authorized. |
+| `frp_easy_login` / `frp_easy_login_testdpc` / `frp_easy_login_adp` | Wizard → ADB | QR provisioning with our DPC / TestDPC / Android Device Policy: enrolls as device owner in the setup wizard (6-tap QR scanner), completes setup, enables ADB, then clears FRP once authorized. |
 
 The unlock-token flow (`moto_oem_unlock_token`) is retired: the 20-char
 code is per-device and server-issued, so a tool-level token strategy is a

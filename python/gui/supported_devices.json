@@ -2017,6 +2017,32 @@
           ],
           "notes": "FlashPilot MTK: FRP over authorized ADB; otherwise use the MTK workbench (DA + scatter required).",
           "codes": "AB7"
+        },
+        {
+          "model": "Tecno Pop 5 Go (BD1)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "BD1"
+        },
+        {
+          "model": "Tecno POP 5X (L6502S)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "L6502S"
         }
       ]
     },
@@ -3004,6 +3030,565 @@
           ],
           "notes": "FlashPilot Unisoc: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
           "codes": "P682LP"
+        },
+        {
+          "model": "iTel A11",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": ""
+        },
+        {
+          "model": "iTel A12",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": ""
+        },
+        {
+          "model": "iTel A13",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": ""
+        },
+        {
+          "model": "iTel A16",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": ""
+        },
+        {
+          "model": "iTel A16 Plus (A16Plus)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "A16Plus"
+        },
+        {
+          "model": "iTel A20",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": ""
+        },
+        {
+          "model": "iTel A21",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": ""
+        },
+        {
+          "model": "iTel A23 Pro (L5006)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "L5006"
+        },
+        {
+          "model": "iTel A24 (A507LS)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "A507LS"
+        },
+        {
+          "model": "iTel A24 v2 (L5007)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "L5007"
+        },
+        {
+          "model": "iTel A25 (L5002)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "L5002"
+        },
+        {
+          "model": "iTel A25 Pro (L5002P)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "L5002P"
+        },
+        {
+          "model": "iTel A26 (A571L)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "A571L"
+        },
+        {
+          "model": "iTel A33 (W5001P)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "W5001P"
+        },
+        {
+          "model": "iTel A36 (W5505)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "W5505"
+        },
+        {
+          "model": "iTel A37 (W571W)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "W571W"
+        },
+        {
+          "model": "iTel A41",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": ""
+        },
+        {
+          "model": "iTel A41 Plus (A41Plus)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "A41Plus"
+        },
+        {
+          "model": "iTel A42 Plus (A42Plus)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "A42Plus"
+        },
+        {
+          "model": "iTel A44 Air (L5502)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "L5502"
+        },
+        {
+          "model": "iTel A44 Power (A44Power)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "A44Power"
+        },
+        {
+          "model": "iTel A48 (L6006)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "L6006"
+        },
+        {
+          "model": "iTel A49 (A661L)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "A661L"
+        },
+        {
+          "model": "iTel A55 (L6003P)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "L6003P"
+        },
+        {
+          "model": "iTel A55 LTE (L6003P)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "L6003P"
+        },
+        {
+          "model": "iTel A56",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": ""
+        },
+        {
+          "model": "iTel A56 LTE (L6004)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "L6004"
+        },
+        {
+          "model": "iTel A56 Pro (W6004P)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "W6004P"
+        },
+        {
+          "model": "iTel AC13 (W4001)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "W4001"
+        },
+        {
+          "model": "ITel Alpha Lite (W5008)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "W5008"
+        },
+        {
+          "model": "iTel P11",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": ""
+        },
+        {
+          "model": "iTel P12",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": ""
+        },
+        {
+          "model": "iTel P15",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": ""
+        },
+        {
+          "model": "iTel P17 (P551W)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "P551W"
+        },
+        {
+          "model": "iTel P36 (P651W)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "P651W"
+        },
+        {
+          "model": "iTel P37 (P651W)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "P651W"
+        },
+        {
+          "model": "iTel P38 Pro (P682L)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "P682L"
+        },
+        {
+          "model": "iTel S15 (W6002)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "W6002"
+        },
+        {
+          "model": "iTel S17 (S661W)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "S661W"
+        },
+        {
+          "model": "iTel V41 (W4001S)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "W4001S"
+        },
+        {
+          "model": "iTel Vision 1 (A571W)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "A571W"
+        },
+        {
+          "model": "iTel Vision 1 Pro (L6502)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "L6502"
+        },
+        {
+          "model": "iTel Vision 1 Pro v2 (L6502)",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": "L6502"
         }
       ]
     },
@@ -8256,7 +8841,7 @@
             "flash",
             "screen_lock"
           ],
-          "notes": "Moto G6 ali — SDM450, observed live: 22b8:2e80 fastboot, 22b8:2e2c MTP, 22b8:2eb7 mass-storage (ZY322PSBZ2). No ADB in FRP lock; FRP via MDM QR fake-login, factory-bootmode cycle, or wizard escapes. EDL 9008 via test-point only."
+          "notes": "Moto G6 ali — SDM450, observed live: 22b8:2e80 fastboot, 22b8:2e2c MTP, 22b8:2eb7 mass-storage (ZY322PSBZ2). No ADB in FRP lock; FRP via MDM QR easy-login, factory-bootmode cycle, or wizard escapes. EDL 9008 via test-point only."
         },
         {
           "model": "Moto G13",
@@ -10036,6 +10621,673 @@
       ]
     },
     {
+      "key": "symphony",
+      "label": "Symphony",
+      "icon": "🅢",
+      "models": [
+        {
+          "model": "Symphony V141",
+          "chip": "Unisoc",
+          "vid": "1782",
+          "engine": "spd",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (Unisoc/SPD). Chipset unconfirmed: FRP and backup need this model's FDL1/FDL2 on the SPD tab.",
+          "codes": ""
+        }
+      ]
+    },
+    {
+      "key": "allview",
+      "label": "Allview",
+      "icon": "🅐",
+      "models": [
+        {
+          "model": "Allview P10 Life",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Allview P10 Max",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Allview P10 Pro",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Allview Soul X6 Mini",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Allview Soul X6 Xtreme",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Allview V4 Viper",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Allview V4 Viper Pro",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Allview Viva 1003G",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Allview Viva 803G",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Allview Viva Home",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        }
+      ]
+    },
+    {
+      "key": "coolpad",
+      "label": "Coolpad",
+      "icon": "🅒",
+      "models": [
+        {
+          "model": "Coolpad Cool 10 (SEA-A0)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "SEA-A0"
+        },
+        {
+          "model": "Coolpad Cool 2",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Coolpad Cool 20 Pro (CP05)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "CP05"
+        },
+        {
+          "model": "Coolpad Cool 3 Plus (1825-I01)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "1825-I01"
+        },
+        {
+          "model": "Coolpad Cool 5",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Coolpad Cool 6",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Coolpad Cool Play 8",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Coolpad Cool S (2039)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "2039"
+        },
+        {
+          "model": "Coolpad NX1",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        }
+      ]
+    },
+    {
+      "key": "micromax",
+      "label": "Micromax",
+      "icon": "🅜",
+      "models": [
+        {
+          "model": "Micromax Bharat 5 Infinity (Q4204)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "Q4204"
+        },
+        {
+          "model": "Micromax Bharat Go",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Micromax Canvas 1 2018",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Micromax In 1 (E6746)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "E6746"
+        },
+        {
+          "model": "Micromax In 1b (E6523, E7533)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "E6523, E7533"
+        },
+        {
+          "model": "Micromax In Note 1 (E7746)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "E7746"
+        },
+        {
+          "model": "Micromax In Note 2 (E7446)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "E7446"
+        },
+        {
+          "model": "Micromax Infinity N11 (N8301)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "N8301"
+        },
+        {
+          "model": "Micromax Infinity N12 (N8301)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "N8301"
+        }
+      ]
+    },
+    {
+      "key": "vsmart",
+      "label": "Vsmart",
+      "icon": "🅥",
+      "models": [
+        {
+          "model": "Vsmart Active 3 (V530A)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "V530A"
+        },
+        {
+          "model": "Vsmart Bee 3 (V230A)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "V230A"
+        },
+        {
+          "model": "Vsmart Bee 5",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Vsmart Star 4 (V341A)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "V341A"
+        },
+        {
+          "model": "Vsmart Star 5 (V352A)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "V352A"
+        }
+      ]
+    },
+    {
+      "key": "yezz",
+      "label": "Yezz",
+      "icon": "🅨",
+      "models": [
+        {
+          "model": "Yezz Art 1",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Yezz Art 1 Pro",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Yezz GO 1",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Yezz Liv 2 LTE",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Yezz Max 1",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Yezz Max 2",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        }
+      ]
+    },
+    {
+      "key": "amazon",
+      "label": "Amazon",
+      "icon": "ⓐ",
+      "models": [
+        {
+          "model": "Amazon Fire HD 10 2021 (T76N2B)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "T76N2B"
+        },
+        {
+          "model": "Amazon Fire HD 10 Plus 2021 (T76N2P)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "T76N2P"
+        },
+        {
+          "model": "Amazon Fire HD 8 2020 (KFONWI)",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": "KFONWI"
+        },
+        {
+          "model": "Amazon Fire HD 8 Plus 2020",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        }
+      ]
+    },
+    {
+      "key": "archos",
+      "label": "Archos",
+      "icon": "Ⓐ",
+      "models": [
+        {
+          "model": "Archos Diamond",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Archos Oxygen 68XL",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        },
+        {
+          "model": "Archos Saphir 50X",
+          "chip": "MediaTek",
+          "vid": "0e8d",
+          "engine": "mtk",
+          "status": "planned",
+          "actions": [
+            "frp",
+            "info"
+          ],
+          "notes": "Imported from the device catalogue (MediaTek). Chipset unconfirmed: FRP and info are available over authorized ADB; flashing needs this model's DA and scatter.",
+          "codes": ""
+        }
+      ]
+    },
+    {
       "key": "rockchip",
       "label": "Rockchip",
       "icon": "🌐",
@@ -10045,156 +11297,156 @@
           "chip": "RK2818",
           "vid": "2207",
           "engine": "rockchip",
-          "status": "planned",
+          "status": "researched",
           "actions": [
             "info",
-            "flash"
+            "frp"
           ],
-          "notes": "Rockchip fastboot mode (U-Boot gadget; `fastboot devices` shows 2207:<pid>). Planned: readback/info via the `fastboot` path — verify VID/PID and speeds on hardware; status flips to 'researched' only after a real device dump."
+          "notes": "Rockchip MaskROM/loader engine (rk*): detect, info, payload inventory, partition map from parameter.txt, and FRP clear (persist backed up first, persist + userdata erased, typed confirmation required). MaskROM sessions are hardware-unverified: enter MaskROM (hold the recovery/MASKROM button while plugging USB), run Detect, and the engine refuses any write until the board is in MaskROM."
         },
         {
           "model": "RK2918A",
           "chip": "RK2918A",
           "vid": "2207",
           "engine": "rockchip",
-          "status": "planned",
+          "status": "researched",
           "actions": [
             "info",
-            "flash"
+            "frp"
           ],
-          "notes": "Rockchip fastboot mode (U-Boot gadget; `fastboot devices` shows 2207:<pid>). Planned: readback/info via the `fastboot` path — verify VID/PID and speeds on hardware; status flips to 'researched' only after a real device dump."
+          "notes": "Rockchip MaskROM/loader engine (rk*): detect, info, payload inventory, partition map from parameter.txt, and FRP clear (persist backed up first, persist + userdata erased, typed confirmation required). MaskROM sessions are hardware-unverified: enter MaskROM (hold the recovery/MASKROM button while plugging USB), run Detect, and the engine refuses any write until the board is in MaskROM."
         },
         {
           "model": "RK3026",
           "chip": "RK3026",
           "vid": "2207",
           "engine": "rockchip",
-          "status": "planned",
+          "status": "researched",
           "actions": [
             "info",
-            "flash"
+            "frp"
           ],
-          "notes": "Rockchip fastboot mode (U-Boot gadget; `fastboot devices` shows 2207:<pid>). Planned: readback/info via the `fastboot` path — verify VID/PID and speeds on hardware; status flips to 'researched' only after a real device dump."
+          "notes": "Rockchip MaskROM/loader engine (rk*): detect, info, payload inventory, partition map from parameter.txt, and FRP clear (persist backed up first, persist + userdata erased, typed confirmation required). MaskROM sessions are hardware-unverified: enter MaskROM (hold the recovery/MASKROM button while plugging USB), run Detect, and the engine refuses any write until the board is in MaskROM."
         },
         {
           "model": "RK3066",
           "chip": "RK3066",
           "vid": "2207",
           "engine": "rockchip",
-          "status": "planned",
+          "status": "researched",
           "actions": [
             "info",
-            "flash"
+            "frp"
           ],
-          "notes": "Rockchip fastboot mode (U-Boot gadget; `fastboot devices` shows 2207:<pid>). Planned: readback/info via the `fastboot` path — verify VID/PID and speeds on hardware; status flips to 'researched' only after a real device dump."
+          "notes": "Rockchip MaskROM/loader engine (rk*): detect, info, payload inventory, partition map from parameter.txt, and FRP clear (persist backed up first, persist + userdata erased, typed confirmation required). MaskROM sessions are hardware-unverified: enter MaskROM (hold the recovery/MASKROM button while plugging USB), run Detect, and the engine refuses any write until the board is in MaskROM."
         },
         {
           "model": "RK3288",
           "chip": "RK3288",
           "vid": "2207",
           "engine": "rockchip",
-          "status": "planned",
+          "status": "researched",
           "actions": [
             "info",
-            "flash"
+            "frp"
           ],
-          "notes": "Rockchip fastboot mode (U-Boot gadget; `fastboot devices` shows 2207:<pid>). Planned: readback/info via the `fastboot` path — verify VID/PID and speeds on hardware; status flips to 'researched' only after a real device dump."
+          "notes": "Rockchip MaskROM/loader engine (rk*): detect, info, payload inventory, partition map from parameter.txt, and FRP clear (persist backed up first, persist + userdata erased, typed confirmation required). MaskROM sessions are hardware-unverified: enter MaskROM (hold the recovery/MASKROM button while plugging USB), run Detect, and the engine refuses any write until the board is in MaskROM."
         },
         {
           "model": "RK3528",
           "chip": "RK3528",
           "vid": "2207",
           "engine": "rockchip",
-          "status": "planned",
+          "status": "researched",
           "actions": [
             "info",
-            "flash"
+            "frp"
           ],
-          "notes": "Rockchip fastboot mode (U-Boot gadget; `fastboot devices` shows 2207:<pid>). Planned: readback/info via the `fastboot` path — verify VID/PID and speeds on hardware; status flips to 'researched' only after a real device dump."
+          "notes": "Rockchip MaskROM/loader engine (rk*): detect, info, payload inventory, partition map from parameter.txt, and FRP clear (persist backed up first, persist + userdata erased, typed confirmation required). MaskROM sessions are hardware-unverified: enter MaskROM (hold the recovery/MASKROM button while plugging USB), run Detect, and the engine refuses any write until the board is in MaskROM."
         },
         {
           "model": "RK3562",
           "chip": "RK3562",
           "vid": "2207",
           "engine": "rockchip",
-          "status": "planned",
+          "status": "researched",
           "actions": [
             "info",
-            "flash"
+            "frp"
           ],
-          "notes": "Rockchip fastboot mode (U-Boot gadget; `fastboot devices` shows 2207:<pid>). Planned: readback/info via the `fastboot` path — verify VID/PID and speeds on hardware; status flips to 'researched' only after a real device dump."
+          "notes": "Rockchip MaskROM/loader engine (rk*): detect, info, payload inventory, partition map from parameter.txt, and FRP clear (persist backed up first, persist + userdata erased, typed confirmation required). MaskROM sessions are hardware-unverified: enter MaskROM (hold the recovery/MASKROM button while plugging USB), run Detect, and the engine refuses any write until the board is in MaskROM."
         },
         {
           "model": "RK3566",
           "chip": "RK3566",
           "vid": "2207",
           "engine": "rockchip",
-          "status": "planned",
+          "status": "researched",
           "actions": [
             "info",
-            "flash"
+            "frp"
           ],
-          "notes": "Rockchip fastboot mode (U-Boot gadget; `fastboot devices` shows 2207:<pid>). Planned: readback/info via the `fastboot` path — verify VID/PID and speeds on hardware; status flips to 'researched' only after a real device dump."
+          "notes": "Rockchip MaskROM/loader engine (rk*): detect, info, payload inventory, partition map from parameter.txt, and FRP clear (persist backed up first, persist + userdata erased, typed confirmation required). MaskROM sessions are hardware-unverified: enter MaskROM (hold the recovery/MASKROM button while plugging USB), run Detect, and the engine refuses any write until the board is in MaskROM."
         },
         {
           "model": "RK3568",
           "chip": "RK3568",
           "vid": "2207",
           "engine": "rockchip",
-          "status": "planned",
+          "status": "researched",
           "actions": [
             "info",
-            "flash"
+            "frp"
           ],
-          "notes": "Rockchip fastboot mode (U-Boot gadget; `fastboot devices` shows 2207:<pid>). Planned: readback/info via the `fastboot` path — verify VID/PID and speeds on hardware; status flips to 'researched' only after a real device dump."
+          "notes": "Rockchip MaskROM/loader engine (rk*): detect, info, payload inventory, partition map from parameter.txt, and FRP clear (persist backed up first, persist + userdata erased, typed confirmation required). MaskROM sessions are hardware-unverified: enter MaskROM (hold the recovery/MASKROM button while plugging USB), run Detect, and the engine refuses any write until the board is in MaskROM."
         },
         {
           "model": "RK3576",
           "chip": "RK3576",
           "vid": "2207",
           "engine": "rockchip",
-          "status": "planned",
+          "status": "researched",
           "actions": [
             "info",
-            "flash"
+            "frp"
           ],
-          "notes": "Rockchip fastboot mode (U-Boot gadget; `fastboot devices` shows 2207:<pid>). Planned: readback/info via the `fastboot` path — verify VID/PID and speeds on hardware; status flips to 'researched' only after a real device dump."
+          "notes": "Rockchip MaskROM/loader engine (rk*): detect, info, payload inventory, partition map from parameter.txt, and FRP clear (persist backed up first, persist + userdata erased, typed confirmation required). MaskROM sessions are hardware-unverified: enter MaskROM (hold the recovery/MASKROM button while plugging USB), run Detect, and the engine refuses any write until the board is in MaskROM."
         },
         {
           "model": "RK3588",
           "chip": "RK3588",
           "vid": "2207",
           "engine": "rockchip",
-          "status": "planned",
+          "status": "researched",
           "actions": [
             "info",
-            "flash"
+            "frp"
           ],
-          "notes": "Rockchip fastboot mode (U-Boot gadget; `fastboot devices` shows 2207:<pid>). Planned: readback/info via the `fastboot` path — verify VID/PID and speeds on hardware; status flips to 'researched' only after a real device dump."
+          "notes": "Rockchip MaskROM/loader engine (rk*): detect, info, payload inventory, partition map from parameter.txt, and FRP clear (persist backed up first, persist + userdata erased, typed confirmation required). MaskROM sessions are hardware-unverified: enter MaskROM (hold the recovery/MASKROM button while plugging USB), run Detect, and the engine refuses any write until the board is in MaskROM."
         },
         {
           "model": "RK3580",
           "chip": "RK3580",
           "vid": "2207",
           "engine": "rockchip",
-          "status": "planned",
+          "status": "researched",
           "actions": [
             "info",
-            "flash"
+            "frp"
           ],
-          "notes": "Rockchip fastboot mode (U-Boot gadget; `fastboot devices` shows 2207:<pid>). Planned: readback/info via the `fastboot` path — verify VID/PID and speeds on hardware; status flips to 'researched' only after a real device dump."
+          "notes": "Rockchip MaskROM/loader engine (rk*): detect, info, payload inventory, partition map from parameter.txt, and FRP clear (persist backed up first, persist + userdata erased, typed confirmation required). MaskROM sessions are hardware-unverified: enter MaskROM (hold the recovery/MASKROM button while plugging USB), run Detect, and the engine refuses any write until the board is in MaskROM."
         },
         {
           "model": "RK3399",
           "chip": "RK3399",
           "vid": "2207",
           "engine": "rockchip",
-          "status": "planned",
+          "status": "researched",
           "actions": [
             "info",
-            "flash"
+            "frp"
           ],
-          "notes": "Rockchip fastboot mode (U-Boot gadget; `fastboot devices` shows 2207:<pid>). Planned: readback/info via the `fastboot` path — verify VID/PID and speeds on hardware; status flips to 'researched' only after a real device dump."
+          "notes": "Rockchip MaskROM/loader engine (rk*): detect, info, payload inventory, partition map from parameter.txt, and FRP clear (persist backed up first, persist + userdata erased, typed confirmation required). MaskROM sessions are hardware-unverified: enter MaskROM (hold the recovery/MASKROM button while plugging USB), run Detect, and the engine refuses any write until the board is in MaskROM."
         }
       ]
     }

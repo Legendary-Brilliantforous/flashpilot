@@ -42,7 +42,7 @@ registro Rust (`src/flows.rs`, `flow-list` para verificar); a GUI as roteia por
 | `frp_browser` | ADB genérico | Abrir `chrome://settings/` no dispositivo via intent |
 | `frp_emergency` | ADB genérico | Abrir configurações via dialer de chamada de emergência (no dispositivo) |
 | `frp_settings` | ADB genérico | Abrir configurações via caminho do painel de notificações (no dispositivo) |
-| `frp_fake_login` (+`_testdpc`, `+_adp`) | ADB genérico | Provisionamento por QR com DPC de proprietário do dispositivo, depois limpeza de FRP |
+| `frp_easy_login` (+`_testdpc`, `+_adp`) | ADB genérico | Provisionamento por QR com DPC de proprietário do dispositivo, depois limpeza de FRP |
 | `at_info` | Samsung MTP/AT | Ler modo + devconinfo via canal AT (Samsung pré-Android 8) |
 | `at_method` | Samsung MTP/AT | AT+DEBUGLVC para habilitar ADB pela porta diag |
 | `download_frp` | Modo Download Samsung | Remoção de FRP com firmware CSC/Combination (contrato de segurança PIT) |

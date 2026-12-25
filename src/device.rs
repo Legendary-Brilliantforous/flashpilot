@@ -385,15 +385,16 @@ pub fn detect_capabilities(
                 push_cap(&mut caps, Capability::Backup);
                 push_cap(&mut caps, Capability::DeviceInfo);
                 push_cap(&mut caps, Capability::Reboot);
-            } else if t.pid == 0x685C {
-                // Samsung BROM: no backend flasher — info only.
-                mode = BootMode::SamsungBrom;
-                push_cap(&mut caps, Capability::SamsungBrom);
-                push_cap(&mut caps, Capability::DeviceInfo);
             } else if has_adb {
                 mode = BootMode::AndroidAdb;
                 proto = Protocol::Adb;
-            } else if has_iface(&t.interfaces, 6, 0) || t.interfaces.iter().any(|i| i.class == 6) {
+            } else if t.pid == 0x685C
+                || has_iface(&t.interfaces, 6, 0)
+                || t.interfaces.iter().any(|i| i.class == 6)
+            {
+                // 0x685c is a normal-boot Samsung MTP/mass-storage PID
+                // (Samsung MediaTek BROM/preloader enumerates under the
+                // MediaTek VIDs below — there is no Samsung BootROM here).
                 mode = BootMode::AndroidMtp;
                 push_cap(&mut caps, Capability::DeviceInfo);
             }

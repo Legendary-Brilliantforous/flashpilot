@@ -84,6 +84,42 @@ class MtpError(RuntimeError):
     pass
 
 
+# Stable marker the Rust bridge embeds in OpenSession-refusal errors
+# (src/mtp.rs SESSION_REFUSED_MARKER): Samsung answers 0x2002 GeneralError
+# to MTP OpenSession on FRP / setup screens, where no session may open.
+MTP_SESSION_REFUSED_MARKER = "mtp-session-refused"
+
+# The honest hint shown when the marker is seen (Fix B contract).
+SESSION_REFUSED_HINT = (
+    "MTP session refused — the phone is on a locked/FRP screen. "
+    "Unlock the screen (or reach the home screen) and retry."
+)
+
+
+class MtpSessionRefused(MtpError):
+    """Samsung refused the MTP OpenSession (0x2002) — the phone is on a
+    locked/FRP/setup screen, not the home screen.
+
+    Carries ``reason="mtp-session-refused"`` so callers (flows, GUI pages)
+    can distinguish this from "not in MTP mode" without string matching,
+    plus the numeric response code when it could be parsed.
+    """
+
+    def __init__(self, message="", response_code=None):
+        super().__init__(message or SESSION_REFUSED_HINT)
+        self.reason = "mtp-session-refused"
+        self.response_code = response_code
+
+
+def _refusal_code(message):
+    """Pull the response code out of a bridge refusal message like
+    'mtp-session-refused (OpenSession response 0x2002 GeneralError) ...'."""
+    import re
+
+    m = re.search(r"0x([0-9A-Fa-f]{4})", message or "")
+    return int(m.group(1), 16) if m else None
+
+
 def find_samsung(key=None):
     """Return the first Samsung USB device dict, or None.
 
@@ -408,19 +444,14 @@ def probe_diag_commands(t=None, timeout_ms=3000):
     return answered, lines
 
 
-def mtp_bypass_try_browser_via_adb(t=None):
-    """MTP-side browser/Settings launch without ADB — commercial tools use
-    MTP vendor extension 0x101B or file push + auto-open.
-
-    This is a best-effort Python fallback using `gio`/`mtp-tools` if the
-    bridge does not expose a native MTP SendObject. It tries to push a
-    tiny HTML file that auto-redirects to Settings via intent, then relies
-    on Samsung's MTP auto-index to surface it. Returns log lines.
-    """
+def _gio_mtp_push_fallback(lines):
+    """Legacy best-effort file-push vector using `gio`/`mtp-tools` — the
+    second-choice path behind the native bridge `mtp-browser` command. Pushes
+    a tiny HTML file that auto-redirects to Settings via intent, then relies
+    on Samsung's MTP auto-index to surface it. Appends to `lines`."""
     import os as _os
     import subprocess as _sp
     import tempfile as _tf
-    lines = []
     # Check for gio/mtp tools
     has_gio = _os.system("which gio >/dev/null 2>&1") == 0
     has_mtp = _os.system("which mtp-connect >/dev/null 2>&1") == 0
@@ -463,6 +494,53 @@ def mtp_bypass_try_browser_via_adb(t=None):
     return lines
 
 
+def mtp_bypass_try_browser_via_adb(t=None, timeout_ms=6000):
+    """MTP-side browser/Settings launch without ADB.
+
+    Tries the NATIVE bridge command first (`mtp-browser`: the repo-documented
+    Samsung vendor op 0x101B, then a standard MTP SendObject of a small HTML
+    with a Settings intent redirect — every attempt is logged by the bridge
+    and echoed here). The legacy `gio`/`mtp-tools` file-push fallback runs
+    second, when the native command is unavailable or fails for a non-refusal
+    reason.
+
+    A refusal from the phone (OpenSession 0x2002 — locked/FRP/setup screen)
+    is reported honestly as the unlock-screen hint instead of pretending a
+    push could work. Returns log lines.
+    """
+    lines = []
+    if t is None:
+        try:
+            t = target()
+        except MtpError as e:
+            lines.append(f"  [mtp-bypass] no target: {e}")
+            return lines
+    # 1. Native bridge path (Rust MTP vendor-op browser launch).
+    try:
+        report = mtp_browser_launch(t, timeout_ms=timeout_ms)
+        for log_line in report.get("log", []):
+            lines.append(f"  {log_line}")
+        if report.get("launched"):
+            lines.append(
+                f"  [mtp-bypass] native MTP launch accepted via {report.get('path')} "
+                "— check phone for browser/Settings popup"
+            )
+            return lines
+        lines.append(
+            "  [mtp-bypass] native MTP launch not accepted — trying gio/mtp-tools push fallback"
+        )
+    except MtpSessionRefused as e:
+        lines.append(f"  [mtp-bypass] {e}")
+        return lines
+    except (MtpError, bridge.BridgeError) as e:
+        lines.append(
+            f"  [mtp-bypass] native bridge mtp-browser unavailable ({e}) — "
+            "trying gio/mtp-tools push fallback"
+        )
+    # 2. Legacy gio/mtp-tools file-push fallback.
+    return _gio_mtp_push_fallback(lines)
+
+
 def adb_action(name, timeout=20):
     """Fire an 'MTP action' over ADB once USB debugging is enabled. Returns the
     raw adb shell output (may be empty on success)."""
@@ -489,17 +567,57 @@ def read_serial(t=None):
 
 def read_mtp_info(t=None, timeout_ms=8000):
     """Probe the MTP session: which operations (incl. vendor ops) the phone's
-    MTP stack supports, and whether an MTP session can even be opened. On FRP /
-    setup screens Samsung refuses OpenSession (0x2002) - returns None then.
+    MTP stack supports, and whether an MTP session can even be opened.
 
-    Returns the parsed dict or None if the session is refused / not in MTP mode.
+    Returns the parsed dict, or None when the probe fails for ordinary
+    reasons (not in MTP mode, USB error, timeout). When Samsung REFUSES the
+    OpenSession (0x2002 — locked/FRP/setup screen), raises
+    :class:`MtpSessionRefused` so callers can tell the refusal apart from a
+    plain probe failure and show the unlock-screen hint.
     """
     if t is None:
         t = target()
     try:
         return bridge.mtp_info(t, timeout_ms=timeout_ms)
-    except bridge.BridgeError:
+    except bridge.BridgeError as e:
+        if MTP_SESSION_REFUSED_MARKER in str(e):
+            raise MtpSessionRefused(
+                SESSION_REFUSED_HINT, response_code=_refusal_code(str(e))
+            ) from e
         return None
+
+
+def mtp_browser_launch(t=None, timeout_ms=6000):
+    """Native browser launch over Samsung MTP vendor operations (no ADB, no
+    diag port) — calls the Rust bridge's `mtp-browser` command.
+
+    The bridge tries, in order and fully logged: (1) the repo-documented
+    Samsung vendor op 0x101B, (2) a standard MTP SendObject of a small HTML
+    with a Settings intent redirect. Returns the parsed report dict with
+    `launched` / `path` / `attempts` / `log`.
+
+    Raises :class:`MtpSessionRefused` when the phone refuses OpenSession
+    (locked/FRP screen) and MtpError for other bridge failures.
+    """
+    if t is None:
+        t = target()
+    # Reads are paced by the bridge's timeout_ms; give the subprocess enough
+    # wall clock to cover connect + several read loops.
+    timeout = max(20, timeout_ms // 1000 + 15)
+    try:
+        out = bridge._run(["mtp-browser", t, str(timeout_ms)], timeout=timeout)
+    except bridge.BridgeError as e:
+        if MTP_SESSION_REFUSED_MARKER in str(e):
+            raise MtpSessionRefused(
+                SESSION_REFUSED_HINT, response_code=_refusal_code(str(e))
+            ) from e
+        raise MtpError(f"mtp-browser failed: {e}") from e
+    import json as _json
+
+    try:
+        return _json.loads(out)
+    except ValueError as e:
+        raise MtpError(f"mtp-browser returned unparsable output: {out[:200]!r}") from e
 
 
 def _extract_model(reply):

@@ -169,6 +169,58 @@ def json_path_for(lang):
     return dirs[0] / name
 
 
+_CATALOG_CACHE = {}
+_CATALOG_CACHE_LOCK = threading.Lock()
+
+
+def _catalog_strings(path):
+    """Load (and cache) the ``strings`` table of one catalog file."""
+    try:
+        stat = path.stat()
+        stamp = (stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        return {}
+    key = str(path)
+    with _CATALOG_CACHE_LOCK:
+        cached = _CATALOG_CACHE.get(key)
+        if cached is not None and cached[0] == stamp:
+            return cached[1]
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError, TypeError):
+        return {}
+    rows = data.get("strings") if isinstance(data, dict) else None
+    if not isinstance(rows, dict):
+        rows = {}
+    strings = {
+        k: v
+        for k, v in rows.items()
+        if isinstance(k, str) and isinstance(v, str) and v
+    }
+    with _CATALOG_CACHE_LOCK:
+        _CATALOG_CACHE[key] = (stamp, strings)
+    return strings
+
+
+def translate_for(language, text):
+    """Translate *text* into *language*'s catalog without changing the UI.
+
+    Used when a chat command changes the selected language: the confirmation
+    can already be written in the newly selected language. Missing keys fall
+    back to the English source text.
+    """
+    if not text:
+        return text
+    code = language_code(language) or DEFAULT_LANGUAGE
+    if code == DEFAULT_LANGUAGE:
+        return text
+    path = json_path_for(code)
+    if not path.is_file():
+        return text
+    return _catalog_strings(path).get(text, text)
+
+
 def manifest_path():
     """Path to ``i18n/manifest.json`` next to the catalog directory."""
     return catalog_dir().parent / "manifest.json"

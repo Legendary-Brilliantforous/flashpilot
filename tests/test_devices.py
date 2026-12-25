@@ -174,11 +174,11 @@ class TestBackendActions:
             "actions": [{"id": "samsung_odin_flash", "display_name": "x", "description": "y"}],
         }
 
-        def fake_run(args, timeout=30):
+        def stub_run(args, timeout=30):
             assert args[:2] == ["actions-for", "adb:R9X"]
             return _json.dumps(payload)
 
-        monkeypatch.setattr(_bridge, "_run", fake_run)
+        monkeypatch.setattr(_bridge, "_run", stub_run)
         out = _bridge.actions_for("adb:R9X")
         assert out["actions"][0]["id"] == "samsung_odin_flash"
 
@@ -192,24 +192,24 @@ class TestBackendActions:
         import json as _json
         from python.core import bridge as _bridge
 
-        def fake_run(args, timeout=30):
+        def stub_run(args, timeout=30):
             assert args == ["validate-action", "adb:R9X", "frp_workflow"]
             return _json.dumps({"allowed": True, "key": "adb:R9X"})
 
-        monkeypatch.setattr(_bridge, "_run", fake_run)
+        monkeypatch.setattr(_bridge, "_run", stub_run)
         out = _bridge.validate_action("adb:R9X", "frp_workflow")
         assert out["allowed"] is True
 
     def test_validate_action_rejected_maps_code(self, monkeypatch):
         from python.core import bridge as _bridge
 
-        def fake_run(args, timeout=30):
+        def stub_run(args, timeout=30):
             raise _bridge.BridgeError(
                 "Device state error: Wrong mode: expected capabilities [...] "
                 "actual: device adb:R9X in SamsungDownload with [...]"
             )
 
-        monkeypatch.setattr(_bridge, "_run", fake_run)
+        monkeypatch.setattr(_bridge, "_run", stub_run)
         with pytest.raises(_bridge.BridgeError) as ei:
             _bridge.validate_action("adb:R9X", "qualcomm_edl_flash")
         assert getattr(ei.value, "code", "") == "ACTION_NOT_SUPPORTED"
@@ -217,10 +217,10 @@ class TestBackendActions:
     def test_validate_action_device_gone_keeps_identity_code(self, monkeypatch):
         from python.core import bridge as _bridge
 
-        def fake_run(args, timeout=30):
+        def stub_run(args, timeout=30):
             raise _bridge.USBError("USB error: Device not found [device adb:R9X]")
 
-        monkeypatch.setattr(_bridge, "_run", fake_run)
+        monkeypatch.setattr(_bridge, "_run", stub_run)
         with pytest.raises(_bridge.BridgeError) as ei:
             _bridge.validate_action("adb:R9X", "frp_workflow")
         # Gone-device stays a USB/identity error, NOT action-not-supported.
@@ -484,11 +484,11 @@ class TestZeroTouchPresence:
 
         seen = {}
 
-        def fake_run(args, timeout=15):
+        def stub_run(args, timeout=15):
             seen["args"] = args
             return '["AAA\\tdevice product:x", "BBB\\tunknown transport:usb"]'
 
-        monkeypatch.setattr(_bridge, "_run", fake_run)
+        monkeypatch.setattr(_bridge, "_run", stub_run)
         rows = _bridge.adb_presence()
         assert seen["args"] == ["adb-devices", "--no-probe"]
         assert rows[0].startswith("AAA\tdevice")
@@ -514,12 +514,12 @@ class TestZeroTouchPresence:
 
         props = {"getprop ro.serialno": "R9XTEST1", "getprop ro.product.model": "M1"}
 
-        def fake_shell(cmd, timeout=6, serial=None, rescue=True):
+        def stub_shell(cmd, timeout=6, serial=None, rescue=True):
             calls["shell"] += 1
             assert serial == "R9XTEST1", f"unpinned getprop: {cmd}"
             return props.get(cmd, "")
 
-        monkeypatch.setattr(_b2, "adb_shell", fake_shell)
+        monkeypatch.setattr(_b2, "adb_shell", stub_shell)
         monkeypatch.setattr(_di, "_mtp_serial_and_build", lambda: ("", ""))
         monkeypatch.setattr(_di, "_usb_target_serial", lambda: "")
 
@@ -566,11 +566,11 @@ class TestVerifyTarget:
 
         seen = {}
 
-        def fake_run(args, timeout=15):
+        def stub_run(args, timeout=15):
             seen["args"] = args
             return "AAAA1111"
 
-        monkeypatch.setattr(_bridge, "_run", fake_run)
+        monkeypatch.setattr(_bridge, "_run", stub_run)
         cur = _bridge.verify_target("04e8:685d@2:50", "AAAA1111")
         assert seen["args"] == ["verify-target", "04e8:685d@2:50", "AAAA1111"]
         assert cur == "AAAA1111"
@@ -578,14 +578,14 @@ class TestVerifyTarget:
     def test_identity_changed_raises_with_code(self, monkeypatch):
         from python.core import bridge as _bridge
 
-        def fake_run(args, timeout=15):
+        def stub_run(args, timeout=15):
             raise _bridge.BridgeError(
                 "Device state error: Device identity changed at the stored "
                 "transport ... is now serial 'BBBB2222'",
                 code="DEVICE_IDENTITY_CHANGED",
             )
 
-        monkeypatch.setattr(_bridge, "_run", fake_run)
+        monkeypatch.setattr(_bridge, "_run", stub_run)
         try:
             _bridge.verify_target("04e8:685d@2:50", "AAAA1111")
         except _bridge.BridgeError as e:
@@ -596,10 +596,10 @@ class TestVerifyTarget:
     def test_absent_keeps_usb_code(self, monkeypatch):
         from python.core import bridge as _bridge
 
-        def fake_run(args, timeout=15):
+        def stub_run(args, timeout=15):
             raise _bridge.USBError("USB error: Device not found")
 
-        monkeypatch.setattr(_bridge, "_run", fake_run)
+        monkeypatch.setattr(_bridge, "_run", stub_run)
         try:
             _bridge.verify_target("04e8:685d@2:50", "AAAA1111")
         except _bridge.BridgeError as e:
