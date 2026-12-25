@@ -102,6 +102,22 @@ def _isolated_qsettings():
         )
 
 
+@pytest.fixture(autouse=True)
+def _isolate_flow_registry_cache():
+    """Reset core's process-wide Rust flow-registry cache around every test.
+
+    Tests that stub ``bridge.flow_list`` (AI page/commands) can otherwise
+    populate ``core._registry`` with their tiny fixture registry; because the
+    cache is process-wide, later GUI tests then render only those flows and
+    silently lose safety-gated buttons from the flow browser / routing tests.
+    """
+    from python.core import core
+
+    core._registry = None
+    yield
+    core._registry = None
+
+
 # --- shared window harness -------------------------------------------------
 #
 # Three modules build the real ``FlashPilotWindow`` headless. ``DeviceMonitor``'s

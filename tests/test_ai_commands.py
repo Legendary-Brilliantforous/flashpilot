@@ -64,6 +64,7 @@ def test_selected_language_and_housekeeping_commands_in_both_paths(
     test_window, ready_advisor, monkeypatch
 ):
     from python.core.ai import assistant as ai_assistant
+    from python.gui import qt_app  # noqa: F401 - import before stubbing i18n
     from python.gui.pages import ai as mod
 
     state = {"language": "ar"}
