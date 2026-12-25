@@ -284,18 +284,34 @@ How the app handles exploit-based strategies (framework for future CVEs):
 TestDPC-style flows depend on Google's sample app from the Play Store.
 FlashPilot ships its own minimal device-owner app instead:
 
-- Source: `android/FlashPilotDPC/` (`org.flashpilot.dpc`, minSdk 24,
-  targetSdk 28 to match the G6 era). No support libs, no resources beyond
-  the admin XML — builds with SDK cmdline tools only
+- Source: `android/FlashPilotDPC/` (`org.flashpilot.dpc`, minSdk 26,
+  targetSdk 28 to match the G6 era). No support libs and no resources
+  beyond the admin XML; the in-app QR scanner uses the vendored ZXing core
+  3.5.3 jar (`android/FlashPilotDPC/libs/`, Apache-2.0 provenance in
+  `libs/README.md`). Builds with SDK cmdline tools only
   (`android/FlashPilotDPC/build.sh`: aapt2 -> javac -> d8 ->
   zipalign -> apksigner).
+- No email gate: the app no longer asks for a technician email.
+  Enrollment/device-owner is the authorization; it auto-runs
+  `completeSetup()` when owner and offers Complete setup otherwise.
+- In-app QR scanner: `QrScanActivity` (with CAMERA permission) decodes QR
+  previews via ZXing; `QrPayload` parses/validates the Android
+  provisioning payload (component, APK URL/package, checksum, extras,
+  skip flags) and shows guidance. Enrollment itself still happens by
+  scanning the provisioning QR in the Android setup wizard — the app
+  scanner is for validation/guidance and does not bypass Android's
+  provisioning rules.
 - `FpAdminReceiver.completeSetup()` (idempotent) is the "easy login":
   `USER_SETUP_COMPLETE=1` (Secure), `DEVICE_PROVISIONED=1` (Global),
-  `ADB_ENABLED=1` (Global), hides `com.google.android.setupwizard` +
+  `ADB_ENABLED=1` (Global) — ADB is enabled automatically the moment the DPC
+  is enrolled — hides `com.google.android.setupwizard` +
   `com.motorola.setupwizard` via `setApplicationHidden`, and calls
   `setUserSetupComplete()`. Runs automatically on
   `ACTION_PROFILE_PROVISIONING_COMPLETE` and manually from the
-  MainActivity button.
+  MainActivity button. MainActivity also has a confirmed
+  "Remove management enrollment" button (`clearDeviceOwnerApp`) so an
+  enrolled phone can drop the device owner without ADB; it never wipes
+  user data.
 - Flow `frp_easy_login` (Rust): resolves the APK (`--file` / FRP_DPC_APK
   env / default `mdm_qr/serve/flashpilot-dpc.apk`, honest error with build
   instructions when absent), computes the v1 signing-cert checksum
@@ -407,13 +423,16 @@ FRP_DPC_CHOICE env, one registry row each):
    Performs the easy login itself on enrollment. minSdk 26, targetSdk 28
    (Android 8 through 14): version-guarded calls (suspend with hidden
    fallback, DPM + direct ADB writes, `setUserSetupComplete` only on 28+,
-   `android:exported` set for 31+). Email-gated activity: the access email
-   is baked at build time (`FP_ACCESS_EMAIL`, default `flashpilot@local`
-   -> generated `AccessConfig.java`); the QR carries it in
-   `PROVISIONING_ADMIN_EXTRAS_BUNDLE.fp_email` so the app pre-fills it,
-   and entering it unlocks provisioning. Device-owner auto-run skips the
-   gate (enrollment itself is the authorization).
-2. **testdpc** — `com.afwserv.testdpc/.DeviceAdminReceiver`, local
+   `android:exported` set for 31+). No email gate: the app no longer asks
+   for a technician email; enrollment/device-owner is the authorization
+   (auto-runs `completeSetup` when owner, offers Complete setup otherwise).
+   In-app QR scanner: CAMERA permission; `QrScanActivity` decodes QR
+   previews with ZXing; `QrPayload` parses/validates the provisioning
+   payload (component, APK URL/package, checksum, extras, skip flags) and
+   shows guidance. Enrollment itself still occurs by scanning the
+   provisioning QR in the Android setup wizard; the app scanner is for
+   validation/guidance and does not bypass Android's provisioning rules.
+2. **testdpc** — `com.afwsamples.testdpc/.DeviceAdminReceiver`, local
    `mdm_qr/serve/testdpc.apk` preferred (LAN URL + v1 cert checksum),
    Play Store URL fallback when the file is absent.
 3. **adp** — `com.google.android.apps.work.oobconfig/.DevAdminReceiver`
@@ -423,4 +442,5 @@ FRP_DPC_CHOICE env, one registry row each):
 "Set it online on the PC": the flow serves a local APK dir on :8000
 (best-effort, reuses a live server) and polls until the port answers
 before printing the phone steps, so the download URL is verified live.
-Extras merge via FRP_DPC_EXTRAS_JSON (generic, backward-compatible).
+Extras merge via FRP_DPC_EXTRAS_JSON (generic optional overrides, no
+email default).

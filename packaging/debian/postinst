@@ -1,7 +1,8 @@
 #!/bin/sh
 set -e
 
-# Apply the Samsung USB udev rules immediately so phones need no sudo.
+# Apply the bundled USB udev rules (Samsung, MediaTek, Qualcomm, SPD, Rockchip)
+# immediately so devices need no sudo.
 if command -v udevadm >/dev/null 2>&1; then
     udevadm control --reload-rules 2>/dev/null || true
     udevadm trigger 2>/dev/null || true

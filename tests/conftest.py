@@ -28,6 +28,12 @@ os.environ["XDG_CONFIG_HOME"] = _TEST_CONFIG_HOME
 _TEST_DATA_HOME = tempfile.mkdtemp(prefix="flashpilot-test-data-")
 os.environ["XDG_DATA_HOME"] = _TEST_DATA_HOME
 
+# The redirected QSettings make every test session look like a fresh install,
+# so the first-run "What's New" overlay would pop in the middle of window
+# tests (and leak into the golden inventory capture). Tests that exercise the
+# dialog clear this guard themselves (monkeypatch.delenv).
+os.environ.setdefault("FLASHPILOT_SUPPRESS_WHATS_NEW", "1")
+
 
 def _cleanup_test_config_home():
     shutil.rmtree(_TEST_CONFIG_HOME, ignore_errors=True)
@@ -94,6 +100,22 @@ def _isolated_qsettings():
             "~/.config/FlashPilot/FlashingTool.conf). Fix the XDG_CONFIG_HOME "
             "redirect in tests/conftest.py before running these tests."
         )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_flow_registry_cache():
+    """Reset core's process-wide Rust flow-registry cache around every test.
+
+    Tests that stub ``bridge.flow_list`` (AI page/commands) can otherwise
+    populate ``core._registry`` with their tiny fixture registry; because the
+    cache is process-wide, later GUI tests then render only those flows and
+    silently lose safety-gated buttons from the flow browser / routing tests.
+    """
+    from python.core import core
+
+    core._registry = None
+    yield
+    core._registry = None
 
 
 # --- shared window harness -------------------------------------------------

@@ -202,6 +202,24 @@ def test_samsung_rule_keeps_mm_device_ignore():
     assert 'ATTR{idVendor}=="04e8"' in text
 
 
+def test_deb_packaging_installs_every_bundled_udev_rule():
+    """A new root/60-*.rules file must also be installed into the .deb.
+
+    The qcom rule was added for EDL/diag but packaging/build-deb.sh kept its
+    hardcoded four-rule list, so installed packages missed it until the user
+    ran root/setup-usb.sh manually.
+    """
+    script = (ROOT_DIR.parent / "packaging" / "build-deb.sh").read_text()
+    bundled = sorted(p.name for p in ROOT_DIR.glob("60-*.rules"))
+    assert bundled, "no root/60-*.rules files found"
+    missing = [
+        name for name in bundled
+        if f'install -m 0644 root/{name} "$STAGE/usr/lib/udev/rules.d/{name}"'
+        not in script
+    ]
+    assert not missing, f"build-deb.sh does not install: {missing}"
+
+
 def test_setup_usb_script_installs_all_rules_and_masks_mm_only_opt_in():
     script = (ROOT_DIR / "setup-usb.sh").read_text()
     # The glob installs every bundled rule, including the new qcom one.

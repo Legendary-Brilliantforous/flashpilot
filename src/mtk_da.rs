@@ -5175,6 +5175,21 @@ pub fn mtk_emergency_mode(target: &str, da_path: &str) -> Result<String> {
 /// through; `auto` is accepted only when exactly one MediaTek device is on the
 /// bus (never guess between several).
 fn resolve_single_mtk_target(target: &str) -> Result<String> {
+    let t = target.trim();
+    if !t.is_empty() && t != "auto" {
+        // Explicit target: shape-validate first so a malformed target is
+        // rejected without touching USB (the CI runner has none).
+        let parts: Vec<&str> = t.split(':').collect();
+        if parts.len() != 2
+            || parts[0].parse::<u8>().is_err()
+            || parts[1].parse::<u8>().is_err()
+        {
+            return Err(crate::error::BridgeError::InvalidArgument(
+                "target must be 'bus:address'".into(),
+            ));
+        }
+        return Ok(t.to_string());
+    }
     let devices = usb::collect_devices(None)?;
     let ports: Vec<(u8, u8)> = devices
         .iter()

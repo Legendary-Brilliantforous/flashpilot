@@ -10070,11 +10070,36 @@ class FlashPilotWindow(
         )
 
     def _maybe_show_new_version_window(self):
-        """On startup, show the changelog window if an update installed since the last run."""
+        """On startup, show the changelog window once per new version.
+
+        Two triggers share this one-shot window: an in-app update that
+        installed since the last run (``pending_new_version``), and the first
+        launch of a version this profile has not seen yet — which covers the
+        very first run after downloading the .deb, where no auto-update ran.
+        """
+        import os as _os
+        from python.core import APP_VERSION
+
         version = self.settings.value("pending_new_version", "", type=str)
-        if not version:
+        if version:
+            self.settings.remove("pending_new_version")
+        else:
+            seen = self.settings.value("whats_new_seen_version", "", type=str)
+            if seen == APP_VERSION:
+                return
+            version = APP_VERSION
+        # Tests redirect QSettings to a throwaway dir, so every session would
+        # look like a first run; the overlay would then leak into golden
+        # inventory captures. The flag is still consumed above so the state
+        # stays consistent; only the show is skipped. Tests that exercise the
+        # real show path clear the guard themselves (monkeypatch.delenv).
+        if _os.environ.get("FLASHPILOT_SUPPRESS_WHATS_NEW"):
             return
-        self.settings.remove("pending_new_version")
+        # Stamp the *installed* version, never the pending tag: this marker
+        # only feeds the first-run check above, so a stale pending tag (e.g.
+        # from an aborted install) can never re-show the dialog on every
+        # later launch. Stamp before showing: a crash mid-show must not loop.
+        self.settings.setValue("whats_new_seen_version", APP_VERSION)
         if getattr(self, "_new_version_window_open", False):
             return
         self._new_version_window_open = True
@@ -11528,11 +11553,6 @@ class FlashPilotWindow(
                     pass
             elif play_url:
                 env["FRP_DPC_APK_URL"] = play_url
-            if choice == "ours":
-                mail = _os.environ.get("FP_ACCESS_EMAIL", "flashpilot@local")
-                env["FRP_DPC_EXTRAS_JSON"] = (
-                    '{"android.app.extra.PROVISIONING_ADMIN_EXTRAS_BUNDLE":'
-                    f'{{"fp_email":"{mail}"}}}}')
             out = _bridge._run(["flow-run", "mdm_qr"], timeout=60, env=env)
             if have_apk:
                 self._serve_qr_dir("mdm_qr/serve")
@@ -11629,20 +11649,32 @@ class FlashPilotWindow(
             return "127.0.0.1"
 
     def _apk_cert_hash(self, apk):
-        """SHA-256 (base64url) of the APK's v1 signing cert — the same
-        chain build.sh and the Rust flow use (openssl needs -out for DER)."""
-        import base64, hashlib, subprocess, tempfile, os as _os
+        """SHA-256 (base64url) of the APK's v1 signing cert DER.
+
+        Matches the Rust flow (`dpc_cert_checksum_b64url`) and
+        PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM: the checksum is over the
+        certificate DER itself. `openssl pkcs7 -print_certs` renders text/PEM,
+        never DER, so the PEM block is extracted and decoded here — hashing
+        openssl's text output silently produced a checksum the setup wizard
+        rejects.
+        """
+        import base64, hashlib, re, subprocess
         rsa = subprocess.run(["unzip", "-p", apk, "META-INF/*.RSA"],
                              capture_output=True).stdout
         if not rsa:
             return ""
-        tmp = tempfile.NamedTemporaryFile(suffix=".der", delete=False)
-        tmp.close()
-        subprocess.run(["openssl", "pkcs7", "-inform", "DER", "-in", "/dev/stdin",
-                        "-print_certs", "-outform", "DER", "-out", tmp.name],
-                       input=rsa, capture_output=True)
-        cert = open(tmp.name, "rb").read()
-        _os.unlink(tmp.name)
+        p = subprocess.run(["openssl", "pkcs7", "-inform", "DER",
+                            "-print_certs", "-outform", "PEM"],
+                           input=rsa, capture_output=True)
+        m = re.search(
+            b"-----BEGIN CERTIFICATE-----\\n(.*?)\\n-----END CERTIFICATE-----",
+            p.stdout, re.DOTALL)
+        if not m:
+            return ""
+        try:
+            cert = base64.b64decode(b"".join(m.group(1).split()))
+        except Exception:
+            return ""
         if not cert:
             return ""
         h = hashlib.sha256(cert).digest()

@@ -178,7 +178,7 @@ def test_screen_lock_without_adb_erases_from_pac(board):
     assert rec.flows == [], "no ADB -> no locksettings flow"
     assert len(rec.runs) == 1
     argv, kw = rec.runs[0]
-    assert argv == ["spd-flash-pac", "auto", PAC, "--mode", "erase"]
+    assert argv == ["spd-flash-pac", "auto", PAC, "--mode", "erase", "--i-understand"]
     assert kw["device_key"] == KEY, "must target the selected device"
     assert rec.confirms and rec.confirms[0][0] == f"{LABEL} · Remove Screen Lock"
     assert "WIPE USER DATA" in rec.confirms[0][1]
@@ -227,7 +227,7 @@ def test_frp_with_pac_argv_and_warning(board):
     assert rec.flows == [], "no ADB -> no adb_frp flow"
     assert len(rec.runs) == 1
     argv, kw = rec.runs[0]
-    assert argv == ["spd-flash-pac", "auto", PAC, "--mode", "frp"]
+    assert argv == ["spd-flash-pac", "auto", PAC, "--mode", "frp", "--i-understand"]
     assert kw["device_key"] == KEY, "must target the selected device"
     assert rec.confirms and rec.confirms[0][0] == f"{LABEL} · Remove FRP"
     assert "WIPE USER DATA" in rec.confirms[0][1]
@@ -248,7 +248,7 @@ def test_frp_with_configured_fdl_keeps_spd_frp(board):
     argv, _kw = rec.runs[0]
     assert argv[0] == "spd-frp"
     assert argv[1] == TGT, "existing path keeps the resolved target"
-    assert argv[2:] == [FDL1, "0x40004000", FDL2, "0x14000000"]
+    assert argv[2:] == [FDL1, "0x40004000", FDL2, "0x14000000", "--i-understand"]
     assert rec.sections == ["spd"], "the FDL path is a workbench path"
 
 
