@@ -33,6 +33,18 @@ EXPERIMENTAL_FEATURES: Dict[str, Tuple[str, str, bool]] = {
         "subsequent bypass is EXPERIMENTAL and irreversible.\n\n"
         "Educational purpose only. Continue?",
     ),
+    "knox_server_bypass": (
+        "Knox Server Bypass (EXPERIMENTAL)",
+        "Fetches bypass commands from a THIRD-PARTY Moto-M-compatible Knox "
+        "server (your own FLASHPILOT_KNOX_* credentials — nothing is bundled) "
+        "and runs whatever that server returns over ADB. FlashPilot does not "
+        "review the command list — the server decides what executes on the "
+        "device. This may PERMANENTLY TRIP the Knox eFuse (0x1) and void "
+        "warranty; the trip is IRREVERSIBLE.\n\n"
+        "Inspect the command list first with a dry run (no device needed). "
+        "Educational purpose only. You certify you OWN this device and accept "
+        "all brick/warranty/legal risk. Continue?",
+    ),
     "apple_icloud_remove": (
         "Apple iCloud Remove (EXPERIMENTAL)",
         "Removes Apple Activation Lock / iCloud account via DFU/ramdisk. "
@@ -265,6 +277,7 @@ FLOW_FEATURE_IDS: Dict[str, str] = {
     "apple_icloud_add": "apple_icloud_add",
     "knox_check": "knox_warranty",
     "knox_bypass": "knox_bypass",
+    "knox_server_bypass": "knox_server_bypass",
     "qcn_backup": "qcn_backup",
     "qcn_imei_repair": "qcn_imei_repair",
     "emmc_health": "emmc_ufs_raw",

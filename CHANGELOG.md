@@ -38,6 +38,23 @@
   Only metadata for stripped packages is dropped now, with a build-time
   assertion that the `keyring.backends` entry points survive.
 
+### Knox server + MDM server detection (new)
+- **`mdm_server_detect` (read-only)**: over authorized ADB, reads device
+  owners/admins, scans for the known Samsung Knox / KME and Google Android
+  Enterprise packages, reads the Knox Guard/RMM properties, and prints a
+  verdict naming the detected server family (Knox / KME, Android Enterprise,
+  both, or none). Never writes to the device.
+- **`knox_server_bypass` (EXPERIMENTAL)**: fetches per-part command lists
+  from a third-party Moto-M-compatible Knox server (default
+  `https://studiomaiky.com`, endpoints `get-kg|mdm|eula-lock-commands` with
+  `HWID`/`TIMESTAMP`/`VERSION-HASH` headers and an optional bearer token) and
+  runs them over authorized ADB after the typed-phrase `I UNDERSTAND` +
+  ownership confirm. FlashPilot does not review the server's command list;
+  `--dry-run` fetches and prints it without touching ADB and without needing
+  a device. Configured via `FLASHPILOT_KNOX_*` env vars
+  (`operations/mdm/server_flows.md`); no credentials are bundled. The local
+  static `knox_bypass` flow is unchanged.
+
 ### Firmware Hub — Samsung FUS engine + multi-brand providers (new)
 - **Firmware Hub** replaces the old FUS wording across the app
   (`python/core/fus.py` → `firmware_hub.py`, `python/gui/pages/fus.py` →

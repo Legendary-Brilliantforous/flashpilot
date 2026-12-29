@@ -318,9 +318,11 @@ _flow_objs["mdm_unlock_comprehensive"] = _RustFlow("mdm_unlock_comprehensive", "
 _flow_objs["mdm_unlock_recovery"] = _RustFlow("mdm_unlock_recovery", "mdm / device-owner unlock - recovery (no wipe)")
 _flow_objs["mdm_unlock_recovery_wipe"] = _RustFlow("mdm_unlock_recovery_wipe", "mdm / device-owner unlock - recovery (with user-data wipe)")
 _flow_objs["mdm_qr"] = _RustFlow("mdm_qr", "mdm qr code generator (Android Enterprise)")
+_flow_objs["mdm_server_detect"] = _RustFlow("mdm_server_detect", "MDM server detect (read-only)")
 _flow_objs["knox_check"] = _RustFlow("knox_check", "Knox warranty check (EXPERIMENTAL)")
 _flow_objs["kg_remove"] = _RustFlow("kg_remove", "KG remove (patch vbmeta)")
 _flow_objs["knox_bypass"] = _RustFlow("knox_bypass", "Knox bypass (EXPERIMENTAL — irreversible)")
+_flow_objs["knox_server_bypass"] = _RustFlow("knox_server_bypass", "Knox bypass (server)")
 _flow_objs["qcn_backup"] = _RustFlow("qcn_backup", "QCN backup (EXPERIMENTAL)")
 _flow_objs["qcn_nv_browser"] = _RustFlow("qcn_nv_browser", "QCN NV browser (backup inspector)")
 _flow_objs["qcn_efs_explorer"] = _RustFlow("qcn_efs_explorer", "QCN EFS explorer (backup inspector)")
@@ -412,13 +414,13 @@ JOBS = {
         "MTK BROM": ["carrier_lock_mtk", "carrier_lock_mtk"],
     },
     "Remove MDM": {
-        "ADB": ["mdm_diagnostics", "mdm_unlock", "mdm_unlock_comprehensive"],
+        "ADB": ["mdm_diagnostics", "mdm_server_detect", "mdm_unlock", "mdm_unlock_comprehensive"],
         "MTP": ["enable_adb", "test_mode"],
         "FASTBOOT": ["fastboot_wipe", "fastboot_frp"],
         "Download mode": ["mdm_unlock_recovery", "mdm_unlock_recovery_wipe"],
     },
     "Knox / Warranty": {
-        "ADB": ["knox_check", "kg_remove", "knox_check", "knox_bypass", "kg_remove"],
+        "ADB": ["knox_check", "kg_remove", "knox_server_bypass", "knox_check", "knox_bypass", "kg_remove"],
         "Download mode": ["knox_check", "knox_bypass"],
     },
     "QCN / Modem": {

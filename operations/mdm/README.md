@@ -1,8 +1,9 @@
 # mdm/ — Mobile Device Management + KnoxGuard
 MDM unlock, KG/RMM, Knox warranty.
 
-Sources: Rust flows (`src/flows.rs` registry, `flow-run` CLI): `mdm_qr`, `mdm_diagnostics`, `mdm_unlock*`, `knox_check` / `knox_bypass`
+Sources: Rust flows (`src/flows.rs` registry, `flow-run` CLI): `mdm_qr`, `mdm_diagnostics`, `mdm_server_detect`, `mdm_unlock*`, `knox_check` / `knox_bypass` / `knox_server_bypass`
 Rust: AT+KSTRINGB / KGLOCK paths in src/at.rs
+Server flows: `server_flows.md` — read-only MDM server detection and the EXPERIMENTAL Moto-M-compatible Knox server bypass (config env vars, typed-phrase confirm, dry-run).
 QR generator output: `mdm_qr/` (repo root)
 (Retired: `python/core/knox.py`; `python/core/flows/mdm.py` was planned but never shipped — the MDM logic lives in the Rust flows.)
 

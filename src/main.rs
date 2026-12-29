@@ -35,6 +35,7 @@ mod qualcomm;
 mod sam_download;
 mod sam_errors;
 mod sam_setup;
+mod server_flows;
 mod sparse;
 mod spd;
 mod usb;
