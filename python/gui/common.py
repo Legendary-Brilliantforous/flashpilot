@@ -191,6 +191,7 @@ def _risk_banner(text):
 _EXPERIMENTAL_FLOW_MAP = {
     "knox_check": "knox_warranty",
     "knox_bypass": "knox_bypass",
+    "knox_server_bypass": "knox_server_bypass",
     "qcn_backup": "qcn_backup",
     "qcn_restore": "qcn_imei_repair",
     "qcn_imei_repair": "qcn_imei_repair",

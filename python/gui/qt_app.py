@@ -247,10 +247,12 @@ def _glass_blur(widget, radius=18):
 
 
 # Keys that require the stronger "type to confirm" gate in addition to the
-# every-run checkbox. Only the highest-risk operations (IMEI change) use it.
+# every-run checkbox. Only the highest-risk operations (IMEI change, the
+# server-commanded Knox bypass — it executes server-supplied commands) use it.
 _EXPERIMENTAL_TYPE_CONFIRM = {
     "imei_change_mtk": "I UNDERSTAND",
     "imei_change_spd": "I UNDERSTAND",
+    "knox_server_bypass": "I UNDERSTAND",
 }
 
 
