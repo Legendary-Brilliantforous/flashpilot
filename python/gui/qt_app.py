@@ -126,6 +126,8 @@ from .widgets import (  # noqa: F401
     parse_ansi,
 )
 from . import devices as device_pages
+from .mtk_payloads import payload_catalog as _mtk_payload_catalog
+from .mtk_payloads import payload_combo_label as _mtk_payload_label
 from .nav import NavRail
 from .pages import (  # noqa: F401
     AiPageMixin,
@@ -247,10 +249,12 @@ def _glass_blur(widget, radius=18):
 
 
 # Keys that require the stronger "type to confirm" gate in addition to the
-# every-run checkbox. Only the highest-risk operations (IMEI change) use it.
+# every-run checkbox. Only the highest-risk operations (IMEI change, the
+# server-commanded Knox bypass — it executes server-supplied commands) use it.
 _EXPERIMENTAL_TYPE_CONFIRM = {
     "imei_change_mtk": "I UNDERSTAND",
     "imei_change_spd": "I UNDERSTAND",
+    "knox_server_bypass": "I UNDERSTAND",
 }
 
 
@@ -6475,6 +6479,253 @@ class FlashPilotWindow(
             except Exception as e:  # noqa: BLE001
                 self._ui.ui.emit(lambda err=e: self.mtk_status.setText(
                     f"Scan error: {err}"))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _mtk_brom_wait(self):
+        """Wait for a BROM (VCOM) device — poll-only, never forced.
+
+        Polls `mtk-detect` until a device whose boot stage is `brom`
+        (MediaTek VID 0e8d, BROM PIDs) appears or the 180s budget expires.
+        This NEVER calls crash-to-BROM and NEVER runs a payload: it only
+        watches the bus. Samsung MTK phones enumerate as 0e8d:0003 (BROM) /
+        0e8d:2000 (preloader) — never under the Samsung VID 04e8 — which the
+        status and console spell out on both success and timeout.
+        """
+        self.mtk_status.setText(
+            self.tr("Waiting for a BROM (VCOM) device — plug the phone with "
+                    "Vol- held, up to 3 min ..."))
+        self.mtk_brom_wait_btn.setEnabled(False)
+
+        def work():
+            deadline = _time.monotonic() + 180.0
+            found = None
+            while _time.monotonic() < deadline:
+                try:
+                    devs = bridge.detect_mtk()
+                except bridge.BridgeError:
+                    devs = []
+                except Exception:  # noqa: BLE001 — poll must survive anything
+                    devs = []
+                for d in devs or []:
+                    if not isinstance(d, dict):
+                        continue
+                    if mtk.pid_stage(d.get("pid")) == "brom":
+                        found = d
+                        break
+                if found is not None:
+                    break
+                _time.sleep(2.0)
+
+            def report():
+                self.mtk_brom_wait_btn.setEnabled(True)
+                if found is None:
+                    self.mtk_status.setText(
+                        self.tr("No BROM device detected — MediaTek devices "
+                                "enumerate as 0e8d:0003 (BROM) / 0e8d:2000 "
+                                "(preloader), not under the Samsung VID 04e8."))
+                    return
+                pid = found.get("pid") or 0
+                stage = mtk.pid_stage(pid)
+                name, _note = mtk.stage_label(stage)
+                chip = found.get("chip") or {}
+                chip_txt = chip.get("chip_name") or (
+                    f"0x{chip.get('hw_code'):04X}" if chip.get("hw_code") else "")
+                status = (f"BROM detected: 0e8d:{pid:04x} — {name} — "
+                          f"bus {found.get('bus')} addr {found.get('address')}")
+                if chip_txt:
+                    status += f" — {chip_txt}"
+                status += self.tr(
+                    "  (Samsung MTK phones enumerate as 0e8d:0003 BROM / "
+                    "0e8d:2000 preloader — not 04e8:685c)")
+                self.mtk_status.setText(status)
+            self._ui.ui.emit(report)
+            if found is None:
+                self._ui.line.emit(
+                    "[info] mtk-brom-wait: no BROM device appeared within 180s")
+                return
+            pid = found.get("pid") or 0
+            chip = found.get("chip") or {}
+            chip_txt = chip.get("chip_name") or (
+                f"0x{chip.get('hw_code'):04X}" if chip.get("hw_code") else "unknown")
+            self._ui.line.emit(
+                f"[ok] BROM device detected: 0e8d:{pid:04x} "
+                f"bus={found.get('bus')} addr={found.get('address')} "
+                f"chip={chip_txt}")
+
+        threading.Thread(target=work, daemon=True).start()
+
+    # ------------------- MTK payload set (BROM / VCOM) --------------------
+    def _mtk_payload_populate(self):
+        """Fill the payload picker from the bundled per-SoC inventory.
+
+        Defensive: a missing bridge or an old binary leaves the combo with
+        just the custom-file entry instead of breaking page construction.
+        """
+        combo = getattr(self, "mtk_payload_combo", None)
+        if combo is None:
+            return
+        try:
+            rows = _mtk_payload_catalog()
+        except Exception:  # noqa: BLE001 — page build must never raise here
+            rows = []
+        combo.blockSignals(True)
+        combo.clear()
+        for row in rows:
+            combo.addItem(_mtk_payload_label(row), row)
+        combo.addItem(self.tr("Custom payload file…"), None)
+        combo.blockSignals(False)
+        self._mtk_payload_selected(combo.currentIndex())
+
+    def _mtk_payload_selected(self, index):
+        """Selection changed: resolve the file + compatibility listing."""
+        combo = self.mtk_payload_combo
+        row = combo.itemData(index) if index >= 0 else None
+        if row:
+            path = str(row.get("path") or "")
+            self.mtk_payload_path.setText(path)
+            models = row.get("models") or []
+            if models:
+                shown = ", ".join(models[:12])
+                if len(models) > 12:
+                    shown += self.tr(" … +{n} more").format(n=len(models) - 12)
+                self.mtk_payload_models.setText(
+                    self.tr("Compatible models ({chip}): {models}")
+                    .format(chip=row.get("chip_label") or row.get("chip") or "?",
+                            models=shown))
+            else:
+                self.mtk_payload_models.setText(
+                    self.tr("No known device models use this payload's chip "
+                            "in the FlashPilot catalogue — verify manually "
+                            "before sending."))
+            if not path:
+                self.mtk_payload_models.setText(
+                    self.mtk_payload_models.text() +
+                    " " + self.tr("(payload file not found on this install)"))
+        else:
+            self.mtk_payload_path.setText("")
+            self.mtk_payload_models.setText(
+                self.tr("Custom payload — compatibility unknown; verify "
+                        "before sending."))
+
+    def _mtk_payload_pick_custom(self):
+        """Pick a user-supplied payload file; switch the combo to Custom."""
+        path, _ = QFileDialog.getOpenFileName(
+            self, self.tr("Select payload"), os.path.expanduser("~/Downloads"),
+            "Payload (*.bin);;All files (*)")
+        if not path:
+            return
+        combo = self.mtk_payload_combo
+        custom_idx = combo.count() - 1
+        if combo.itemData(custom_idx) is None:
+            combo.setCurrentIndex(custom_idx)
+        self.mtk_payload_path.setText(path)
+
+    def _mtk_payload_send(self):
+        """Send the selected payload over BROM — behind a confirm overlay.
+
+        Requires a payload path and an authorized BROM-stage device
+        (`mtk.pid_stage(pid) == "brom"`). With no BROM device it toasts and
+        does nothing — it never crashes the phone into BROM itself.
+        """
+        path = self.mtk_payload_path.text().strip()
+        if not path:
+            self.show_toast(self.tr("No payload selected"),
+                            self.tr("Pick a bundled payload or a custom "
+                                    "payload file first."), "warning")
+            return
+        combo = self.mtk_payload_combo
+        row = combo.itemData(combo.currentIndex())
+        row_path = str((row or {}).get("path") or "")
+        # Treat any path that is not the selected bundled row as a custom
+        # payload: the user may have replaced the resolved bundled path via
+        # Browse. That payload's chip is unknown even if a bundled row is
+        # still selected in the combo.
+        is_custom = (row is None
+                     or not row_path
+                     or os.path.abspath(path) != os.path.abspath(row_path))
+        payload_hwcode = None if is_custom else (row or {}).get("hwcode")
+        payload_chip = ("" if is_custom
+                        else (row or {}).get("chip_label")
+                        or (row or {}).get("chip") or "")
+        self._ui.line.emit(
+            "[step] " + self.tr("MTK payload: looking for a BROM (VCOM) device ..."))
+        self.mtk_status.setText(self.tr("Looking for a BROM (VCOM) device ..."))
+
+        def work():
+            # Short bounded poll: a phone mid power-cycle may still be
+            # enumerating. Read-only detection only.
+            deadline = _time.monotonic() + 10.0
+            target_dev = None
+            while _time.monotonic() < deadline:
+                try:
+                    devs = bridge.detect_mtk()
+                except Exception:  # noqa: BLE001
+                    devs = []
+                for d in devs or []:
+                    if isinstance(d, dict) and mtk.pid_stage(d.get("pid")) == "brom":
+                        target_dev = d
+                        break
+                if target_dev is not None:
+                    break
+                _time.sleep(1.0)
+
+            def proceed():
+                self.mtk_status.setText("")
+                if target_dev is None:
+                    self.show_toast(
+                        self.tr("No BROM device"),
+                        self.tr("No authorized MTK BROM (VCOM) device detected. "
+                                "Put the phone in BROM (0e8d:0003) first — the "
+                                "payload is never sent to another stage."),
+                        "warning")
+                    return
+                pid = target_dev.get("pid") or 0
+                target = f"{target_dev.get('bus')}:{target_dev.get('address')}"
+                chip = target_dev.get("chip") or {}
+                dev_hw = chip.get("hw_code")
+                dev_chip = chip.get("chip_name") or (
+                    f"hw code 0x{dev_hw:04X}" if dev_hw else None)
+                mismatch = (dev_hw is not None and payload_hwcode is not None
+                            and int(dev_hw) != int(payload_hwcode))
+                if is_custom:
+                    warn = self.tr("Custom payload — compatibility is "
+                                   "unknown. Verify this blob targets this "
+                                   "device before continuing.")
+                elif payload_hwcode is None:
+                    warn = (self.tr("This payload's chip could not be read "
+                                    "— verify it targets {chip} before "
+                                    "continuing.")
+                            .format(chip=dev_chip or "the device"))
+                elif mismatch:
+                    warn = (self.tr("CHIP MISMATCH: the device reports {dev} "
+                                    "but this payload targets {payload}. A "
+                                    "foreign payload can hard-brick the "
+                                    "device.")
+                            .format(dev=dev_chip or "?", payload=payload_chip or "?"))
+                elif dev_hw is None:
+                    warn = (self.tr("The device chip could not be read — "
+                                    "verify this payload targets {payload} "
+                                    "before continuing.")
+                            .format(payload=payload_chip or "?"))
+                else:
+                    warn = (self.tr("Payload chip matches the detected device "
+                                    "({chip}).").format(chip=dev_chip or "?"))
+                self._confirm_overlay(
+                    self.tr("Send payload over BROM"),
+                    "The payload is uploaded through the MediaTek BROM exploit "
+                    "and EXECUTES on the BootROM.\n\n"
+                    f"Payload: {os.path.basename(path)}\n"
+                    f"Targets: {payload_chip or 'custom / unknown'}\n"
+                    f"Device:  {dev_chip or 'chip unknown'}\n\n"
+                    f"{warn}\n\n"
+                    "Continue?",
+                    confirm_label=self.tr("Send payload"),
+                    on_confirm=lambda t=target, p=path: self._mtk_run(
+                        ["mtk-exploit", t, "custom", p], timeout=600),
+                    chip="mtk",
+                )
+            self._ui.ui.emit(proceed)
 
         threading.Thread(target=work, daemon=True).start()
 

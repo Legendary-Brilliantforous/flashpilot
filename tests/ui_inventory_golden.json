@@ -42,15 +42,15 @@
   "spd"
  ],
  "stack_count": 40,
- "gated_count": 422,
- "gated_triples_sha256": "5e7ce47ca5c24deb21291d5dd169d93f583c1e22a9464b815386019ef7177de0",
- "gated_unique_triples": 61,
- "core_flows": 121,
+ "gated_count": 428,
+ "gated_triples_sha256": "73d5709b66c8e488bf1ad6ee5b6fb970bb4d5dd4925794f8d05b2dd5150f8d39",
+ "gated_unique_triples": 62,
+ "core_flows": 123,
  "action_meta": 62,
  "pages": {
   "samsung": {
-   "widgets": 496,
-   "buttons": 232,
+   "widgets": 498,
+   "buttons": 234,
    "acts": [
     "_qr_generator",
     "adb_enable",
@@ -63,7 +63,7 @@
     "pac_pack",
     "screen_lock"
    ],
-   "btn_sha": "8cd5d066b8c50ee4"
+   "btn_sha": "0a9e1012f718ce49"
   },
   "dev_apple": {
    "widgets": 65,
@@ -397,28 +397,28 @@
    "btn_sha": "5d2fe2c5bf90fe9a"
   },
   "mtk": {
-   "widgets": 230,
-   "buttons": 115,
+   "widgets": 253,
+   "buttons": 119,
    "acts": [
     "_qr_generator"
    ],
-   "btn_sha": "68ab67a977bd8cac"
+   "btn_sha": "38d49c280b34d024"
   },
   "qc": {
-   "widgets": 224,
-   "buttons": 117,
+   "widgets": 225,
+   "buttons": 118,
    "acts": [
     "_qr_generator"
    ],
-   "btn_sha": "e2a0d26b47515449"
+   "btn_sha": "51816ffad1c64cdf"
   },
   "spd": {
-   "widgets": 243,
-   "buttons": 103,
+   "widgets": 244,
+   "buttons": 104,
    "acts": [
     "_qr_generator"
    ],
-   "btn_sha": "55d02440d2fa9a04"
+   "btn_sha": "7549cf0251e22b48"
   },
   "ai": {
    "widgets": 53,

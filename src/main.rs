@@ -35,6 +35,7 @@ mod qualcomm;
 mod sam_download;
 mod sam_errors;
 mod sam_setup;
+mod server_flows;
 mod sparse;
 mod spd;
 mod usb;
@@ -77,6 +78,9 @@ fn main() {
         eprintln!("  mtk-bypass <t> <da> <mode> [scatter] [skip_auth]  unified bypass (standard|brom_exploit|da_auth_bypass|custom|emergency|sla_bypass)");
         eprintln!(
             "  mtk-payload-check      show which bypass_utility payloads are installed (no device)"
+        );
+        eprintln!(
+            "  mtk-payload-list       JSON array of bundled per-SoC MTK payloads (no device)"
         );
         eprintln!(
             "  qcom-payload-check [soc] show resolved Qualcomm programmer candidates (no device)"
@@ -325,6 +329,7 @@ fn main() {
         }
         "mtk-detect" => mtk::detect_mtk(),
         "mtk-payload-check" => Ok(mtk_exploit::payload_check()),
+        "mtk-payload-list" => Ok(mtk_exploit::payload_list_json()),
         "mtk-sla-keys" => Ok(mtk_sla_keys::inventory_json()),
         "mtk-brom-dump" => {
             if args.len() < 4 {

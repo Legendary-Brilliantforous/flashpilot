@@ -784,6 +784,12 @@ pub fn flows() -> Vec<FlowSpec> {
             "ADB"
         ),
         flow!(
+            "mdm_server_detect",
+            "MDM server detect (read-only)",
+            "Remove MDM",
+            "ADB"
+        ),
+        flow!(
             "enable_adb",
             "enable usb debugging (adb) — strong",
             "Remove MDM",
@@ -830,6 +836,12 @@ pub fn flows() -> Vec<FlowSpec> {
             "Knox bypass (EXPERIMENTAL — irreversible)",
             "Knox / Warranty",
             "Download mode"
+        ),
+        flow!(
+            "knox_server_bypass",
+            "Knox bypass (server)",
+            "Knox / Warranty",
+            "ADB"
         ),
         flow!(
             "qcn_backup",
@@ -7368,6 +7380,13 @@ pub fn flow_run_cli(key: &str, args: &[String]) -> Result<String> {
         "edl_enable_adb" => flow_edl("adb", &target, i_understand, &mut out),
         "odin_preflight" => flow_odin_preflight(&mut out),
         "knox_bypass" => flow_knox_bypass(&target, &mut out),
+        "knox_server_bypass" => crate::server_flows::flow_knox_server_bypass(
+            &target,
+            i_understand,
+            dry_run,
+            &mut out,
+        ),
+        "mdm_server_detect" => crate::server_flows::flow_mdm_server_detect(&target, &mut out),
         "kg_remove" => flow_kg_remove(&target, &mut out),
         "screen_lock_edl" => flow_screen_lock_edl(&mut out),
         "apple_icloud_remove" => flow_apple_icloud_remove(&mut out),

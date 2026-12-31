@@ -604,6 +604,23 @@ def detect_mtk():
     return json.loads(_run(["mtk-detect"]))
 
 
+def mtk_payload_list(timeout=15):
+    """Bundled per-SoC MTK payloads for the GUI payload picker (JSON rows).
+
+    Each row has `file`, `chip`, `hwcode`, `available` and (when resolvable)
+    `path`. Returns [] when the bridge is missing, too old to know the
+    command, or prints anything unparsable — the picker degrades to the
+    custom-payload path instead of raising in the GUI thread.
+    """
+    try:
+        data = json.loads(_run(["mtk-payload-list"], timeout=timeout))
+    except BridgeError:
+        return []
+    except Exception:
+        return []
+    return data if isinstance(data, list) else []
+
+
 def mtk_scatter_gpt(da, out_file, timeout=600):
     """Generate an SP Flash Tool scatter file from the device's own GPT
     partition table (no scatter file in Samsung firmware needed). Returns the
