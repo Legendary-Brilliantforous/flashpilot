@@ -2,6 +2,7 @@
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -50,6 +51,17 @@ class MtkPageMixin:
         self.mtk_detect_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.mtk_detect_btn.clicked.connect(self._mtk_detect)
         detect_row.addWidget(self.mtk_detect_btn)
+        self.mtk_brom_wait_btn = QPushButton(self.tr("Wait for BROM (VCOM)"))
+        self.mtk_brom_wait_btn.setStyleSheet(_btn_ghost())
+        self.mtk_brom_wait_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.mtk_brom_wait_btn.setToolTip(
+            self.tr("Poll USB until a MediaTek BootROM (VCOM) device appears.\n"
+            "Never forces a crash to BROM and never sends a payload - it only\n"
+            "waits. Samsung MTK phones enumerate as 0e8d:0003 BROM / 0e8d:2000\n"
+            "preloader, not under the Samsung VID 04e8.")
+        )
+        self.mtk_brom_wait_btn.clicked.connect(self._mtk_brom_wait)
+        detect_row.addWidget(self.mtk_brom_wait_btn)
         self.mtk_status = QLabel(self.tr("No MediaTek device detected"))
         self.mtk_status.setStyleSheet(f"color:{C['dim']}; font-size:12px;")
         detect_row.addWidget(self.mtk_status, 1)
@@ -189,6 +201,99 @@ class MtkPageMixin:
         combo_lay.addWidget(flash_host)
 
         lay.addWidget(combo_panel)
+
+        # --- Payload Set section (BROM / VCOM payload picker) ---
+        payload_panel = QFrame()
+        payload_panel.setObjectName("payload")
+        payload_panel.setStyleSheet(
+            f"QFrame#payload {{ background: qlineargradient(x1:0,y1:0,x2:0,y2:1,"
+            f" stop:0 {C['card']}, stop:1 {C['inset']});"
+            f" border: 1px solid {C['border']}; border-left: 2px solid {C['warn']};"
+            f" border-top: 1px solid {C['border_hi']}; border-radius: 9px; }}"
+        )
+        payload_lay = QVBoxLayout(payload_panel)
+        payload_lay.setContentsMargins(14, 10, 14, 14)
+        payload_lay.setSpacing(8)
+
+        payload_lay.addWidget(QLabel(self.tr("PAYLOAD SET (BROM / VCOM)")))
+        payload_lay.addWidget(
+            _risk_banner(
+                "A payload runs code on the BootROM. Sending the payload built "
+                "for a DIFFERENT chip can hard-brick the device — check the "
+                "compatibility list against your phone before sending."
+            )
+        )
+
+        # Bundled per-SoC payload combo + user-supplied file
+        combo_row = QHBoxLayout()
+        combo_lbl = QLabel(self.tr("Payload"))
+        combo_lbl.setStyleSheet(f"color:{C['accent_hi']}; font-weight:800; min-width:90px; font-size:11px;")
+        combo_row.addWidget(combo_lbl)
+        self.mtk_payload_combo = QComboBox()
+        self.mtk_payload_combo.setObjectName("mtk_payload_combo")
+        self.mtk_payload_combo.setStyleSheet(
+            f"QComboBox {{ background:{C['inset']}; border:1px solid {C['border']};"
+            f" border-radius:8px; padding:6px 10px; color:{C['text']}; }}"
+            f" QComboBox:hover {{ border:1px solid {C['border_hi']}; }}"
+            f" QComboBox::drop-down {{ border:none; width:22px; }}"
+        )
+        self.mtk_payload_combo.currentIndexChanged.connect(self._mtk_payload_selected)
+        combo_row.addWidget(self.mtk_payload_combo, 1)
+        payload_lay.addLayout(combo_row)
+
+        # Resolved payload file (bundled path or the user's custom file)
+        path_row = QHBoxLayout()
+        path_lbl = QLabel(self.tr("Payload file"))
+        path_lbl.setStyleSheet(f"color:{C['accent_hi']}; font-weight:800; min-width:90px; font-size:11px;")
+        path_row.addWidget(path_lbl)
+        self.mtk_payload_path = QLineEdit()
+        self.mtk_payload_path.setObjectName("mtk_payload_path")
+        self.mtk_payload_path.setReadOnly(True)
+        self.mtk_payload_path.setPlaceholderText(self.tr("Select a payload above (or Custom payload file…)"))
+        self.mtk_payload_path.setStyleSheet(
+            f"QLineEdit {{ background:{C['inset']}; border:1px solid {C['border']};"
+            f" border-radius:8px; padding:6px 10px; color:{C['text']};"
+            f" selection-background-color:{C['accent']}; }}"
+            f" QLineEdit:hover {{ border:1px solid {C['border_hi']}; }}"
+        )
+        path_row.addWidget(self.mtk_payload_path, 1)
+        payload_browse_btn = QPushButton(self.tr("Browse..."))
+        payload_browse_btn.setStyleSheet(_btn_ghost())
+        payload_browse_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        payload_browse_btn.setMinimumWidth(90)
+        payload_browse_btn.clicked.connect(self._mtk_payload_pick_custom)
+        path_row.addWidget(payload_browse_btn)
+        payload_lay.addLayout(path_row)
+
+        # Compatibility listing for the selected payload
+        self.mtk_payload_models = QLabel()
+        self.mtk_payload_models.setObjectName("mtk_payload_models")
+        self.mtk_payload_models.setWordWrap(True)
+        self.mtk_payload_models.setStyleSheet(f"color:{C['dim']}; font-size:11px;")
+        payload_lay.addWidget(self.mtk_payload_models)
+
+        # Send only through an explicit confirmation (the handler opens the
+        # confirm overlay; the button itself just starts that check).
+        send_row = QHBoxLayout()
+        self.mtk_payload_send_btn = QPushButton(self.tr("Send payload (BROM)"))
+        self.mtk_payload_send_btn.setObjectName("mtk_payload_send_btn")
+        self.mtk_payload_send_btn.setStyleSheet(_btn_primary())
+        self.mtk_payload_send_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.mtk_payload_send_btn.setToolTip(
+            self.tr("Upload the selected payload over the MediaTek BROM exploit.\n"
+            "Asks for confirmation first and warns when the payload chip does\n"
+            "not match the detected device.")
+        )
+        self.mtk_payload_send_btn.clicked.connect(self._mtk_payload_send)
+        self._gate_button(self.mtk_payload_send_btn, command="mtk-exploit")
+        send_row.addWidget(self.mtk_payload_send_btn)
+        send_row.addStretch(1)
+        payload_lay.addLayout(send_row)
+
+        # Fill the picker from the bundled per-SoC payload inventory.
+        self._mtk_payload_populate()
+
+        lay.addWidget(payload_panel)
 
         # --- Advanced Tools section ---
         adv_panel = QFrame()

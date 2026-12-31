@@ -16,5 +16,10 @@ mdm/
     ...        — mirror of frp/devices minus apple
 ```
 
+MTK low-level entry for MDM-locked phones: `mtk_payloads.md` — the `Wait for
+BROM (VCOM)` button (poll-only, never crash-to-BROM) and the per-SoC payload
+picker with compatibility listing (`mtk-payload-list` + `python/gui/mtk_payloads.py`).
+A wrong payload can brick the device — read the safety note there first.
+
 Will host: mdm.py splits + mdm_qr generation.
 Note: apple MDM is under top-level `apple/mdm/` not here.

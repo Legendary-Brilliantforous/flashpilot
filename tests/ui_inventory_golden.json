@@ -42,9 +42,9 @@
   "spd"
  ],
  "stack_count": 40,
- "gated_count": 427,
- "gated_triples_sha256": "10358b4e056240f279eb7856772afbc14dee20f5ce002177e451c2046aad0304",
- "gated_unique_triples": 61,
+ "gated_count": 428,
+ "gated_triples_sha256": "73d5709b66c8e488bf1ad6ee5b6fb970bb4d5dd4925794f8d05b2dd5150f8d39",
+ "gated_unique_triples": 62,
  "core_flows": 123,
  "action_meta": 62,
  "pages": {
@@ -397,12 +397,12 @@
    "btn_sha": "5d2fe2c5bf90fe9a"
   },
   "mtk": {
-   "widgets": 231,
-   "buttons": 116,
+   "widgets": 253,
+   "buttons": 119,
    "acts": [
     "_qr_generator"
    ],
-   "btn_sha": "cd0d97ebd2dfd7a1"
+   "btn_sha": "38d49c280b34d024"
   },
   "qc": {
    "widgets": 225,

@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+### MTK BROM wait + payload selector (new)
+- New **Wait for BROM (VCOM)** button on the MTK page, next to `Detect
+  MediaTek`: polls `mtk-detect` for up to 180 s until a BROM-stage device
+  (`0e8d:0003`) appears. It never calls crash-to-BROM and never runs a
+  payload. Success and timeout both explain that Samsung MTK phones enumerate
+  as `0e8d:0003` BROM / `0e8d:2000` preloader — not under the Samsung VID
+  `04e8`.
+- New **PAYLOAD SET (BROM / VCOM)** panel on the MTK page (between
+  Combination Flash and Advanced Tools): a picker for the bundled per-SoC
+  payloads with their chip and the device models that use that chip, a
+  `Custom payload file…` entry with a file dialog, a read-only resolved-path
+  field, and a word-wrapped compatibility label. Unknown chip text matches
+  nothing; custom payloads show "compatibility unknown; verify before
+  sending." Picking a custom file while a bundled row is still selected sends
+  the picked file as a custom payload, never the bundled blob.
+- `Send payload (BROM)` requires a payload path and an authorized BROM-stage
+  device (otherwise it toasts and does nothing), then asks through the
+  confirmation overlay — warning explicitly when the payload's chip does not
+  match the detected device hw code — before running the existing
+  `mtk-exploit custom <target> <payload>`.
+- New bridge command `mtk-payload-list` (JSON rows `file`/`chip`/`hwcode`/
+  `available`/`path` from the exploit chip table; generic stage blobs are
+  never listed), wrapped by `bridge.mtk_payload_list()` and enriched with
+  model compatibility by `python/gui/mtk_payloads.py`.
+
 ## 1.2.5 (Assistant: small talk, off-topic, capability & intent)
 
 ### AI — local FlashPilot Assistant (bug fix)
