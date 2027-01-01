@@ -629,6 +629,7 @@ _MODE_TRANSPORTS = {
     "FASTBOOT": {"FASTBOOT"},
     "EDL": {"EDL"},
     "MTP": {"MTP"},
+    "APPLE": {"USB", "USBMUX"},
     "MTK": {"MTK", "MTK BROM"},
     "MTK BROM": {"MTK BROM"},
     "SPD": {"SPD"},

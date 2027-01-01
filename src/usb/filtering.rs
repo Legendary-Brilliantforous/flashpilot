@@ -295,14 +295,24 @@ pub fn compute_transports(usb: &DeviceInfo, adb_serials: &HashSet<String>) -> Ve
         .interfaces
         .iter()
         .any(|i| i.class == 255 && i.subclass == 66 && i.protocol == 3);
-    if has_fastboot_iface {
-        transports.push("FASTBOOT".to_string());
-    }
-    if has_adb_iface {
-        transports.push("ADB".to_string());
+
+    // Apple devices use their own USB/usbmuxd/lockdown protocol. Never treat
+    // an Apple still-image/interface descriptor (or an accidental vendor
+    // interface) as Android ADB, MTP, or fastboot.
+    if vid == 0x05AC {
+        transports.push("USB".to_string());
+    } else {
+        if has_fastboot_iface {
+            transports.push("FASTBOOT".to_string());
+        }
+        if has_adb_iface {
+            transports.push("ADB".to_string());
+        }
     }
 
-    if vid == 0x04E8 {
+    if vid == 0x05AC {
+        // handled above; no Android transport inference below
+    } else if vid == 0x04E8 {
         if crate::usb::SAMSUNG_ODIN_PIDS.contains(&pid) && !has_adb_iface {
             transports.push("Download mode".to_string());
         } else if crate::usb::SAMSUNG_ADB_PIDS.contains(&pid) && !has_adb_iface {
@@ -357,13 +367,11 @@ pub fn compute_transports(usb: &DeviceInfo, adb_serials: &HashSet<String>) -> Ve
     }
 
     if transports.is_empty() {
-        // A device with an actual MTP/still-image interface (class 6) IS a
-        // media-transfer phone (e.g. a Tecno in normal boot 0e8d:2008).
-        // Hardware with NO MTP interface keeps the honest "USB" label
-        // (readers, diag composites, mass-storage) — the blanket MTP label
-        // used to offer MTP-mode ops against hardware that has no MTP
-        // interface at all.
-        if usb.interfaces.iter().any(|i| i.class == 6) {
+        // A non-Apple device with an actual MTP/still-image interface (class
+        // 6) IS a media-transfer phone (e.g. a Tecno in normal boot
+        // 0e8d:2008). Apple devices are handled before this fallback and use
+        // usbmuxd/lockdown, never Android MTP.
+        if vid != 0x05AC && usb.interfaces.iter().any(|i| i.class == 6) {
             transports.push("MTP".to_string());
         } else {
             transports.push("USB".to_string());
@@ -672,6 +680,39 @@ mod tests {
         let mut d2 = dev(0x04E8, 0x685D, None, vec![]);
         d2.port_numbers = "1-2-3".to_string();
         assert_eq!(device_key(Some(&d2), None), "usb:1-2-3");
+    }
+
+    #[test]
+    fn compute_transports_apple_never_infers_android_mtp_or_adb() {
+        let ipod = dev(
+            0x05AC,
+            0x1222,
+            Some("iPod"),
+            vec![InterfaceInfo {
+                number: 0,
+                class: 6,
+                subclass: 1,
+                protocol: 1,
+                endpoints: vec![],
+            }],
+        );
+        let serials = HashSet::new();
+        assert_eq!(compute_transports(&ipod, &serials), vec!["USB"]);
+        assert_eq!(classify_mode(0x05AC, 0x1222, &ipod.interfaces), "apple");
+
+        let iphone_adb_shape = dev(
+            0x05AC,
+            0x1222,
+            Some("iPhone"),
+            vec![InterfaceInfo {
+                number: 0,
+                class: 255,
+                subclass: 66,
+                protocol: 1,
+                endpoints: vec![],
+            }],
+        );
+        assert_eq!(compute_transports(&iphone_adb_shape, &serials), vec!["USB"]);
     }
 
     #[test]

@@ -968,25 +968,25 @@ pub fn flows() -> Vec<FlowSpec> {
             "apple_info",
             "Apple info (EXPERIMENTAL — read-only)",
             "Read Device Info",
-            "ADB"
+            "APPLE"
         ),
         flow!(
             "apple_passcode_guide",
             "iPhone passcode scope guide (honest)",
             "Read Device Info",
-            "ADB"
+            "APPLE"
         ),
         flow!(
             "apple_icloud_remove",
             "Apple iCloud Remove (EXPERIMENTAL — edu only)",
             "Read Device Info",
-            "ADB"
+            "APPLE"
         ),
         flow!(
             "apple_icloud_add",
             "Apple iCloud Add (EXPERIMENTAL — edu only)",
             "Read Device Info",
-            "ADB"
+            "APPLE"
         ),
         flow!(
             "ofp_extract",

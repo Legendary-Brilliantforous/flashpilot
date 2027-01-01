@@ -26,7 +26,7 @@ from . import devices as _devices
 __version__ = "1.2.5"
 APP_VERSION = __version__
 
-MODES = ["ADB", "MTP", "Download mode", "MTK", "MTK BROM", "FASTBOOT", "EDL", "SPD", "Rockchip"]
+MODES = ["ADB", "MTP", "APPLE", "Download mode", "MTK", "MTK BROM", "FASTBOOT", "EDL", "SPD", "Rockchip"]
 
 _registry = None
 _registry_lock = threading.Lock()
@@ -376,8 +376,9 @@ JOBS = {
         "EDL": ["screen_lock_edl", "screen_lock_edl"],
     },
     "Read Device Info": {
-        "ADB": ["adb_info", "kg_state_check", "oem_unlock_guide", "recovery", "apple_info", "apple_passcode_guide", "apple_icloud_remove", "apple_icloud_add", "recovery", "adb_info", "kg_state_check", "oem_unlock_guide", "apple_info", "apple_passcode_guide"],
+        "ADB": ["adb_info", "kg_state_check", "oem_unlock_guide", "recovery", "recovery", "adb_info", "kg_state_check", "oem_unlock_guide"],
         "MTP": ["at_info", "enable_adb", "test_mode", "at_info"],
+        "APPLE": ["apple_info", "apple_passcode_guide", "apple_icloud_remove", "apple_icloud_add"],
         "Download mode": ["download_mode_info", "kg_state_check", "download_mode_info"],
         "MTK": ["mtk_download_info", "mtk_brom_info", "mtk_brom_backup", "samsung_mtk_detect", "mtk_download_info"],
         "MTK BROM": ["mtk_crash_brom", "mtk_brom_info", "mtk_brom_backup", "mtk_verify", "mtk_verify", "mtk_brom_info", "mtk_crash_brom", "mtk_brom_backup"],
