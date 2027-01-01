@@ -106,6 +106,30 @@ def test_experimental_key_routes_to_experimental_overlay(win, monkeypatch, key):
     assert rargs == (job, mode, key, btn.text())
 
 
+def test_knox_server_bypass_confirm_travels_i_understand(win, monkeypatch):
+    """The typed-phrase server bypass must forward its explicit ack."""
+    from python.gui.qt_app import _EXPERIMENTAL_TYPE_CONFIRM
+
+    assert _EXPERIMENTAL_TYPE_CONFIRM["knox_server_bypass"] == "I UNDERSTAND"
+
+    exp, conf, run = _patch_sinks(monkeypatch, win)
+    key = "knox_server_bypass"
+    job, mode = _find_rendering(key)
+    host = _render(win, job, mode)
+    btn = _find_button(host, mode, key)
+    btn.setEnabled(True)
+    btn.click()
+
+    assert conf.calls == [], "server bypass must use the experimental gate"
+    assert len(exp.calls) == 1
+    kwargs = exp.calls[0][1]
+    kwargs["on_confirm"]()
+    assert len(run.calls) == 1
+    rargs, rkwargs = run.calls[0]
+    assert rargs == (job, mode, key, btn.text())
+    assert rkwargs.get("extra_ctx") == {"i_understand": True}
+
+
 def test_experimental_run_cb_variant(win, monkeypatch):
     exp, conf, run = _patch_sinks(monkeypatch, win)
     calls = []

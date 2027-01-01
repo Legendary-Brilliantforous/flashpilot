@@ -359,7 +359,7 @@ def test_bundled_mtk_da_dir_empty_when_missing(monkeypatch, tmp_path):
     # simplest is to verify mtk_frp_brom's error path with a stubbed resolver.
     monkeypatch.setattr(bridge_mod, "bundled_mtk_da_dir", lambda: "")
     try:
-        _b.mtk_frp_brom("auto")
+        _b.mtk_frp_brom("auto", i_understand=True)
     except Exception as e:
         assert "bundled" in str(e).lower() or "missing" in str(e).lower()
     else:
@@ -380,8 +380,10 @@ def test_mtk_frp_brom_uses_bundled_dir(monkeypatch):
     monkeypatch.setattr(bridge_mod, "_run", stub_run)
     monkeypatch.setattr(bridge_mod, "bundled_mtk_da_dir",
                         lambda: "/opt/mtk-containers")
-    _b.mtk_frp_brom("auto")
-    assert calls["args"][:3] == ["mtk-frp-brom", "auto", "/opt/mtk-containers"]
+    _b.mtk_frp_brom("auto", i_understand=True)
+    assert calls["args"] == [
+        "mtk-frp-brom", "auto", "/opt/mtk-containers", "--i-understand"
+    ]
 
 
 

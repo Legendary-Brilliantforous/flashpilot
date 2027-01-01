@@ -111,11 +111,22 @@ class FlowRenderMixin:
         if route_for(key) == "experimental":
             feature = _EXPERIMENTAL_FLOW_MAP.get(key)
             title, warn = experimental.get_warning(feature)
+
+            def _exp_on_confirm(_=False, j=job, m=mode, k=key, n=label):
+                if run_cb is not None:
+                    run_cb(j, m, k, n)
+                elif k == "knox_server_bypass":
+                    # The Rust flow refuses without --i-understand; the
+                    # typed-phrase confirm above IS that consent — pass it
+                    # through so the bridge run is not refused.
+                    self._run_ops_flow(j, m, k, n,
+                                       extra_ctx={"i_understand": True})
+                else:
+                    self._run_ops_flow(j, m, k, n)
+
             self._confirm_experimental_overlay(
                 feature, title, warn, key, confirm_label=tr("I Accept — Run"),
-                on_confirm=lambda _=False, j=job, m=mode, k=key, n=label:
-                    (run_cb(j, m, k, n) if run_cb
-                     else self._run_ops_flow(j, m, k, n)),
+                on_confirm=_exp_on_confirm,
                 chip="wipe",
             )
             return

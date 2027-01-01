@@ -69,3 +69,8 @@ opencode.json
 .agents/
 .opencode/
 skills-lock.json
+
+# Android DPC build output / auto-generated debug keystore / apksigner sidecars
+/android/FlashPilotDPC/build/
+/android/FlashPilotDPC/debug.keystore
+*.idsig

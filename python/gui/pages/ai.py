@@ -36,9 +36,6 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from PyQt6.QtMultimedia import (
-    QAudioInput, QMediaCaptureSession, QMediaRecorder, QMediaFormat,
-)
 
 from .. import i18n
 from ..theme import C, _btn_danger, _btn_ghost, _card_qss
@@ -296,20 +293,21 @@ class AiPageMixin:
         lay.setContentsMargins(16, 14, 16, 14)
         lay.setSpacing(10)
 
-        head = QHBoxLayout()
-        head.setSpacing(10)
+        # Wrapping rows keep translated / larger-font labels from widening the
+        # page past the middle panel (and pushing controls under the console).
+        head = FlowLayout(spacing=8)
         self._ai_mark = AdvisorMark(size=26)
-        head.addWidget(self._ai_mark, 0)
-        head.addWidget(SectionTitle(self.tr("ADVISOR (BETA)")), 1)
+        head.addWidget(self._ai_mark)
+        head.addWidget(SectionTitle(self.tr("ADVISOR (BETA)")))
         self._ai_status = QLabel("")
         self._ai_status.setStyleSheet(f"color:{C['dim']}; font-size:11px;")
         self._ai_status.setWordWrap(True)
-        head.addWidget(self._ai_status, 0)
+        head.addWidget(self._ai_status)
         settings_btn = QPushButton(self.tr("AI Settings"))
         settings_btn.setStyleSheet(_btn_ghost())
         settings_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         settings_btn.clicked.connect(self._ai_open_settings)
-        head.addWidget(settings_btn, 0)
+        head.addWidget(settings_btn)
         float_btn = QPushButton(self.tr("Float panel"))
         float_btn.setStyleSheet(_btn_ghost())
         float_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -317,7 +315,7 @@ class AiPageMixin:
             self.tr("Open the compact advisor over any page (Ctrl+Shift+A)")
         )
         float_btn.clicked.connect(self._ai_toggle_panel)
-        head.addWidget(float_btn, 0)
+        head.addWidget(float_btn)
         lay.addLayout(head)
 
         sess_row = FlowLayout(margin=2, spacing=8)
@@ -432,8 +430,7 @@ class AiPageMixin:
         input_row.addWidget(self._ai_send_btn)
         lay.addLayout(input_row)
 
-        actions_row = QHBoxLayout()
-        actions_row.setSpacing(6)
+        actions_row = FlowLayout(spacing=6)
         self._ai_stop_btn = QPushButton(self.tr("Stop"))
         self._ai_stop_btn.setStyleSheet(_btn_ghost())
         self._ai_stop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -478,11 +475,9 @@ class AiPageMixin:
         )
         ask_btn.clicked.connect(self._ai_ask_local)
         actions_row.addWidget(ask_btn)
-        actions_row.addStretch(1)
         lay.addLayout(actions_row)
 
-        foot = QHBoxLayout()
-        foot.setSpacing(8)
+        foot = FlowLayout(spacing=8)
         diag = QPushButton(self.tr("Diagnose last failure"))
         diag.setStyleSheet(_btn_ghost())
         diag.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -503,7 +498,6 @@ class AiPageMixin:
         self._ai_audit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._ai_audit_btn.clicked.connect(self._ai_show_audit)
         foot.addWidget(self._ai_audit_btn)
-        foot.addStretch(1)
         note = QLabel(self.tr("Read-only advisor — it cannot flash or unlock anything."))
         note.setWordWrap(True)
         note.setStyleSheet(f"color:{C['mute']}; font-size:10px;")
@@ -1444,6 +1438,15 @@ class AiPageMixin:
             return
         self._ai_recording = True
         try:
+            # Optional dependency: importing QtMultimedia loads libpulse and
+            # friends, so keep it out of module import time / non-audio paths.
+            from PyQt6.QtMultimedia import (
+                QAudioInput,
+                QMediaCaptureSession,
+                QMediaFormat,
+                QMediaRecorder,
+            )
+
             # Tear down any previous session so we never stack recorders.
             self._ai_teardown_recorder()
 

@@ -10,7 +10,7 @@ Language switcher: [English](../../CHANGELOG.md) · [Français](../fr/CHANGELOG.
 
 ### Otomatik güncellemeler ve What's New (yeni)
 
-- Güncellemeler otomatik kurulur: indirilen `.deb` arka planda sudo ile kurulur, uygulama yeniden başlar ve ilk açılışta tek seferlik bir "neler eklendi veya değişti" penceresi yeni sürümün değişiklik günlüğünü gösterir (Ayarlar → Güncellemeler'de otomatik kurulum kapalıyken manuel "Install Now" istemi kalır).
+- Güncellemeler otomatik kurulur: indirilen `.deb` arka planda sudo ile kurulur, uygulama yeniden başlar ve ilk açılışta tek seferlik bir "neler eklendi veya değişti" penceresi yeni sürümün değişiklik günlüğünü gösterir (Ayarlar → Güncellemeler'de otomatik kurulum kapalıyken manuel "Install Now" istemi kalır). Aynı pencere yalnızca otomatik güncellemeden sonra değil, yeni kurulan bir sürümün ilk açılışında (ilk indirme dahil) da görünür.
 
 ### 10 dilli arayüz + canlı dil değişimi (yeni)
 

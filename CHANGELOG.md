@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+### MTK BROM wait + payload selector (new)
+- New **Wait for BROM (VCOM)** button on the MTK page, next to `Detect
+  MediaTek`: polls `mtk-detect` for up to 180 s until a BROM-stage device
+  (`0e8d:0003`) appears. It never calls crash-to-BROM and never runs a
+  payload. Success and timeout both explain that Samsung MTK phones enumerate
+  as `0e8d:0003` BROM / `0e8d:2000` preloader — not under the Samsung VID
+  `04e8`.
+- New **PAYLOAD SET (BROM / VCOM)** panel on the MTK page (between
+  Combination Flash and Advanced Tools): a picker for the bundled per-SoC
+  payloads with their chip and the device models that use that chip, a
+  `Custom payload file…` entry with a file dialog, a read-only resolved-path
+  field, and a word-wrapped compatibility label. Unknown chip text matches
+  nothing; custom payloads show "compatibility unknown; verify before
+  sending." Picking a custom file while a bundled row is still selected sends
+  the picked file as a custom payload, never the bundled blob.
+- `Send payload (BROM)` requires a payload path and an authorized BROM-stage
+  device (otherwise it toasts and does nothing), then asks through the
+  confirmation overlay — warning explicitly when the payload's chip does not
+  match the detected device hw code — before running the existing
+  `mtk-exploit custom <target> <payload>`.
+- New bridge command `mtk-payload-list` (JSON rows `file`/`chip`/`hwcode`/
+  `available`/`path` from the exploit chip table; generic stage blobs are
+  never listed), wrapped by `bridge.mtk_payload_list()` and enriched with
+  model compatibility by `python/gui/mtk_payloads.py`.
+
 ## 1.2.5 (Assistant: small talk, off-topic, capability & intent)
 
 ### AI — local FlashPilot Assistant (bug fix)
@@ -29,6 +56,131 @@
 - New developer guide: `docs/ai/training.md` (where AI knowledge lives, how to
   add flows / notes / failure causes, how to rebuild the local index, PR checklist).
 - `CONTRIBUTING.md` and `docs/ai-advisor.md` now point contributors at it.
+
+### AI — packaged keyring backend (bug fix)
+- `packaging/build-deb.sh` no longer deletes every `*.dist-info` directory in
+  the bundled venv. That strip removed `keyring`/`secretstorage` entry-point
+  metadata, so installed builds fell back to `keyring.backends.fail.Keyring`
+  ("no Secret Service backend") and left the assistant's Send button disabled.
+  Only metadata for stripped packages is dropped now, with a build-time
+  assertion that the `keyring.backends` entry points survive.
+
+### Knox server + MDM server detection (new)
+- **`mdm_server_detect` (read-only)**: over authorized ADB, reads device
+  owners/admins, scans for the known Samsung Knox / KME and Google Android
+  Enterprise packages, reads the Knox Guard/RMM properties, and prints a
+  verdict naming the detected server family (Knox / KME, Android Enterprise,
+  both, or none). Never writes to the device.
+- **`knox_server_bypass` (EXPERIMENTAL)**: fetches per-part command lists
+  from a third-party Moto-M-compatible Knox server (default
+  `https://studiomaiky.com`, endpoints `get-kg|mdm|eula-lock-commands` with
+  `HWID`/`TIMESTAMP`/`VERSION-HASH` headers and an optional bearer token) and
+  runs them over authorized ADB after the typed-phrase `I UNDERSTAND` +
+  ownership confirm. FlashPilot does not review the server's command list;
+  `--dry-run` fetches and prints it without touching ADB and without needing
+  a device. Configured via `FLASHPILOT_KNOX_*` env vars
+  (`operations/mdm/server_flows.md`); no credentials are bundled. The local
+  static `knox_bypass` flow is unchanged.
+
+### Firmware Hub — Samsung FUS engine + multi-brand providers (new)
+- **Firmware Hub** replaces the old FUS wording across the app
+  (`python/core/fus.py` → `firmware_hub.py`, `python/gui/pages/fus.py` →
+  `firmware_hub.py`, tests, docs, section key `firmware_hub`). Existing
+  `fus/<key>` QSettings are still read as a fallback so saved model/region/output
+  paths survive the rename.
+- **Samsung FUS now lives in Rust** (`src/firmware_hub.rs` on `samloader-fus`,
+  Apache-2.0): resumable single-pass download + decrypt, MD5 verification,
+  `.part` atomic staging, disk-space pre-check and retry/backoff. The Python
+  module is now a thin bridge wrapper (`firmware-hub-history`,
+  `firmware-hub-info`, `firmware-hub-download`).
+- **Multi-brand official firmware providers** (`firmware-hub-check`,
+  `firmware-hub-details`, `firmware-hub-download <brand>`): Samsung,
+  Transsion (Tecno/Infinix/itel via Google check-in OTA), Oplus
+  (Oppo/Realme/OnePlus BBK Query_Update + downloadCheck), Xiaomi/Redmi/Poco
+  (c.mi.com + fullrom), Motorola (Lenovo LMSA) and Apple (ipsw.me). Lookups are
+  read-only; HTTPS hosts are allow-listed, response fields capped, and downloads
+  stream to `.part` until size/checksum verification passes. Protocol register:
+  `operations/device_research/firmware_sources.md`.
+- **Firmware Hub page design pass**: token-based controls, a "Supported brands"
+  strip (Samsung active; Tecno, Itel, Infinix, Oppo, Redmi, Motorola and Apple
+  show as planned/disabled), and an explicit note that firmware downloads are
+  lock-independent — only flashing needs Download mode.
+
+### USB — serial discovery, hotplug watch and udev rules (new)
+- New Linux-only Rust commands: `serial-list` (sysfs USB serial ports with
+  driver + mode), `serial-session <port> [baud]` (long-lived JSON-lines
+  termios session), `serial-poke <port> [baud] [cmd] [ms]` (one-shot probe),
+  and `usb-watch [--seconds N]` (USB/tty add/remove events; udevadm primary,
+  dmesg fallback, 200 ms debounce). Python wrappers: `bridge.serial_list`,
+  `usb_watch`, `serial_poke`.
+- **New `root/60-flashpilot-qcom.rules`**: 05c6 access, ModemManager ignore,
+  and the stable `flashpilot-qdl` alias. The MTK rule now carries
+  `ID_MM_DEVICE_IGNORE` / `ID_MM_PORT_IGNORE`, a `flashpilot-mtk0` alias and the
+  corrected BROM/preloader PID comment; SPD adds `flashpilot-spd0` / `spd1`
+  aliases. `root/setup-usb.sh` reports kernel driver/ModemManager state and
+  keeps ModemManager masking behind an explicit `--allow-mm-mask`.
+- `packaging/build-deb.sh` now installs all five bundled udev rule files
+  (including the new Qualcomm rule); a preflight test keeps the packaging list
+  in sync with `root/60-*.rules`.
+
+### Samsung — locked-device handling
+- **Native MTP browser launch (`mtp-browser <target>`).** `src/mtp.rs` now has
+  an MTP write path (session + SendObject) used to open the browser on setup/
+  FRP screens without ADB. Every attempt is logged; the documented vendor op
+  `0x101B` is reported as accepted-not-verified until hardware-confirmed, with
+  a standard SendObject fallback. OpenSession refusal (`0x2002`) is a typed
+  `MtpSessionRefused`; the GUI surfaces "unlock the screen and retry" at the
+  MTP probe points (throttled per port).
+- **KG/Knox reads are mode-aware.** `kg_state_check` and `knox_check` skip
+  with an explicit "requires authorized ADB — not readable in Download mode"
+  line when the transport is a Samsung/MTK bootloader; `knox_bypass` refuses
+  instead of half-running. `adb_frp` now preflights `ro.frp.pst` and the KG
+  state before any write and warns (never blocks) when Knox Guard appears
+  active.
+- **Download-mode entry copy** is single-sourced
+  (`download_mode_entry_guidance`): Volume Up on newer models is a **long
+  press** until the blue "Downloading..." screen; Knox/MDM-locked units may
+  show an extra lock screen first.
+- **GUI honesty:** Samsung UNLOCK tab warning strip for unauthorized ADB,
+  ADB triage note for One UI 6.1+ Auto Blocker (plus a latent `in_oobe`
+  NameError fix), and the Firmware Hub lock-independence note.
+
+### Device Owner — signed FlashPilot DPC APK + Easy Login rename
+- **`frp_fake_login*` renamed to `frp_easy_login*`** across Rust flow keys,
+  QR names, Python handlers, tests and docs (matches the existing "Easy Login"
+  UI branding); protocol literals stay unchanged.
+- **FlashPilot DPC rebuilt** (`mdm_qr/serve/flashpilot-dpc.apk`, package
+  `org.flashpilot.dpc`): `build.sh` auto-detects the installed Android SDK
+  build-tools/platform (with `~/Android/Sdk` fallback), fixes keystore signing
+  flags, supports release keystore overrides (`FP_KEYSTORE`, `FP_KEY_ALIAS`,
+  `FP_KEY_PASS`), and `FpAdminReceiver` uses reflection for hidden
+  `setUserSetupComplete`. The signed APK is attached to this release and linked
+  from Quick Start; its SHA-256 is the release asset digest.
+- **DPC email gate removed; QR scanner added.** The never-provided technician
+  access-email prompt (`FP_ACCESS_EMAIL` / `fp_email` / `AccessConfig`) is gone
+  from the APK, flows, QR generator and sample payloads — device-owner
+  enrollment is the authorization, with setup auto-completing when already
+  owner. The APK now requests CAMERA and ships an in-app provisioning QR scanner
+  (`QrScanActivity`/`QrPayload`) backed by vendored ZXing core 3.5.3
+  (`android/FlashPilotDPC/libs/`, Apache-2.0 with provenance) that decodes and
+  validates provisioning JSON and shows guidance; enrollment still happens by
+  scanning the QR in the Android setup wizard. The GUI QR generator now hashes
+  the real signing-certificate DER for `PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM`.
+- **DPC self-unenroll.** A "Remove management enrollment" button (confirm
+  dialog) calls `clearDeviceOwnerApp` so an enrolled phone can drop its device
+  owner without ADB; `completeSetup` still enables ADB automatically on
+  enrollment. Removing the owner never wipes user data.
+
+### GUI — reliability, layout and translations
+- Fixed the `_pick_device` deadlock (the poll timer is re-armed inside `_tick`
+  with the remaining budget), so device-picker gates no longer hang.
+- **What's New now also fires on first run.** The one-shot changelog window
+  used to appear only after an in-app auto-update; a fresh .deb install never
+  saw it. The first launch of any version this profile has not seen (including
+  the very first download) now shows the same rundown, stamped by the
+  installed version so a stale pending tag can never re-show it.
+- Regenerated the i18n catalogs (11 languages) and the UI inventory golden;
+  new Firmware Hub / Samsung lock / DPC strings are translated.
 
 ### MTK / BROM — flash safety and exploit engine depth
 - **Verify-after-write on the full flash path.** `mtk-flash` / `mtk-flash-auto`

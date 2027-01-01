@@ -292,9 +292,10 @@ impl RkStage {
 /// Multi-device rule: `auto` is accepted only when exactly one Rockchip device
 /// is attached; otherwise the caller must name the port.
 pub fn find_target(target: &str) -> Result<DeviceInfo> {
-    let devices = usb::collect_devices(Some(RK_VID))?;
     let t = target.trim();
     if !t.is_empty() && t != "auto" {
+        // Explicit target: validate the shape first so a malformed target
+        // is rejected without touching USB (the CI runner has none).
         let mut parts = t.split(':');
         let bus = parts
             .next()
@@ -309,11 +310,12 @@ pub fn find_target(target: &str) -> Result<DeviceInfo> {
                 "target must be 'bus:address'".into(),
             ));
         }
-        return devices
+        return usb::collect_devices(Some(RK_VID))?
             .into_iter()
             .find(|d| d.bus == bus && d.address == address)
             .ok_or(BridgeError::Usb(UsbError::DeviceNotFound));
     }
+    let devices = usb::collect_devices(Some(RK_VID))?;
     match devices.len() {
         1 => Ok(devices.into_iter().next().unwrap()),
         0 => Err(BridgeError::Usb(UsbError::DeviceNotFound)),

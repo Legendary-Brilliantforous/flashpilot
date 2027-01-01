@@ -30,6 +30,11 @@ def win():
     w.show()
     for _ in range(20):
         QApplication.processEvents()
+    # The window's __init__ arms a 900 ms startup timer for the What's New
+    # check. Let it fire NOW, while FLASHPILOT_SUPPRESS_WHATS_NEW (conftest)
+    # is still set, so it can never fire mid-test after a test deletes the
+    # guard and re-trigger the first-run path against the shared window.
+    _settle(rounds=60)
     yield w
 
 
@@ -76,7 +81,23 @@ def test_changelog_section_for_finds_real_changelog(win):
         assert all(isinstance(b, str) and b for b in bullets)
 
 
-def test_pending_new_version_is_consumed_by_the_startup_window(win):
+class _SyncTimer:
+    """QTimer stand-in that runs scheduled callbacks immediately.
+
+    The shared module window keeps Qt timers alive across tests (the 900 ms
+    startup hook, the 500 ms show callback), so deferring the What's New show
+    leaks stub calls between tests. Running them synchronously keeps the
+    stamp/show logic under test while making each test hermetic.
+    """
+
+    @staticmethod
+    def singleShot(_msec, callback):
+        callback()
+
+
+def test_pending_new_version_is_consumed_by_the_startup_window(win, monkeypatch):
+    monkeypatch.delenv("FLASHPILOT_SUPPRESS_WHATS_NEW", raising=False)
+    monkeypatch.setattr("python.gui.qt_app.QTimer", _SyncTimer)
     win.settings.setValue("pending_new_version", "9.9.9")
     shown = []
     original = win._show_new_version_window
@@ -85,10 +106,69 @@ def test_pending_new_version_is_consumed_by_the_startup_window(win):
         win._maybe_show_new_version_window()
         # The flag is consumed synchronously.
         assert win.settings.value("pending_new_version", "", type=str) == ""
-        _settle()
         assert shown == ["9.9.9"]
     finally:
         win._show_new_version_window = original
+
+
+def test_first_run_of_a_version_shows_whats_new_once(win, monkeypatch):
+    """A fresh install (no auto-update ran) still gets the rundown once.
+
+    The very first launch after downloading the .deb has no
+    ``pending_new_version`` stamp — the dialog must key off the last version
+    this profile saw instead, and show exactly once per version.
+    """
+    from python.core import APP_VERSION
+
+    monkeypatch.delenv("FLASHPILOT_SUPPRESS_WHATS_NEW", raising=False)
+    monkeypatch.setattr("python.gui.qt_app.QTimer", _SyncTimer)
+    win.settings.remove("whats_new_seen_version")
+    shown = []
+    original = win._show_new_version_window
+    try:
+        win._show_new_version_window = lambda version: shown.append(version)
+        win._maybe_show_new_version_window()
+        assert win.settings.value("whats_new_seen_version", "", type=str) == APP_VERSION
+        assert shown == [APP_VERSION]
+        # Second launch of the same version: silent.
+        win._maybe_show_new_version_window()
+        assert shown == [APP_VERSION]
+    finally:
+        win._show_new_version_window = original
+
+
+def test_pending_update_stamps_the_seen_version(win, monkeypatch):
+    """The auto-update path must also record the version, so both triggers
+    can never double-show for the same install."""
+    monkeypatch.delenv("FLASHPILOT_SUPPRESS_WHATS_NEW", raising=False)
+    monkeypatch.setattr("python.gui.qt_app.QTimer", _SyncTimer)
+    win.settings.setValue("pending_new_version", "9.9.9")
+    shown = []
+    original = win._show_new_version_window
+    try:
+        win._show_new_version_window = lambda version: shown.append(version)
+        win._maybe_show_new_version_window()
+        assert shown == ["9.9.9"]
+        # The marker records the INSTALLED version (not the tag), so a stale
+        # pending tag can never re-show the dialog on later launches.
+        from python.core import APP_VERSION
+
+        assert win.settings.value("whats_new_seen_version", "", type=str) == APP_VERSION
+        # A subsequent launch of the same version stays quiet.
+        win._maybe_show_new_version_window()
+        assert shown == ["9.9.9"]
+    finally:
+        win._show_new_version_window = original
+
+
+def test_suppression_guard_consumes_but_stays_silent(win):
+    """With the guard set (tests/conftest.py), startup stays silent but the
+    pending stamp is still consumed so state never goes stale."""
+    win.settings.remove("whats_new_seen_version")
+    win.settings.setValue("pending_new_version", "9.9.9")
+    win._maybe_show_new_version_window()
+    assert win.settings.value("pending_new_version", "", type=str) == ""
+    assert win.settings.value("whats_new_seen_version", "", type=str) == ""
 
 
 def test_pending_flag_ignored_when_already_shown(win):
