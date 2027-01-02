@@ -152,10 +152,17 @@ def _merged_row_to_legacy(row):
             "model": row.get("model"),
             "brand": row.get("brand"),
         }
+    transports = row.get("transports", [])
+    mode = str(row.get("mode") or "").lower()
+    vid = int(row.get("vid") or 0)
+    # Apple is a usbmuxd/lockdown USB device, never Android ADB/MTP.
+    # Normalize both old Rust rows and stale merged caches before GUI use.
+    if vid == 0x05AC or mode == "apple":
+        transports = ["USB"]
     return {
         "key": row.get("key", ""),
         "label": row.get("label", ""),
-        "transports": row.get("transports", []),
+        "transports": transports,
         "usb": usb,
         "adb": adb,
         # Identity fields surfaced for GUI display (model/brand/device_type).

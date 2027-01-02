@@ -1105,6 +1105,7 @@
     "job.repair_settings": "Ayarları Onar",
     "job.unlock_carrier": "Operatör Kilidini Aç",
     "mode.adb": "ADB",
+    "mode.apple": "",
     "mode.download_mode": "İndirme modu",
     "mode.edl": "EDL",
     "mode.fastboot": "FASTBOOT",

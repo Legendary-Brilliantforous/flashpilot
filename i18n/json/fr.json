@@ -1105,6 +1105,7 @@
     "job.repair_settings": "Réparer les paramètres",
     "job.unlock_carrier": "Déverrouiller l'opérateur",
     "mode.adb": "ADB",
+    "mode.apple": "",
     "mode.download_mode": "Mode download",
     "mode.edl": "EDL",
     "mode.fastboot": "FASTBOOT",

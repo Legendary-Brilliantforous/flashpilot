@@ -4178,8 +4178,10 @@ class FlashPilotWindow(
                 "pac_extract":           ("Flash Firmware",      "SPD"),
                 "pac_pack":              ("Flash Firmware",      "SPD"),
                 "ofp_extract":           ("Flash Firmware",      "SPD"),
-                "apple_info":            ("Read Device Info",    "ADB"),
-                "apple_passcode_guide":  ("Read Device Info",    "ADB"),
+                "apple_info":            ("Read Device Info",    "APPLE"),
+                "apple_passcode_guide":  ("Read Device Info",    "APPLE"),
+                "apple_icloud_remove":   ("Read Device Info",    "APPLE"),
+                "apple_icloud_add":      ("Read Device Info",    "APPLE"),
             }.get(act)
             if job_mode:
                 self._run_ops_flow(job_mode[0], job_mode[1], act, f"{label} · {act}",
@@ -12174,8 +12176,13 @@ class FlashPilotWindow(
         other_android = state.get("other_android", [])
         adb_devs = state.get("adb", [])
         mode = state["mode"]
+        # Apple devices use usbmuxd/lockdown and own USB interfaces. They never
+        # expose Android ADB or MTP; force the badge and connection state away
+        # from stale MTP/interface-derived labels.
+        if apple_devs:
+            mode = "APPLE / USB"
         # If ADB is available, never badge as plain MTP — promote to ADB.
-        if adb_devs:
+        elif adb_devs:
             if "ADB" not in str(mode).upper():
                 mode = "ADB ENABLED (debug composite) - normal boot"
         self.badge.set_state(mode)
@@ -14947,6 +14954,12 @@ class FlashPilotWindow(
         try:
             need = device_pages.required_transports(method)
         except Exception:
+            return True
+        apple_methods = {
+            "apple_info", "apple_passcode_guide",
+            "apple_icloud_remove", "apple_icloud_add",
+        }
+        if method in apple_methods:
             return True
         if not need:
             return True

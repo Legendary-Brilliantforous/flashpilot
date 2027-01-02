@@ -1105,6 +1105,7 @@
     "job.repair_settings": "सेटिंग्स ठीक करें",
     "job.unlock_carrier": "कैरियर अनलॉक करें",
     "mode.adb": "ADB",
+    "mode.apple": "",
     "mode.download_mode": "डाउनलोड मोड",
     "mode.edl": "EDL",
     "mode.fastboot": "FASTBOOT",

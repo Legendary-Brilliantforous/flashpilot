@@ -1105,6 +1105,7 @@
     "job.repair_settings": "設定修復",
     "job.unlock_carrier": "キャリア解除",
     "mode.adb": "ADB",
+    "mode.apple": "",
     "mode.download_mode": "ダウンロードモード",
     "mode.edl": "EDL",
     "mode.fastboot": "FASTBOOT",

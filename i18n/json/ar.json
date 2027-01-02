@@ -1105,6 +1105,7 @@
     "job.repair_settings": "إصلاح الإعدادات",
     "job.unlock_carrier": "فتح قفل الشبكة",
     "mode.adb": "ADB",
+    "mode.apple": "",
     "mode.download_mode": "وضع التنزيل",
     "mode.edl": "EDL",
     "mode.fastboot": "FASTBOOT",
