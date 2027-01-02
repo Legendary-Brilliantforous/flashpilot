@@ -12176,8 +12176,13 @@ class FlashPilotWindow(
         other_android = state.get("other_android", [])
         adb_devs = state.get("adb", [])
         mode = state["mode"]
+        # Apple devices use usbmuxd/lockdown and own USB interfaces. They never
+        # expose Android ADB or MTP; force the badge and connection state away
+        # from stale MTP/interface-derived labels.
+        if apple_devs:
+            mode = "APPLE / USB"
         # If ADB is available, never badge as plain MTP — promote to ADB.
-        if adb_devs:
+        elif adb_devs:
             if "ADB" not in str(mode).upper():
                 mode = "ADB ENABLED (debug composite) - normal boot"
         self.badge.set_state(mode)
